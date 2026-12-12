@@ -323,9 +323,9 @@ where
             }
             (Some(own), at)
         }
-        None => (field.default_appearance(), field.id()),
+        None => (field.default_appearance().map(Cow::Borrowed), field.id()),
     };
-    let parsed = da.and_then(|da| {
+    let parsed = da.as_deref().and_then(|da| {
         DefaultAppearance::parse_with(
             da,
             budget,

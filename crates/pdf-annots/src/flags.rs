@@ -3,6 +3,8 @@
 use std::fmt;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
 
+use pdf_objects::access::pdfium_i32;
+
 /// Bitmask of annotation flags stored in an annotation dictionary's `/F` entry
 /// (ISO 32000-2 §12.5.3 Table 167).
 ///
@@ -49,11 +51,13 @@ impl AnnotFlags {
         Self(bits)
     }
 
-    /// Constructs [`AnnotFlags`] from a signed 32/64-bit integer as read from
-    /// PDF `/F` (`i64 as i32 as u32`, matching PDFium's `GetInteger`).
+    /// Constructs [`AnnotFlags`] from an integer as written in `/F`, its 32
+    /// bits as PDFium's `GetInteger` holds them (`as of chromium/8152`): an
+    /// integer from `i32::MIN` to `u32::MAX` keeps its low 32 bits, and one
+    /// outside that range, which PDFium's parser doesn't hold, is no flags.
     #[must_use]
     pub const fn from_pdf_int(value: i64) -> Self {
-        Self((value as i32) as u32)
+        Self(pdfium_i32(value) as u32)
     }
 
     /// Raw bitmask value.

@@ -126,20 +126,12 @@ pub(crate) fn read_color<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     key: &'static str,
 ) -> Result<Option<AnnotColor>, Error> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
-        return Ok(None);
-    };
-    let Some((obj, id)) = reader.reached(raw, within)? else {
-        return Ok(None);
-    };
-    let Some(arr) = obj.as_array() else {
-        reader.say(id, obj.at(), Fault::InvalidColor { key });
+    let Some((arr, id)) = reader.array_as(dict, within, key, Fault::InvalidColor { key })? else {
         return Ok(None);
     };
     let mut vals = Vec::with_capacity(arr.len().min(4));
     for item in arr {
-        let Some(v) = reader.float_value(item, id, None)? else {
-            reader.say(id, item.at(), Fault::InvalidColor { key });
+        let Some(v) = reader.number_at(item, id, Fault::InvalidColor { key })? else {
             return Ok(None);
         };
         if !(0.0..=1.0).contains(&v) {
@@ -153,7 +145,8 @@ pub(crate) fn read_color<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         &[r, g, b] => Ok(Some(AnnotColor::Rgb([r, g, b]))),
         &[c, m, y, k] => Ok(Some(AnnotColor::Cmyk([c, m, y, k]))),
         _ => {
-            reader.say(id, obj.at(), Fault::InvalidColor { key });
+            let at = dict.get(key.as_bytes()).and_then(Object::at);
+            reader.say(id, at, Fault::InvalidColor { key });
             Ok(None)
         }
     }
@@ -397,40 +390,16 @@ pub(crate) fn read_legacy_border<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(id, None, Fault::WrongType { key: "Border" });
         return Ok(None);
     }
-    let hr = reader
-        .float_value(&arr[0], id, Some("Border"))?
-        .unwrap_or(0.0);
-    let vr = reader
-        .float_value(&arr[1], id, Some("Border"))?
-        .unwrap_or(0.0);
-    let bw = reader
-        .float_value(&arr[2], id, Some("Border"))?
-        .unwrap_or(0.0);
-    let dash = if let Some(d_obj) = arr.get(3) {
-        let Some((d_resolved, d_id)) = reader.reached(d_obj, id)? else {
-            return Ok(Some(LegacyBorder {
-                hr,
-                vr,
-                bw,
-                dash: None,
-            }));
-        };
-        if let Some(d_arr) = d_resolved.as_array() {
-            let mut dashes = Vec::with_capacity(d_arr.len().min(32));
-            for item in d_arr.iter().take(32) {
-                if let Some(v) = reader.float_value(item, d_id, None)?
-                    && v >= 0.0
-                {
-                    dashes.push(v);
-                }
-            }
-            Some(dashes)
-        } else {
-            reader.say(d_id, d_resolved.at(), Fault::WrongType { key: "Border" });
-            None
-        }
-    } else {
-        None
+    let wrong = || Fault::WrongType { key: "Border" };
+    let hr = reader.number_at(&arr[0], id, wrong())?.unwrap_or(0.0);
+    let vr = reader.number_at(&arr[1], id, wrong())?.unwrap_or(0.0);
+    let bw = reader.number_at(&arr[2], id, wrong())?.unwrap_or(0.0);
+    let dash = match arr.get(3) {
+        Some(d_obj) => match reader.array_value(d_obj, id, wrong())? {
+            Some((d_arr, d_id)) => Some(reader.dashes(d_arr, d_id, "Border")?),
+            None => None,
+        },
+        None => None,
     };
     Ok(Some(LegacyBorder { hr, vr, bw, dash }))
 }
@@ -458,7 +427,7 @@ fn read_borders_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     keep_legacy: bool,
 ) -> Result<(Option<[f32; 3]>, Border), Error> {
     let cloudy_intensity = if let Some((be, be_id)) = reader.dict_entry(dict, within, "BE")? {
-        if reader.name_entry(be, be_id, "S")? == Some(b"C") {
+        if reader.name_entry(be, be_id, "S")?.as_deref() == Some(b"C") {
             Some(reader.float_entry(be, be_id, "I")?.unwrap_or(0.0))
         } else {
             None
@@ -470,24 +439,15 @@ fn read_borders_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     if let Some((bs, bs_id)) = reader.dict_entry(dict, within, "BS")? {
         let width = reader.float_entry(bs, bs_id, "W")?.unwrap_or(1.0).max(0.0);
         let style = match reader.name_entry(bs, bs_id, "S")? {
-            Some(n) => BorderStyle::from_name(n).unwrap_or_else(|| {
+            Some(n) => BorderStyle::from_name(&n).unwrap_or_else(|| {
                 reader.say(bs_id, None, Fault::WrongType { key: "S" });
                 BorderStyle::Solid
             }),
             None => BorderStyle::Solid,
         };
-        let mut dash = if let Some((d_arr, d_id)) = reader.array_entry(bs, bs_id, "D")? {
-            let mut out = Vec::with_capacity(d_arr.len().min(32));
-            for item in d_arr.iter().take(32) {
-                if let Some(v) = reader.float_value(item, d_id, None)?
-                    && v >= 0.0
-                {
-                    out.push(v);
-                }
-            }
-            out
-        } else {
-            Vec::new()
+        let mut dash = match reader.array_entry(bs, bs_id, "D")? {
+            Some((d_arr, d_id)) => reader.dashes(d_arr, d_id, "D")?,
+            None => Vec::new(),
         };
         if style == BorderStyle::Dashed && dash.is_empty() {
             dash.push(3.0);
@@ -690,13 +650,13 @@ pub(crate) fn read_mk<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some((mk, mk_id)) = reader.dict_entry(dict, within, "MK")? else {
         return Ok(None);
     };
-    let rotation = reader.int_entry(mk, mk_id, "R")?.unwrap_or(0) as i32;
+    let rotation = reader.int_entry(mk, mk_id, "R")?.unwrap_or(0);
     let border_color = read_color(reader, mk, mk_id, "BC")?;
     let background_color = read_color(reader, mk, mk_id, "BG")?;
     let normal_caption = reader.text_entry(mk, mk_id, "CA")?;
     let rollover_caption = reader.text_entry(mk, mk_id, "RC")?;
     let down_caption = reader.text_entry(mk, mk_id, "AC")?;
-    let text_position = reader.int_entry(mk, mk_id, "TP")?.map(|n| n as i32);
+    let text_position = reader.int_entry(mk, mk_id, "TP")?;
     Ok(Some(AppearanceChars {
         rotation,
         border_color,

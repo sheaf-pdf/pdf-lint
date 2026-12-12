@@ -4,7 +4,8 @@ use std::fmt;
 
 use pdf_gfx::Point;
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::{Dict, ObjectId, Resolve};
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{Dict, ObjectId, Resolve, Value};
 use pdf_semantics::action::Action;
 use pdf_semantics::dest::Dest;
 
@@ -1048,32 +1049,34 @@ fn read_line_endings<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     within: Option<ObjectId>,
 ) -> Result<(LineEnding, LineEnding), Error> {
-    let Some(raw) = dict.get(b"LE") else {
+    // A name (a free text annotation's) or an array of two (a line's or a
+    // polygon's), so the entry is matched as the rules reach it.
+    let Some(reached) = reader.entry(dict, within, "LE")? else {
         return Ok((LineEnding::None, LineEnding::None));
     };
-    let Some((obj, id)) = reader.reached(raw, within)? else {
-        return Ok((LineEnding::None, LineEnding::None));
-    };
-    if let Some(name) = obj.as_name() {
-        let le = LineEnding::from_name(name).unwrap_or(LineEnding::None);
-        return Ok((le, LineEnding::None));
-    }
-    let Some(arr) = obj.as_array() else {
-        reader.say(id, obj.at(), Fault::WrongType { key: "LE" });
-        return Ok((LineEnding::None, LineEnding::None));
+    let (obj, id) = (reached.object, reached.owner);
+    let arr = match obj.value() {
+        Value::Name(name) => {
+            let le = LineEnding::from_name(name.as_bytes()).unwrap_or(LineEnding::None);
+            return Ok((le, LineEnding::None));
+        }
+        Value::Array(arr) => arr,
+        // `null` is no entry; a reference PDFium's rules don't follow was
+        // told where it was reached.
+        Value::Null | Value::Ref(_) => return Ok((LineEnding::None, LineEnding::None)),
+        _ => {
+            reader.say(id, obj.at(), Fault::WrongType { key: "LE" });
+            return Ok((LineEnding::None, LineEnding::None));
+        }
     };
     let mut pick = |idx: usize| -> Result<LineEnding, Error> {
         let Some(item) = arr.get(idx) else {
             return Ok(LineEnding::None);
         };
-        let Some((o, oid)) = reader.reached(item, id)? else {
-            return Ok(LineEnding::None);
-        };
-        let Some(n) = o.as_name() else {
-            reader.say(oid, o.at(), Fault::WrongType { key: "LE" });
-            return Ok(LineEnding::None);
-        };
-        Ok(LineEnding::from_name(n).unwrap_or(LineEnding::None))
+        let name = reader.name_value(item, id, "LE")?;
+        Ok(name
+            .and_then(|name| LineEnding::from_name(&name))
+            .unwrap_or(LineEnding::None))
     };
     Ok((pick(0)?, pick(1)?))
 }
@@ -1095,7 +1098,7 @@ fn read_da<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         Some((Place::new(within, None), Fault::DefaultAppearance(fault)))
     });
     Ok(DefaultAppearance::parse_with(
-        da_bytes,
+        &da_bytes,
         reader.budget,
         &mut told,
     ))
@@ -1112,9 +1115,9 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             let open = reader.bool_entry(dict, within, "Open")?.unwrap_or(false);
             let icon = reader
                 .name_entry(dict, within, "Name")?
-                .map_or(TextIcon::Note, TextIcon::from_name);
-            let state_model = reader.text_or_name_entry(dict, within, "StateModel")?;
-            let state = reader.text_or_name_entry(dict, within, "State")?;
+                .map_or(TextIcon::Note, |name| TextIcon::from_name(&name));
+            let state_model = reader.text_entry(dict, within, "StateModel")?;
+            let state = reader.text_entry(dict, within, "State")?;
             Ok(TypedAnnot::Text(TextAnnot {
                 open,
                 icon,
@@ -1138,7 +1141,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             };
             let highlight = reader
                 .name_entry(dict, within, "H")?
-                .and_then(HighlightMode::from_name)
+                .and_then(|name| HighlightMode::from_name(&name))
                 .unwrap_or_default();
             let quad_points = reader.quad_points(dict, within)?.unwrap_or_default();
             Ok(TypedAnnot::Link(LinkAnnot {
@@ -1152,8 +1155,8 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             let da = read_da(reader, dict, within)?;
             let quadding = reader
                 .int_entry(dict, within, "Q")?
-                .map_or(Quadding::Left, Quadding::from_pdf_int);
-            let intent = match reader.name_entry(dict, within, "IT")? {
+                .map_or(Quadding::Left, |n| Quadding::from_pdf_int(i64::from(n)));
+            let intent = match reader.name_entry(dict, within, "IT")?.as_deref() {
                 None | Some(b"FreeText") => FreeTextIntent::FreeText,
                 Some(b"FreeTextCallout") => FreeTextIntent::Callout,
                 Some(b"FreeTextTypeWriter" | b"FreeTextTypewriter") => FreeTextIntent::TypeWriter,
@@ -1204,7 +1207,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             }))
         }
         AnnotSubtype::Line => {
-            let endpoints = if let Some((raw, _)) = reader.rect4(dict, within, "L")? {
+            let endpoints = if let Some(raw) = reader.line(dict, within)? {
                 Some((Point::new(raw[0], raw[1]), Point::new(raw[2], raw[3])))
             } else {
                 reader.say(within, None, Fault::InvalidPoints { key: "L" });
@@ -1212,7 +1215,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             };
             let intent = reader
                 .name_entry(dict, within, "IT")?
-                .map(LineIntent::from_name);
+                .map(|name| LineIntent::from_name(&name));
             let endings = read_line_endings(reader, dict, within)?;
             let interior_color = read_color(reader, dict, within, "IC")?;
             let leader_length = reader.float_entry(dict, within, "LL")?.unwrap_or(0.0);
@@ -1258,7 +1261,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             };
             let intent = reader
                 .name_entry(dict, within, "IT")?
-                .map(PolyIntent::from_name);
+                .map(|name| PolyIntent::from_name(&name));
             let endings = read_line_endings(reader, dict, within)?;
             let interior_color = read_color(reader, dict, within, "IC")?;
             Ok(TypedAnnot::Poly(PolyAnnot {
@@ -1274,20 +1277,19 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             match reader.array_entry(dict, within, "InkList")? {
                 Some((outer, outer_id)) => {
                     for sub in outer {
-                        let Some((sub_obj, sub_id)) = reader.reached(sub, outer_id)? else {
+                        let wrong = Fault::InvalidPoints { key: "InkList" };
+                        let Some((arr, sub_id)) = reader.array_value(sub, outer_id, wrong)? else {
+                            // A path that isn't an array is one of no
+                            // points by PDFium's rules, as
+                            // `FPDFAnnot_GetInkListPath` reads it (`as of
+                            // chromium/8152`), and none by ISO's.
+                            if reader.rules == Rules::Pdfium {
+                                reader.charge(1, size_of::<Vec<Point>>())?;
+                                strokes.push(Vec::new());
+                            }
                             continue;
                         };
-                        let Some(arr) = sub_obj.as_array() else {
-                            reader.say(
-                                sub_id,
-                                sub_obj.at(),
-                                Fault::InvalidPoints { key: "InkList" },
-                            );
-                            continue;
-                        };
-                        if let Some(pts) =
-                            reader.point_pairs(arr, sub_id, sub_obj.at(), "InkList")?
-                        {
+                        if let Some(pts) = reader.point_pairs(arr, sub_id, sub.at(), "InkList")? {
                             reader.charge(1, size_of::<Vec<Point>>())?;
                             strokes.push(pts);
                         }
@@ -1302,11 +1304,11 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         AnnotSubtype::Stamp => {
             let name = reader
                 .name_entry(dict, within, "Name")?
-                .map_or(StampName::Draft, StampName::from_name);
+                .map_or(StampName::Draft, |name| StampName::from_name(&name));
             Ok(TypedAnnot::Stamp(StampAnnot { name }))
         }
         AnnotSubtype::Caret => {
-            let symbol = match reader.name_entry(dict, within, "Sy")? {
+            let symbol = match reader.name_entry(dict, within, "Sy")?.as_deref() {
                 Some(b"P") => CaretSymbol::Paragraph,
                 _ => CaretSymbol::None,
             };
@@ -1332,7 +1334,9 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             };
             let icon = reader
                 .name_entry(dict, within, "Name")?
-                .map_or(AttachmentIcon::PushPin, AttachmentIcon::from_name);
+                .map_or(AttachmentIcon::PushPin, |name| {
+                    AttachmentIcon::from_name(&name)
+                });
             Ok(TypedAnnot::FileAttachment(FileAttachmentAnnot {
                 file_name,
                 fs_id,
@@ -1342,23 +1346,13 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         AnnotSubtype::Redact => {
             let quad_points = reader.quad_points(dict, within)?.unwrap_or_default();
             let interior_color = read_color(reader, dict, within, "IC")?;
-            let overlay_form = match dict.get(b"RO") {
-                Some(raw) => match reader.reached(raw, within)? {
-                    Some((obj, ro_id)) if obj.as_stream().is_some() => ro_id,
-                    Some((obj, ro_id)) => {
-                        reader.say(ro_id, obj.at(), Fault::WrongType { key: "RO" });
-                        None
-                    }
-                    None => None,
-                },
-                None => None,
-            };
+            let overlay_form = reader.stream_entry(dict, within, "RO")?;
             let overlay_text = reader.text_entry(dict, within, "OverlayText")?;
             let repeat = reader.bool_entry(dict, within, "Repeat")?.unwrap_or(false);
             let da = read_da(reader, dict, within)?;
             let quadding = reader
                 .int_entry(dict, within, "Q")?
-                .map_or(Quadding::Left, Quadding::from_pdf_int);
+                .map_or(Quadding::Left, |n| Quadding::from_pdf_int(i64::from(n)));
             Ok(TypedAnnot::Redact(RedactAnnot {
                 quad_points,
                 interior_color,
@@ -1372,14 +1366,14 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         AnnotSubtype::Widget => {
             let highlight = reader
                 .name_entry(dict, within, "H")?
-                .and_then(HighlightMode::from_name)
+                .and_then(|name| HighlightMode::from_name(&name))
                 .unwrap_or_default();
             let appearance_chars = read_mk(reader, dict, within)?;
             let parent = dict.get(b"Parent").and_then(|o| o.as_reference());
             let da = read_da(reader, dict, within)?;
             let quadding = reader
                 .int_entry(dict, within, "Q")?
-                .map(Quadding::from_pdf_int);
+                .map(|n| Quadding::from_pdf_int(i64::from(n)));
             let actions = match dict.get(b"A") {
                 Some(raw) => reader.action_chain(raw, within)?,
                 None => Vec::new(),

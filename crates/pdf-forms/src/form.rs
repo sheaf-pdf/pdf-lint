@@ -1,5 +1,6 @@
 //! The interactive form dictionary and the walk over its field tree.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -32,7 +33,7 @@ pub struct Form<'o> {
     id: Option<ObjectId>,
     fields: Vec<Field<'o>>,
     roots: Vec<usize>,
-    da: Option<&'o [u8]>,
+    da: Option<Cow<'o, [u8]>>,
     quadding: Option<Quadding>,
     need_appearances: bool,
     sig_flags: u32,
@@ -221,8 +222,8 @@ impl<'o> Form<'o> {
     /// The bytes of the form's default appearance string (`/DA`), which a field
     /// with none of its own is drawn with.
     #[must_use]
-    pub const fn default_appearance(&self) -> Option<&'o [u8]> {
-        self.da
+    pub fn default_appearance(&self) -> Option<&[u8]> {
+        self.da.as_deref()
     }
 
     /// The form's quadding (`/Q`), for a field with none of its own; left when
@@ -360,7 +361,7 @@ struct Inherited<'o> {
     options: Option<EntryAt<'o>>,
     selected: Option<EntryAt<'o>>,
     top_index: Option<u32>,
-    da: Option<&'o [u8]>,
+    da: Option<Cow<'o, [u8]>>,
     quadding: Option<Quadding>,
     max_len: Option<u32>,
     /// Whether a `/MaxLen` was held on the way down, a number or not, `null`
@@ -424,7 +425,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     caps: &Caps,
 ) -> Result<Form<'o>, Error> {
     let da = reader.bytes_entry(dict, id, "DA")?;
-    let quadding = reader.int_entry(dict, id, "Q")?.map(Quadding::from_pdf_int);
+    let quadding = (reader.int_entry(dict, id, "Q")?).map(|n| Quadding::from_pdf_int(i64::from(n)));
     let need_appearances = reader
         .bool_entry(dict, id, "NeedAppearances")?
         .unwrap_or(false);
@@ -447,7 +448,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut roots = Vec::new();
     if let Some((entries, within)) = reader.array_entry(dict, id, "Fields")? {
         let inherited = Inherited {
-            da,
+            da: da.clone(),
             quadding,
             ..Inherited::default()
         };
@@ -811,23 +812,56 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(id.or(within), None, Fault::TooDeep);
         return Ok(Node::Skipped);
     }
+    // Whether a kid is a field, which makes the field no terminal one and
+    // each nameless kid a field too.
+    let mut mixed = false;
+    if let Some((entries, kids_within)) = kids
+        && depth + 1 < walk.depth
+    {
+        for raw in entries {
+            if is_field_kid(reader, &walk.seen, raw, kids_within)? {
+                mixed = true;
+                break;
+            }
+        }
+    }
 
     let at = id.or(within);
-    let name = reader.text_entry(dict, at, "T")?;
-    let field_type = match reader.name_entry(dict, at, "FT")? {
-        Some(ft) => {
-            let field_type = FieldType::from_name(ft);
-            if field_type.is_none() {
-                reader.say(at, None, Fault::WrongType { key: "FT" });
+    // A terminal field's `/T` written as a reference is read as PDFium's
+    // form loader copies it in place, under its rules.
+    let copied = reader.rules == Rules::Pdfium
+        && !mixed
+        && dict.get("T").and_then(Object::as_reference).is_some();
+    let name = if copied {
+        reader.copied_text(dict, at, "T")?
+    } else {
+        reader.text_entry(dict, at, "T")?
+    };
+    // Each attribute a field inherits is its own where it holds one
+    // (`Reader::attribute`): by PDFium's rules one held stops the
+    // inheritance whatever it holds; by ISO's, one of the wrong type is
+    // told and the parent's taken.
+    let pdfium = reader.rules == Rules::Pdfium;
+    let field_type = match reader.attribute(dict, at, "FT")? {
+        Some(held) => match reader.name_of(held, "FT")? {
+            Some(ft) => {
+                let field_type = FieldType::from_name(ft);
+                if field_type.is_none() {
+                    reader.say(at, None, Fault::WrongType { key: "FT" });
+                }
+                field_type
             }
-            field_type
-        }
+            None if pdfium => None,
+            None => inherited.field_type,
+        },
         None => inherited.field_type,
     };
-    let flags = reader
-        .int_entry(dict, at, "Ff")?
-        .map(|n| FieldFlags::from_bits(n as u32))
-        .or(inherited.flags);
+    let flags = match reader.attribute(dict, at, "Ff")? {
+        Some(held) => (reader.flags_of(held, "Ff")?)
+            .map(FieldFlags::from_bits)
+            .or(inherited.flags),
+        None => inherited.flags,
+    };
     let value = own_value(reader, &mut walk.values, dict, at, "V", &inherited.value)?;
     let default_value = own_value(
         reader,
@@ -842,21 +876,37 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     // (`Field::options`, `Field::selected`); and the top index, a number.
     let options = own_entry(reader, dict, at, "Opt", inherited.options);
     let selected = own_entry(reader, dict, at, "I", inherited.selected);
-    let top_index = reader
-        .int_entry(dict, at, "TI")?
-        .map(|n| u32::try_from(n).unwrap_or(0))
-        .or(inherited.top_index);
-    let da = reader.bytes_entry(dict, at, "DA")?.or(inherited.da);
-    let quadding = reader
-        .int_entry(dict, at, "Q")?
-        .map(Quadding::from_pdf_int)
-        .or(inherited.quadding);
-    let held_max_len = reader.held_int_entry(dict, at, "MaxLen")?;
+    let top_index = match reader.attribute(dict, at, "TI")? {
+        Some(held) => (reader.int_of(held, "TI")?)
+            .map(|n| u32::try_from(n).unwrap_or(0))
+            .or(inherited.top_index),
+        None => inherited.top_index,
+    };
+    let da = match reader.attribute(dict, at, "DA")? {
+        Some(held) => match reader.bytes_of(held, "DA")? {
+            Some(da) => Some(da),
+            None if pdfium => None,
+            None => inherited.da.clone(),
+        },
+        None => inherited.da.clone(),
+    };
+    let quadding = match reader.attribute(dict, at, "Q")? {
+        Some(held) => (reader.int_of(held, "Q")?)
+            .map(|n| Quadding::from_pdf_int(i64::from(n)))
+            .or(inherited.quadding),
+        None => inherited.quadding,
+    };
+    let held_max_len = match reader.attribute(dict, at, "MaxLen")? {
+        Some(held) => Some(reader.int_of(held, "MaxLen")?),
+        None => None,
+    };
     let max_len_held = held_max_len.is_some() || inherited.max_len_held;
-    let max_len = held_max_len
-        .flatten()
-        .and_then(|n| u32::try_from(n).ok())
-        .or(inherited.max_len);
+    let max_len = match held_max_len {
+        Some(n) if pdfium => n.and_then(|n| u32::try_from(n).ok()),
+        _ => (held_max_len.flatten())
+            .and_then(|n| u32::try_from(n).ok())
+            .or(inherited.max_len),
+    };
 
     let index = walk.fields.len();
     if let Some(oid) = id {
@@ -870,7 +920,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         options: options.entry,
         selected: selected.entry,
         top_index,
-        da,
+        da: da.clone(),
         quadding,
         max_len,
         max_len_held,
@@ -899,15 +949,6 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 
     match kids {
         Some((entries, kids_within)) => {
-            let mut mixed = false;
-            if depth + 1 < walk.depth {
-                for raw in entries {
-                    if is_field_kid(reader, &walk.seen, raw, kids_within)? {
-                        mixed = true;
-                        break;
-                    }
-                }
-            }
             for raw in entries {
                 match node(
                     reader,
@@ -976,14 +1017,15 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok(Node::Field(index))
 }
 
-/// A field's `/V` or `/DV`: its own where the entry reaches a value, typed
-/// (cached by `(ObjectId, key)` when indirect so shared array values across
-/// many fields decode and report faults once);
-/// `inherited` where it has none or the entry reaches nothing (`null`, a
-/// reference to no object or to `null`, a damaged object, a chain too long),
-/// as an entry that is null is one that's absent (ISO 32000-2, §7.3.9) and
-/// as every other inherited entry is read; none for a value of no kind a
-/// field holds, which is the field's own, wrong, and told.
+/// A field's `/V` or `/DV`: its own where the field holds one
+/// (`Reader::attribute`), typed (cached by `(ObjectId, key)` when indirect so
+/// shared array values across many fields decode and report faults once);
+/// `inherited` where it has none: by ISO's rules where the entry reaches
+/// nothing (`null`, a reference to no object or to `null`, a damaged
+/// object), as an entry that is null is one that's absent (ISO 32000-2,
+/// §7.3.9); by PDFium's where it's absent or a reference to no object, a
+/// `null` held being the field's own and no value. None for a value of no
+/// kind a field holds, which is the field's own, wrong, and told.
 fn own_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     values: &mut HashMap<(ObjectId, &'static str), Option<Arc<FieldValue<'o>>>>,
@@ -995,9 +1037,14 @@ fn own_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some(raw) = dict.get(key) else {
         return Ok(inherited.clone());
     };
-    let Some((object, id)) = reader.reached(raw, within)? else {
+    let Some(held) = reader.attribute(dict, within, key)? else {
         return Ok(inherited.clone());
     };
+    // By PDFium's rules a `null` held is the field's own, and no value.
+    if held.object.is_null() {
+        return Ok(None);
+    }
+    let (object, id) = (held.object, held.owner);
     if let Some(oid) = raw.as_reference().and(id) {
         if let Some(cached) = values.get(&(oid, key)) {
             return Ok(cached.clone());

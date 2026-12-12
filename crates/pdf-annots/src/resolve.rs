@@ -1,16 +1,22 @@
 //! Internal object-following and typed dictionary-entry helpers.
 
+use std::borrow::Cow;
+
 use pdf_gfx::{Point, Quad, Rect};
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, text};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, text};
 use pdf_semantics::date::Date;
 use pdf_semantics::info::Dated;
 
 use crate::error::Error;
 use crate::fault::Fault;
+
+/// An object reached through an entry or an element, with the object it was
+/// read within.
+pub(crate) type EntryAt<'o> = (&'o Object, Option<ObjectId>);
 
 /// Raw 8-float quadrilateral `[x1, y1, x2, y2, x3, y3, x4, y4]` from a
 /// `/QuadPoints` array (ISO 32000-2 §12.5.6.10).
@@ -104,8 +110,38 @@ fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
         && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
-type ArrayRef<'o> = (&'o [Object], Option<ObjectId>);
-type TextAt = (String, Option<ObjectId>, Option<Span>);
+/// What a fault of `pdf_objects::access` is told as here, where a read of an
+/// entry or of an element of one meets it: a damaged object as
+/// [`Fault::DamagedObject`], a loop of references as [`Fault::ReferenceLoop`],
+/// and a value that is no value of the type read (another type; a reference
+/// to a reference, where the rules follow one; an integer past 32 bits; a
+/// stream where a dictionary is read) as `wrong`, the reader's own kind of
+/// fault for the entry, or nothing where `wrong` is none, the reader telling
+/// its own. Every read of the crate tells `access`' faults through it.
+pub(crate) fn told(fault: access::Fault, wrong: Option<&Fault>) -> Option<Fault> {
+    match fault {
+        access::Fault::Damaged { id } => Some(Fault::DamagedObject(id)),
+        access::Fault::Loop { .. } => Some(Fault::ReferenceLoop),
+        access::Fault::Chained { .. }
+        | access::Fault::WrongType
+        | access::Fault::OutOfRange
+        | access::Fault::StreamAsDict => wrong.cloned(),
+        // A kind `access` gains is told nowhere until it's placed above,
+        // which the test over every kind asks for.
+        _ => None,
+    }
+}
+
+/// `sink`, told `access`' faults as this crate's ([`told`]), each at the
+/// place `access` gives it.
+fn telling<S: Sink<Fault> + ?Sized>(
+    sink: &mut S,
+    wrong: Option<Fault>,
+) -> impl Sink<access::Fault> + '_ {
+    map_sink(sink, move |at, fault| {
+        told(fault, wrong.as_ref()).map(|fault| (at, fault))
+    })
+}
 
 pub(crate) struct Reader<'s, R, S: ?Sized> {
     pub(crate) objects: R,
@@ -144,21 +180,15 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ///
     /// It's `pdf_objects::access::follow_id_with`, which says what doesn't
     /// read for a reason that's the caller's ([`Error::Unreadable`]), a chain
-    /// of more than `pdf_objects::limits::HOPS` objects among them
-    /// (`Why::Capped`), its faults told as this crate's.
+    /// of more than `pdf_objects::limits::HOPS` references among them
+    /// (`Why::Capped`), its faults told as this crate's ([`told`]).
     pub(crate) fn resolve_id(
         &mut self,
         id: ObjectId,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
         let objects: &dyn Resolve<'o> = &self.objects;
-        let mut told = map_sink(&mut *self.sink, |at: Place, fault| match fault {
-            access::Fault::Damaged { id } => {
-                Some((Place::new(Some(id), None), Fault::DamagedObject(id)))
-            }
-            access::Fault::Loop { .. } => Some((Place::new(at.object, None), Fault::ReferenceLoop)),
-            _ => None,
-        });
-        let reached = access::follow_id_with(objects, id, HOPS, &mut told)?;
+        let mut sink = telling(&mut *self.sink, None);
+        let reached = access::follow_id_with(objects, id, HOPS, &mut sink)?;
         Ok(reached
             .filter(|reached| !reached.object.is_null())
             .map(|reached| (reached.object, reached.owner)))
@@ -169,263 +199,424 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// where it was reached by reference, else `within`. `None` for `null`,
     /// a reference to an object that isn't there, a damaged one (told as
     /// [`Fault::DamagedObject`]), or a loop of references (told as
-    /// [`Fault::ReferenceLoop`]), each told where `value` is.
+    /// [`Fault::ReferenceLoop`]). For a value a walk reads as a structure,
+    /// under either rules; an entry of a type is read by its own reader.
     ///
     /// It's `pdf_objects::access::follow_non_null_with`, which says what
     /// doesn't read for a reason that's the caller's
-    /// ([`Error::Unreadable`]), a chain of `HOPS` references or more among
-    /// them (`Why::Capped`), its faults told as this crate's.
+    /// ([`Error::Unreadable`]), a chain of more than `HOPS` references among
+    /// them (`Why::Capped`), its faults told as this crate's ([`told`]).
     pub(crate) fn reached(
         &mut self,
         value: &'o Object,
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
         let objects: &dyn Resolve<'o> = &self.objects;
-        let here = Place::new(within, value.at());
-        let mut told = map_sink(&mut *self.sink, |_, fault| match fault {
-            access::Fault::Damaged { id } => Some((here, Fault::DamagedObject(id))),
-            access::Fault::Loop { .. } => Some((here, Fault::ReferenceLoop)),
-            _ => None,
-        });
-        // A value goes through `HOPS - 1` references at most to its object.
-        let reached = access::follow_non_null_with(objects, value, within, HOPS - 1, &mut told)?;
+        let mut sink = telling(&mut *self.sink, None);
+        let reached = access::follow_non_null_with(objects, value, within, HOPS, &mut sink)?;
         Ok(reached.map(|reached| (reached.object, reached.owner)))
     }
 
+    /// `value`, an element of an array in the object `within`, followed as
+    /// the rules follow a value read as it's written: under [`Rules::Iso`]
+    /// through its chain of references, under [`Rules::Pdfium`] through one,
+    /// as PDFium's `GetDirectObjectAt` reads an element (`as of
+    /// chromium/8152`). `None` for `null` and what names no object, told by
+    /// the caller, and under PDFium's rules for a reference to a reference,
+    /// told here as `wrong`: the second value says whether `wrong` was told.
+    pub(crate) fn element(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+        wrong: Fault,
+    ) -> Result<(Option<EntryAt<'o>>, bool), Error> {
+        if self.rules == Rules::Iso {
+            return Ok((self.reached(value, within)?, false));
+        }
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut said = false;
+        let reached = {
+            let mut sink = map_sink(&mut *self.sink, |at, fault| {
+                let fault = told(fault, Some(&wrong))?;
+                said |= fault == wrong;
+                Some((at, fault))
+            });
+            access::direct_with(objects, value, within, &mut sink)?
+        };
+        let reached = reached
+            .filter(|reached| !reached.object.is_null())
+            .map(|reached| (reached.object, reached.owner));
+        Ok((reached, said))
+    }
+
+    /// `key`'s entry as the rules reach it, a `null` held kept: under
+    /// [`Rules::Iso`] through its chain of references, under
+    /// [`Rules::Pdfium`] as `GetDirectObjectFor` holds it, one reference
+    /// followed and a second held (`access::entry_for_with`). For an entry
+    /// of more than one type, matched by the caller.
+    pub(crate) fn entry(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Option<access::Reached<'o>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        Ok(access::entry_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            self.rules,
+            HOPS,
+            &mut sink,
+        )?)
+    }
+
+    /// Whether `key`'s entry reaches a stream as the rules follow it
+    /// ([`entry`](Self::entry)), read with no sink: for an entry of a text
+    /// or a stream whose text is read alone, by a reader that tells what
+    /// it finds on the way.
+    pub(crate) fn holds_stream(
+        &self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<bool, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let reached = access::entry_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            self.rules,
+            HOPS,
+            &mut (),
+        )?;
+        Ok(reached.is_some_and(|reached| reached.object.as_stream().is_some()))
+    }
+
+    /// `key`'s entry as a dictionary (`access::dict_for_with`): under
+    /// [`Rules::Pdfium`] as `GetDictFor` reads it, through two references
+    /// and a stream's dictionary among them.
     pub(crate) fn dict_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
-    ) -> Result<Option<(&'o Dict, Option<ObjectId>)>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.as_dict() {
-            Some(d) => Ok(Some((d, id))),
-            None => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
+    ) -> Result<Option<access::DictAt<'o>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        Ok(access::dict_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            self.rules,
+            HOPS,
+            &mut sink,
+        )?)
     }
 
+    /// `key`'s entry as an array (`access::array_for_with`), what isn't one
+    /// told as `wrong`.
+    pub(crate) fn array_as(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &'static str,
+        wrong: Fault,
+    ) -> Result<Option<access::ArrayAt<'o>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        Ok(access::array_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            self.rules,
+            HOPS,
+            &mut sink,
+        )?)
+    }
+
+    /// `value`, an element of an array in the object `within`, as an array
+    /// (`access::array_of_with`): under [`Rules::Pdfium`] as `GetArrayAt`
+    /// reads one, through one reference; what isn't one told as `wrong`.
+    pub(crate) fn array_value(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+        wrong: Fault,
+    ) -> Result<Option<access::ArrayAt<'o>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        Ok(access::array_of_with(
+            objects, value, within, self.rules, HOPS, &mut sink,
+        )?)
+    }
+
+    /// `key`'s entry as an array (`access::array_for_with`): under
+    /// [`Rules::Pdfium`] as `GetArrayFor` reads it, through one reference.
     pub(crate) fn array_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
-    ) -> Result<Option<ArrayRef<'o>>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.as_array() {
-            Some(arr) => Ok(Some((arr, id))),
-            None => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
+    ) -> Result<Option<access::ArrayAt<'o>>, Error> {
+        self.array_as(dict, within, key, Fault::WrongType { key })
     }
 
+    /// `key`'s entry as a name: under [`Rules::Iso`] a name through its
+    /// chain of references (`access::name_for_with`); under
+    /// [`Rules::Pdfium`] as `GetByteStringFor` reads it
+    /// (`access::byte_string_for_with`), as PDFium's drawing and flattening
+    /// read an annotation's names (`/Subtype`, `/AS`, a border style's
+    /// `/S`): through one reference, a name's or a string's bytes, and a
+    /// number's text.
     pub(crate) fn name_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
-    ) -> Result<Option<&'o [u8]>, Error> {
+    ) -> Result<Option<Cow<'o, [u8]>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        let (key, rules) = (key.as_bytes(), self.rules);
+        Ok(if rules == Rules::Iso {
+            access::name_for_with(objects, dict, within, key, rules, HOPS, &mut sink)?
+                .map(Cow::Borrowed)
+        } else {
+            access::byte_string_for_with(objects, dict, within, key, rules, HOPS, &mut sink)?
+        })
+    }
+
+    /// `value`, an element of `key`'s array in the object `within`, as a
+    /// name, as [`name_entry`](Self::name_entry) reads one: under
+    /// [`Rules::Pdfium`] as `GetByteStringAt` reads it.
+    pub(crate) fn name_value(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Option<Cow<'o, [u8]>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        let rules = self.rules;
+        Ok(if rules == Rules::Iso {
+            access::name_of_with(objects, value, within, rules, HOPS, &mut sink)?.map(Cow::Borrowed)
+        } else {
+            access::byte_string_of_with(objects, value, within, rules, HOPS, &mut sink)?
+        })
+    }
+
+    /// The number of the stream `key`'s entry names (`access::stream_of_with`):
+    /// under [`Rules::Pdfium`] through one reference, as `GetStreamFor`
+    /// reads one.
+    pub(crate) fn stream_entry(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Option<ObjectId>, Error> {
         let Some(raw) = dict.get(key.as_bytes()) else {
             return Ok(None);
         };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.as_name() {
-            Some(name) => Ok(Some(name)),
-            None if self.rules == Rules::Pdfium => match obj.value() {
-                Value::String(Str::Bytes(bytes), _) => {
-                    self.say(id, obj.at(), Fault::WrongType { key });
-                    Ok(Some(bytes.as_slice()))
-                }
-                Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
-                _ => {
-                    self.say(id, obj.at(), Fault::WrongType { key });
-                    Ok(None)
-                }
-            },
-            None => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
+        self.stream_value(raw, within, key)
     }
 
+    /// The number of the stream `value`, in `key`'s entry in the object
+    /// `within`, names, as [`stream_entry`](Self::stream_entry) reads one.
+    pub(crate) fn stream_value(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Option<ObjectId>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        let stream = access::stream_of_with(objects, value, within, self.rules, HOPS, &mut sink)?;
+        Ok(stream.map(|(id, _)| id))
+    }
+
+    /// `key`'s entry as a text string, decoded to be kept, its text charged
+    /// to the budget (`access::string_for_with`): under [`Rules::Iso`] a
+    /// string through its chain of references; under [`Rules::Pdfium`] as
+    /// `GetUnicodeTextFor` reads it, a string's or a name's text through one
+    /// reference.
     pub(crate) fn text_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Option<String>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let bytes = {
+            let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+            access::string_for_with(
+                objects,
+                dict,
+                within,
+                key.as_bytes(),
+                self.rules,
+                HOPS,
+                &mut sink,
+            )?
+        };
+        let Some(bytes) = bytes else {
             return Ok(None);
         };
-        self.text_value(raw, within, key)
-            .map(|v| v.map(|(s, _, _)| s))
+        Ok(Some(self.kept(text::decode_str(bytes, self.rules))?))
     }
 
-    pub(crate) fn text_or_name_entry(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &'static str,
-    ) -> Result<Option<String>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.value() {
-            Value::String(Str::Bytes(bytes), _) => {
-                Ok(Some(self.kept(text::decode_str(bytes, self.rules))?))
-            }
-            Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
-            Value::Name(bytes) if self.rules == Rules::Pdfium => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(Some(
-                    self.kept(String::from_utf8_lossy(bytes).into_owned())?,
-                ))
-            }
-            _ => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
-    }
-
+    /// `key`'s entry as a byte string, as a default appearance string is
+    /// read: under [`Rules::Iso`] a string through its chain of references
+    /// (`access::string_for_with`); under [`Rules::Pdfium`] as
+    /// `GetByteStringFor` reads it (`access::byte_string_for_with`).
     pub(crate) fn byte_string_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
-    ) -> Result<Option<&'o [u8]>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.value() {
-            Value::String(Str::Bytes(bytes), _) => Ok(Some(bytes.as_slice())),
-            Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
-            _ => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
+    ) -> Result<Option<Cow<'o, [u8]>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        let (key, rules) = (key.as_bytes(), self.rules);
+        Ok(if rules == Rules::Iso {
+            access::string_for_with(objects, dict, within, key, rules, HOPS, &mut sink)?
+                .map(Cow::Borrowed)
+        } else {
+            access::byte_string_for_with(objects, dict, within, key, rules, HOPS, &mut sink)?
+        })
     }
 
-    fn text_value(
-        &mut self,
-        raw: &'o Object,
-        within: Option<ObjectId>,
-        key: &'static str,
-    ) -> Result<Option<TextAt>, Error> {
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.value() {
-            Value::String(Str::Bytes(bytes), _) => {
-                let text = self.kept(text::decode_str(bytes, self.rules))?;
-                Ok(Some((text, id, obj.at())))
-            }
-            Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
-            _ => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
-    }
-
+    /// `key`'s entry as a date ([`text_entry`](Self::text_entry)'s text,
+    /// parsed): one that doesn't parse is kept as its text and told as
+    /// [`Fault::MalformedDate`] where the string is.
     pub(crate) fn dated_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Option<Dated>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((s, id, span)) = self.text_value(raw, within, key)? else {
+        let Some(s) = self.text_entry(dict, within, key)? else {
             return Ok(None);
         };
         match Date::read(&s) {
             Ok(d) => Ok(Some(Dated::Date(d))),
             Err(_) => {
+                // Where the string is, the way to it read again with no
+                // sink: what was told of it is told once.
+                let objects: &dyn Resolve<'o> = &self.objects;
+                let reached = access::entry_for_with(
+                    objects,
+                    dict,
+                    within,
+                    key.as_bytes(),
+                    self.rules,
+                    HOPS,
+                    &mut (),
+                )?;
+                let (id, span) = reached.map_or((within, None), |reached| {
+                    (reached.owner, reached.object.at())
+                });
                 self.say(id, span, Fault::MalformedDate { key });
                 Ok(Some(Dated::Text(s)))
             }
         }
     }
 
+    /// `key`'s entry as a boolean (`access::bool_for_with`): under
+    /// [`Rules::Pdfium`] as `GetBooleanFor` reads it, written in place.
     pub(crate) fn bool_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Option<bool>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.as_bool() {
-            Some(b) => Ok(Some(b)),
-            None => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        Ok(access::bool_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            self.rules,
+            HOPS,
+            &mut sink,
+        )?)
     }
 
+    /// `key`'s entry as an integer of 32 bits (`access::integer_of_with`),
+    /// none where it's absent: under [`Rules::Iso`] an integer through its
+    /// chain of references, none past 32 bits; under [`Rules::Pdfium`] as
+    /// `GetIntegerFor` reads it, always one where the entry is there (`0`
+    /// for what gives none, a real cut toward zero, `true` 1, an integer
+    /// past 32 bits as PDFium holds it).
     pub(crate) fn int_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
-    ) -> Result<Option<i64>, Error> {
+    ) -> Result<Option<i32>, Error> {
         let Some(raw) = dict.get(key.as_bytes()) else {
             return Ok(None);
         };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.as_integer() {
-            Some(n) => Ok(Some(n)),
-            None if self.rules == Rules::Pdfium => match obj.as_number() {
-                Some(v) if v.is_finite() => {
-                    self.say(id, obj.at(), Fault::WrongType { key });
-                    Ok(Some(v as i64))
-                }
-                _ => {
-                    self.say(id, obj.at(), Fault::WrongType { key });
-                    Ok(None)
-                }
-            },
-            None => {
-                self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(None)
-            }
-        }
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        Ok(access::integer_of_with(
+            objects, raw, within, self.rules, HOPS, &mut sink,
+        )?)
     }
 
+    /// `key`'s entry as a word of 32 one-bit flags, none where it's absent:
+    /// under [`Rules::Pdfium`] as `GetIntegerFor` reads it
+    /// ([`int_entry`](Self::int_entry)), its 32 bits, an integer past
+    /// `i32::MAX` not told, as a word of flags written unsigned is held so,
+    /// and one past `u32::MAX` 0; under [`Rules::Iso`] an integer through
+    /// its chain of references (`access::i64_of_with`) from `i32::MIN` to
+    /// `u32::MAX`, its 32 bits, as a word of flags is written signed or
+    /// unsigned, and none for one past them, told as [`Fault::WrongType`].
+    pub(crate) fn flags_entry(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Option<u32>, Error> {
+        let Some(raw) = dict.get(key.as_bytes()) else {
+            return Ok(None);
+        };
+        let objects: &dyn Resolve<'o> = &self.objects;
+        if self.rules != Rules::Iso {
+            let wrong = Fault::WrongType { key };
+            let mut sink = map_sink(&mut *self.sink, |at, fault| match fault {
+                access::Fault::OutOfRange => None,
+                fault => told(fault, Some(&wrong)).map(|fault| (at, fault)),
+            });
+            let read = access::integer_of_with(objects, raw, within, self.rules, HOPS, &mut sink)?;
+            return Ok(read.map(|n| n as u32));
+        }
+        let read = {
+            let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+            access::i64_of_with(objects, raw, within, self.rules, HOPS, &mut sink)?
+        };
+        Ok(match read {
+            Some(n) if (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) => {
+                Some(access::pdfium_i32(n) as u32)
+            }
+            Some(_) => {
+                self.say(within, raw.at(), Fault::WrongType { key });
+                None
+            }
+            None => None,
+        })
+    }
+
+    /// `key`'s entry as a number, held as an `f32` (`access::f32_of_with`),
+    /// none where it's absent: under [`Rules::Iso`] a number through its
+    /// chain of references; under [`Rules::Pdfium`] as `GetFloatFor` reads
+    /// it, `0` for what's no number. One too large for an `f32` is none, as
+    /// what's no number is under ISO's rules, told as [`Fault::WrongType`].
     pub(crate) fn float_entry(
         &mut self,
         dict: &'o Dict,
@@ -435,100 +626,157 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let Some(raw) = dict.get(key.as_bytes()) else {
             return Ok(None);
         };
-        self.float_value(raw, within, Some(key))
+        self.number(raw, within, Fault::WrongType { key }, false)
     }
 
-    pub(crate) fn float_value(
+    /// `item`, an element of an array in the object `within`, as a number
+    /// as [`float_entry`](Self::float_entry) reads one (under
+    /// [`Rules::Pdfium`] as `GetFloatAt` reads it, `0` for what's no
+    /// number): what isn't a number, `null` among them, told once as
+    /// `wrong`.
+    pub(crate) fn number_at(
         &mut self,
-        raw: &'o Object,
+        item: &'o Object,
         within: Option<ObjectId>,
-        key: Option<&'static str>,
+        wrong: Fault,
     ) -> Result<Option<f32>, Error> {
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
+        self.number(item, within, wrong, true)
+    }
+
+    fn number(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+        wrong: Fault,
+        element: bool,
+    ) -> Result<Option<f32>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut said = false;
+        let read = {
+            let mut sink = map_sink(&mut *self.sink, |at, fault| {
+                let fault = told(fault, Some(&wrong))?;
+                said |= fault == wrong;
+                Some((at, fault))
+            });
+            access::f32_of_with(objects, value, within, self.rules, HOPS, &mut sink)?
         };
-        match obj.as_number() {
-            Some(v) => {
-                let f = v as f32;
-                if f.is_finite() {
-                    Ok(Some(f))
-                } else {
-                    if let Some(key) = key {
-                        self.say(id, obj.at(), Fault::WrongType { key });
-                    }
-                    Ok(None)
-                }
+        match read {
+            Some(v) if v.is_finite() => Ok(Some(v)),
+            // Past an `f32`'s range: no number to place anything by.
+            Some(_) => {
+                self.say(within, value.at(), wrong);
+                Ok(None)
             }
             None => {
-                if let Some(key) = key {
-                    self.say(id, obj.at(), Fault::WrongType { key });
+                if element && !said {
+                    self.say(within, value.at(), wrong);
                 }
                 Ok(None)
             }
         }
     }
 
-    /// Reads a 4-number `[x0, y0, x1, y1]` array, returning both raw `[f32; 4]`
-    /// (matching `FPDFAnnot_GetRect`) and normalized [`Rect`].
+    /// A dash array's first 32 numbers in the object `within`, each as
+    /// [`number_at`](Self::number_at) reads it, what isn't one told as
+    /// [`Fault::WrongType`] for `key`; those below 0 are left out.
+    pub(crate) fn dashes(
+        &mut self,
+        items: &'o [Object],
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Vec<f32>, Error> {
+        let mut dashes = Vec::with_capacity(items.len().min(32));
+        for item in items.iter().take(32) {
+            if let Some(v) = self.number_at(item, within, Fault::WrongType { key })?
+                && v >= 0.0
+            {
+                dashes.push(v);
+            }
+        }
+        Ok(dashes)
+    }
+
+    /// `key`'s entry as an array of four numbers (`access::numbers_for_with`),
+    /// as its numbers are written and as a box in order: under PDFium's
+    /// rules as `GetRectFor` reads one, exactly four, each as `GetFloatAt`
+    /// reads it. What isn't one is told as [`Fault::InvalidRect`] for
+    /// `/Rect`, else as [`Fault::WrongType`]; a number too large for an
+    /// `f32` is none, as what's no number is, under ISO's rules, and `0`
+    /// under PDFium's.
     pub(crate) fn rect4(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Option<([f32; 4], Rect)>, Error> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
+        let wrong = if key == "Rect" {
+            Fault::InvalidRect
+        } else {
+            Fault::WrongType { key }
+        };
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let read = {
+            let mut sink = telling(&mut *self.sink, Some(wrong.clone()));
+            access::numbers_for_with::<4, _, _>(
+                objects,
+                dict,
+                within,
+                key.as_bytes(),
+                self.rules,
+                HOPS,
+                &mut sink,
+            )?
+        };
+        let Some(numbers) = read else {
             return Ok(None);
         };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        let Some(arr) = obj.as_array() else {
-            if key == "Rect" {
-                self.say(id, obj.at(), Fault::InvalidRect);
-            } else {
-                self.say(id, obj.at(), Fault::WrongType { key });
-            }
-            return Ok(None);
-        };
-        if arr.len() != 4 && (self.rules == Rules::Iso || arr.len() < 4) {
-            if key == "Rect" {
-                self.say(id, obj.at(), Fault::InvalidRect);
-            } else {
-                self.say(id, obj.at(), Fault::WrongType { key });
-            }
-            return Ok(None);
-        }
-        if arr.len() > 4 {
-            if key == "Rect" {
-                self.say(id, obj.at(), Fault::InvalidRect);
-            } else {
-                self.say(id, obj.at(), Fault::WrongType { key });
+        let nums = numbers.map(|n| n as f32);
+        if nums.iter().any(|n| !n.is_finite()) {
+            self.say(within, dict.get(key.as_bytes()).and_then(Object::at), wrong);
+            if self.rules == Rules::Iso {
+                return Ok(None);
             }
         }
-        let mut nums = [0.0f32; 4];
-        for (slot, item) in nums.iter_mut().zip(arr.iter().take(4)) {
-            match self.float_value(item, id, None)? {
-                Some(v) => *slot = v,
-                None if self.rules == Rules::Pdfium => {
-                    if key == "Rect" {
-                        self.say(id, item.at(), Fault::InvalidRect);
-                    } else {
-                        self.say(id, item.at(), Fault::WrongType { key });
-                    }
-                    *slot = 0.0;
-                }
-                None => {
-                    if key == "Rect" {
-                        self.say(id, item.at(), Fault::InvalidRect);
-                    } else {
-                        self.say(id, item.at(), Fault::WrongType { key });
-                    }
-                    return Ok(None);
-                }
-            }
-        }
+        let nums = nums.map(|n| if n.is_finite() { n } else { 0.0 });
         let [a, b, c, d] = nums;
         Ok(Some((nums, Rect::new(a, b, c, d))))
+    }
+
+    /// A line annotation's `/L`, its two points as written: under
+    /// [`Rules::Iso`] an array of exactly four numbers, as
+    /// [`rect4`](Self::rect4) reads one; under [`Rules::Pdfium`] as
+    /// `FPDFAnnot_GetLine` reads it (`as of chromium/8152`), an array of four
+    /// or more through one reference, its first four as `GetFloatAt` reads
+    /// each, an element that isn't a number told as [`Fault::InvalidPoints`].
+    /// None where there's none, told by the caller.
+    pub(crate) fn line(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+    ) -> Result<Option<[f32; 4]>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        if self.rules == Rules::Iso {
+            let mut sink = telling(&mut *self.sink, None);
+            let read = access::numbers_for_with::<4, _, _>(
+                objects, dict, within, b"L", self.rules, HOPS, &mut sink,
+            )?;
+            let nums = read.map(|numbers| numbers.map(|n| n as f32));
+            return Ok(nums.filter(|nums| nums.iter().all(|n| n.is_finite())));
+        }
+        let read = {
+            let mut sink = telling(&mut *self.sink, None);
+            access::array_for_with(objects, dict, within, b"L", self.rules, HOPS, &mut sink)?
+        };
+        let Some((items, id)) = read.filter(|(items, _)| items.len() >= 4) else {
+            return Ok(None);
+        };
+        let mut nums = [0.0f32; 4];
+        for (slot, item) in nums.iter_mut().zip(items) {
+            *slot = self
+                .number_at(item, id, Fault::InvalidPoints { key: "L" })?
+                .unwrap_or(0.0);
+        }
+        Ok(Some(nums))
     }
 
     pub(crate) fn quad_points(
@@ -536,20 +784,16 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         dict: &'o Dict,
         within: Option<ObjectId>,
     ) -> Result<Option<Vec<QuadPoints>>, Error> {
-        let Some(raw) = dict.get(b"QuadPoints") else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        let Some(arr) = obj.as_array() else {
-            self.say(id, obj.at(), Fault::InvalidQuadPoints);
+        let Some((arr, id)) =
+            self.array_as(dict, within, "QuadPoints", Fault::InvalidQuadPoints)?
+        else {
             return Ok(None);
         };
         let quad_count = arr.len() / 8;
         self.charge(quad_count, size_of::<QuadPoints>())?;
         if arr.is_empty() || !arr.len().is_multiple_of(8) {
-            self.say(id, obj.at(), Fault::InvalidQuadPoints);
+            let at = dict.get(b"QuadPoints").and_then(Object::at);
+            self.say(id, at, Fault::InvalidQuadPoints);
             if self.rules == Rules::Iso || quad_count == 0 {
                 return Ok(None);
             }
@@ -558,16 +802,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         for chunk in arr.as_chunks::<8>().0 {
             let mut vals = [0.0f32; 8];
             for (slot, item) in vals.iter_mut().zip(chunk) {
-                match self.float_value(item, id, None)? {
+                match self.number_at(item, id, Fault::InvalidQuadPoints)? {
                     Some(v) => *slot = v,
-                    None if self.rules == Rules::Pdfium => {
-                        self.say(id, item.at(), Fault::InvalidQuadPoints);
-                        *slot = 0.0;
-                    }
-                    None => {
-                        self.say(id, item.at(), Fault::InvalidQuadPoints);
-                        return Ok(None);
-                    }
+                    None if self.rules == Rules::Pdfium => *slot = 0.0,
+                    None => return Ok(None),
                 }
             }
             out.push(QuadPoints(vals));
@@ -592,29 +830,15 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         }
         let mut pts = Vec::with_capacity(pair_count);
         for chunk in arr.as_chunks::<2>().0 {
-            let x = match self.float_value(&chunk[0], within, None)? {
-                Some(v) => v,
-                None if self.rules == Rules::Pdfium => {
-                    self.say(within, chunk[0].at(), Fault::InvalidPoints { key });
-                    0.0
+            let mut xy = [0.0f32; 2];
+            for (slot, item) in xy.iter_mut().zip(chunk) {
+                match self.number_at(item, within, Fault::InvalidPoints { key })? {
+                    Some(v) => *slot = v,
+                    None if self.rules == Rules::Pdfium => *slot = 0.0,
+                    None => return Ok(None),
                 }
-                None => {
-                    self.say(within, chunk[0].at(), Fault::InvalidPoints { key });
-                    return Ok(None);
-                }
-            };
-            let y = match self.float_value(&chunk[1], within, None)? {
-                Some(v) => v,
-                None if self.rules == Rules::Pdfium => {
-                    self.say(within, chunk[1].at(), Fault::InvalidPoints { key });
-                    0.0
-                }
-                None => {
-                    self.say(within, chunk[1].at(), Fault::InvalidPoints { key });
-                    return Ok(None);
-                }
-            };
-            pts.push(Point::new(x, y));
+            }
+            pts.push(Point::new(xy[0], xy[1]));
         }
         Ok(Some(pts))
     }
@@ -683,13 +907,4 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_semantics::Fault> for SemanticsSink<'_, S
     fn fault(&mut self, place: Place, fault: pdf_semantics::Fault) {
         self.0.fault(place, Fault::Semantics(fault));
     }
-}
-
-pub(crate) fn locked_string(id: Option<ObjectId>, key: &str) -> Error {
-    let id = id.unwrap_or(ObjectId::new(0, 0));
-    Error::Unreadable(Unreadable::new(
-        id,
-        Why::Locked,
-        format!("{id} R holds /{key} as ciphertext: it takes a password"),
-    ))
 }

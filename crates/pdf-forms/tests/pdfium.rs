@@ -255,8 +255,9 @@ fn kind_answer(bytes: &[u8], rules: Rules) -> String {
 
 /// Every `forms-kind` case reads, by PDFium's rules, as the kind PDFium says;
 /// and by ISO 32000-2's the same, but the cases named here, where an `/XFA`
-/// that is `null` or neither a stream nor an array is no entry, and
-/// `/NeedsRendering` is read through a reference.
+/// that is `null` or neither a stream nor an array is no entry,
+/// `/NeedsRendering` and `/AcroForm` are read through their chains of
+/// references, and an `/AcroForm` that is a stream is no dictionary.
 #[test]
 fn pdfium_recorded_form_kinds_agree() {
     const ISO_DIFFERS: &[(&str, &str)] = &[
@@ -267,6 +268,9 @@ fn pdfium_recorded_form_kinds_agree() {
         ("kind-xfa-missing-needs-rendering", "kind 1"),
         ("kind-xfa-by-reference-to-null", "kind 1"),
         ("kind-xfa-needs-rendering-by-reference", "kind 2"),
+        ("kind-xfa-needs-rendering-chained", "kind 2"),
+        ("kind-acroform-chained-three", "kind 1"),
+        ("kind-acroform-a-stream", "kind 0"),
     ];
     let recorded: HashMap<String, String> = read_tsv::<2>("chromium-8152.txt")
         .into_iter()
