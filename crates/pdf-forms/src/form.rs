@@ -362,6 +362,10 @@ struct Inherited<'o> {
     selected: Option<EntryAt<'o>>,
     top_index: Option<u32>,
     da: Option<Cow<'o, [u8]>>,
+    /// The form's `/DA` as PDFium's font map reads it ([`Field::form_da`]),
+    /// handed down unchanged.
+    #[cfg(feature = "text-layout")]
+    form_da: Option<Cow<'o, [u8]>>,
     quadding: Option<Quadding>,
     max_len: Option<u32>,
     /// Whether a `/MaxLen` was held on the way down, a number or not, `null`
@@ -404,6 +408,36 @@ fn default_resources<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok((resources, fonts))
 }
 
+/// The form `dict`'s `/DA`, object `id`, as PDFium's font map reads it under
+/// [`Rules::Pdfium`] (`CPDF_BAFontMap::GetAnnotDefaultFont`, as of
+/// chromium/8152): by `GetFieldAttrForDict` and `GetString`, so through the
+/// one more reference `GetString` follows from one held, where
+/// `CPDF_InteractiveForm::GetDefaultAppearance`, which the form's own
+/// ([`Form::default_appearance`]) is read as, follows one. Read quietly, as
+/// the form's `/DA` is told where it's read as its own. None under
+/// [`Rules::Iso`], which reads one string for both.
+#[cfg(feature = "text-layout")]
+fn font_map_da<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &Reader<'_, R, S>,
+    dict: &'o Dict,
+    id: Option<ObjectId>,
+) -> Result<Option<Cow<'o, [u8]>>, Error> {
+    if reader.rules == Rules::Iso {
+        return Ok(None);
+    }
+    let objects: &dyn Resolve<'o> = &reader.objects;
+    let mut quiet = Reader {
+        objects,
+        rules: reader.rules,
+        budget: &mut Budget::unlimited(),
+        sink: &mut (),
+    };
+    match quiet.attribute(dict, id, "DA")? {
+        Some(held) => quiet.bytes_of(held, "DA"),
+        None => Ok(None),
+    }
+}
+
 /// The font dictionary of the default resources of the form `catalog` names
 /// (`/AcroForm /DR /Font`), as [`Form`] holds it, nothing else of the form
 /// read.
@@ -425,6 +459,8 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     caps: &Caps,
 ) -> Result<Form<'o>, Error> {
     let da = reader.bytes_entry(dict, id, "DA")?;
+    #[cfg(feature = "text-layout")]
+    let form_da = font_map_da(reader, dict, id)?;
     let quadding = (reader.int_entry(dict, id, "Q")?).map(|n| Quadding::from_pdf_int(i64::from(n)));
     let need_appearances = reader
         .bool_entry(dict, id, "NeedAppearances")?
@@ -449,6 +485,8 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     if let Some((entries, within)) = reader.array_entry(dict, id, "Fields")? {
         let inherited = Inherited {
             da: da.clone(),
+            #[cfg(feature = "text-layout")]
+            form_da,
             quadding,
             ..Inherited::default()
         };
@@ -921,6 +959,8 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         selected: selected.entry,
         top_index,
         da: da.clone(),
+        #[cfg(feature = "text-layout")]
+        form_da: inherited.form_da.clone(),
         quadding,
         max_len,
         max_len_held,
@@ -940,6 +980,8 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         value,
         default_value,
         da,
+        #[cfg(feature = "text-layout")]
+        form_da: inherited.form_da.clone(),
         quadding,
         max_len,
         options,

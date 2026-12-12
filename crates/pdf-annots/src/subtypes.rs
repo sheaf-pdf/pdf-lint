@@ -1163,7 +1163,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 Some(other) => FreeTextIntent::Other(Box::from(other)),
             };
             let callout_line = match reader.array_entry(dict, within, "CL")? {
-                Some((arr, cl_id)) => {
+                Some((arr, cl_id, _)) => {
                     if arr.len() != 4 && arr.len() != 6 {
                         reader.say(cl_id, None, Fault::InvalidPoints { key: "CL" });
                     }
@@ -1254,7 +1254,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 PolyKind::PolyLine
             };
             let vertices = match reader.array_entry(dict, within, "Vertices")? {
-                Some((arr, v_id)) => reader
+                Some((arr, v_id, _)) => reader
                     .point_pairs(arr, v_id, None, "Vertices")?
                     .unwrap_or_default(),
                 None => Vec::new(),
@@ -1275,10 +1275,12 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         AnnotSubtype::Ink => {
             let mut strokes = Vec::new();
             match reader.array_entry(dict, within, "InkList")? {
-                Some((outer, outer_id)) => {
+                Some((outer, outer_id, _)) => {
                     for sub in outer {
                         let wrong = Fault::InvalidPoints { key: "InkList" };
-                        let Some((arr, sub_id)) = reader.array_value(sub, outer_id, wrong)? else {
+                        let Some((arr, sub_id, sub_at)) =
+                            reader.array_value(sub, outer_id, wrong)?
+                        else {
                             // A path that isn't an array is one of no
                             // points by PDFium's rules, as
                             // `FPDFAnnot_GetInkListPath` reads it (`as of
@@ -1289,7 +1291,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                             }
                             continue;
                         };
-                        if let Some(pts) = reader.point_pairs(arr, sub_id, sub.at(), "InkList")? {
+                        if let Some(pts) = reader.point_pairs(arr, sub_id, sub_at, "InkList")? {
                             reader.charge(1, size_of::<Vec<Point>>())?;
                             strokes.push(pts);
                         }

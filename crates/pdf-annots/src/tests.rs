@@ -4748,3 +4748,82 @@ fn a_word_of_flags_is_its_32_bits() {
         assert_eq!(AnnotFlags::from_pdf_int(value).bits(), bits, "{value}");
     }
 }
+
+#[test]
+fn a_fault_of_an_array_reached_by_reference_is_placed_on_the_array() {
+    // Each array is object 1, written at 80..90; the annotation, object 9,
+    // names it by a reference written at 30..36 in it. A fault of the array
+    // as a whole is told in the object the array is, at its own span.
+    let (written, held) = (
+        pdf_objects::Span::new(None, 30, 36),
+        pdf_objects::Span::new(None, 80, 90),
+    );
+    let numbers = |numbers: &[i64]| {
+        let items: Vec<Object> = numbers.iter().map(|&n| Object::from(n)).collect();
+        Object::from(items).with_span(held)
+    };
+    let by_reference = Object::reference(1).with_span(written);
+    let (array, annot) = (ObjectId::new(1, 0), ObjectId::new(9, 0));
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(10),
+            Object::from(10),
+        ]
+    };
+    let cases = [
+        (
+            "Square",
+            "C",
+            numbers(&[1, 0]),
+            Fault::InvalidColor { key: "C" },
+        ),
+        (
+            "Highlight",
+            "QuadPoints",
+            numbers(&[0, 0, 1, 0, 0, 1]),
+            Fault::InvalidQuadPoints,
+        ),
+        (
+            "Ink",
+            "InkList",
+            numbers(&[0, 0, 1]),
+            Fault::InvalidPoints { key: "InkList" },
+        ),
+    ];
+    for (subtype, key, value, fault) in cases {
+        let objects = BTreeMap::from([(array, value)]);
+        let entry = if key == "InkList" {
+            Object::from(vec![by_reference.clone()])
+        } else {
+            by_reference.clone()
+        };
+        let mut dict = dict! { "Subtype" => Object::name(subtype), "Rect" => rect() };
+        dict.set(key, entry);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut told: Vec<(pdf_objects::fault::Place, Fault)> = Vec::new();
+            Annot::from_dict_with(
+                &objects,
+                &dict,
+                Some(annot),
+                rules,
+                &mut Budget::default(),
+                &mut told,
+            )
+            .unwrap();
+            // What else is told (a markup's quadrilaterals none at all) is
+            // told in the annotation.
+            let on_array: Vec<_> = told
+                .into_iter()
+                .filter(|(place, _)| place.object == Some(array))
+                .collect();
+            let place = pdf_objects::fault::Place::new(Some(array), Some(held));
+            assert_eq!(
+                on_array,
+                [(place, fault.clone())],
+                "{subtype} under {rules:?}"
+            );
+        }
+    }
+}

@@ -261,6 +261,33 @@ mod tests {
         }
     }
 
+    /// By PDFium's rules the form dictionary is read through two references,
+    /// as `GetDictFor` reads it, and told of only where a third is met; by
+    /// ISO's through the whole chain, told of nowhere.
+    #[test]
+    fn a_form_through_references_is_read_as_far_as_the_rules_go() {
+        let objects = HashMap::from([
+            (id(5), Object::from(dict! { "XFA" => Vec::<Object>::new() })),
+            (id(6), Object::reference(5)),
+            (id(7), Object::reference(6)),
+        ]);
+        let read = |first: u32, rules| {
+            let catalog = dict! { "AcroForm" => Object::reference(first) };
+            let mut told: Vec<(pdf_objects::fault::Place, Fault)> = Vec::new();
+            let kind = FormKind::read_with(&objects, &catalog, rules, &mut told).unwrap();
+            let told: Vec<_> = told.into_iter().map(|(_, fault)| fault).collect();
+            (kind, told)
+        };
+        let fore = FormKind::XfaForeground;
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            assert_eq!(read(5, rules), (fore, vec![]), "{rules:?}");
+            assert_eq!(read(6, rules), (fore, vec![]), "{rules:?}");
+        }
+        assert_eq!(read(7, Rules::Iso), (fore, vec![]));
+        let wrong = Fault::WrongType { key: "AcroForm" };
+        assert_eq!(read(7, Rules::Pdfium), (FormKind::None, vec![wrong]));
+    }
+
     #[test]
     fn a_null_xfa_and_a_referenced_needs_rendering_go_by_the_rules() {
         let objects = HashMap::from([(id(5), Object::null()), (id(6), Object::from(true))]);

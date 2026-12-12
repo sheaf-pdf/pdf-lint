@@ -43,8 +43,10 @@ use crate::{Resolve, Triage, Unreadable, Why};
 /// A dictionary resolved from a direct or indirect value, paired with its owning [`ObjectId`].
 pub type DictAt<'o> = (&'o Dict, Option<ObjectId>);
 
-/// An array resolved from a direct or indirect value, paired with its owning [`ObjectId`].
-pub type ArrayAt<'o> = (&'o [Object], Option<ObjectId>);
+/// An array resolved from a direct or indirect value, paired with its owning [`ObjectId`] and its
+/// own [`Span`] there: the place of the array as a whole, where a fault about it (its length, say)
+/// is told.
+pub type ArrayAt<'o> = (&'o [Object], Option<ObjectId>, Option<Span>);
 
 /// Result of resolving an [`Object`] through zero or more indirect references ([`follow`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1293,7 +1295,8 @@ pub fn array_of<'o, R: Resolve<'o>>(
 
 /// Resolves `value` (inside `within`) as an array under `rules`, reporting access faults to
 /// `sink`: under [`Rules::Iso`] through the chain, under [`Rules::Pdfium`] one reference, as
-/// `GetArrayFor` and `GetArrayAt` read one (`as of chromium/8152`).
+/// `GetArrayFor` and `GetArrayAt` read one (`as of chromium/8152`). The array is given with the
+/// object it was reached in and its span there ([`ArrayAt`]).
 ///
 /// # Errors
 ///
@@ -1314,7 +1317,7 @@ where
         return Ok(None);
     };
     Ok(match reached.object.as_array() {
-        Some(items) => Some((items, reached.owner)),
+        Some(items) => Some((items, reached.owner, reached.object.at())),
         None => wrong(sink, &reached),
     })
 }

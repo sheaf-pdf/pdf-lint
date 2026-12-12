@@ -232,6 +232,11 @@ pub struct Field<'o> {
     pub(crate) value: Option<Arc<FieldValue<'o>>>,
     pub(crate) default_value: Option<Arc<FieldValue<'o>>>,
     pub(crate) da: Option<Cow<'o, [u8]>>,
+    /// The form's `/DA` as PDFium's font map reads it, under
+    /// [`Rules::Pdfium`] alone: a widget's text is in the font it names where
+    /// the string it's drawn with reads empty.
+    #[cfg(feature = "text-layout")]
+    pub(crate) form_da: Option<Cow<'o, [u8]>>,
     pub(crate) quadding: Option<Quadding>,
     pub(crate) max_len: Option<u32>,
     pub(crate) options: Found<'o>,

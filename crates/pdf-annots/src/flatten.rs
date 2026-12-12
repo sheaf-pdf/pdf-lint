@@ -263,7 +263,7 @@ where
     };
     let raw_items: Option<&[Object]> = reader
         .array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
-        .map(|(items, _)| items);
+        .map(|(items, ..)| items);
 
     let mut canvas = Canvas::new();
     let mut kept_slots = vec![true; raw_items.map_or(0, <[Object]>::len)];

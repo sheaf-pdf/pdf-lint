@@ -343,7 +343,7 @@ fn viewer(data: &[u8]) -> String {
         access::array_for_with(&objects, dict, at, b"PrintPageRange", pdfium, HOPS, &mut ())
             .expect(read)
     });
-    let range: Vec<String> = range.map_or_else(Vec::new, |(items, at)| {
+    let range: Vec<String> = range.map_or_else(Vec::new, |(items, at, _)| {
         (items.iter())
             .map(|item| {
                 let n = access::integer_of_with(&objects, item, at, pdfium, HOPS, &mut ());
@@ -402,7 +402,7 @@ fn annots(data: &[u8]) -> String {
         HOPS,
         &mut (),
     );
-    let Some((items, at)) = annots.expect(read) else {
+    let Some((items, at, _)) = annots.expect(read) else {
         return "none".to_string();
     };
     let mut out = Vec::new();
@@ -438,7 +438,7 @@ fn annots(data: &[u8]) -> String {
             rect.join(" ")
         )];
         let border = access::array_for_with(&objects, annot, at, b"Border", pdfium, HOPS, &mut ());
-        if let Some((border, at)) = border.expect(read).filter(|(items, _)| items.len() >= 3) {
+        if let Some((border, at, _)) = border.expect(read).filter(|(items, ..)| items.len() >= 3) {
             let widths: Vec<String> = (border[..3].iter())
                 .map(|item| {
                     let width = access::f32_of_with(&objects, item, at, pdfium, HOPS, &mut ());

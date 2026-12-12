@@ -126,7 +126,8 @@ pub(crate) fn read_color<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     key: &'static str,
 ) -> Result<Option<AnnotColor>, Error> {
-    let Some((arr, id)) = reader.array_as(dict, within, key, Fault::InvalidColor { key })? else {
+    let Some((arr, id, at)) = reader.array_as(dict, within, key, Fault::InvalidColor { key })?
+    else {
         return Ok(None);
     };
     let mut vals = Vec::with_capacity(arr.len().min(4));
@@ -145,7 +146,6 @@ pub(crate) fn read_color<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         &[r, g, b] => Ok(Some(AnnotColor::Rgb([r, g, b]))),
         &[c, m, y, k] => Ok(Some(AnnotColor::Cmyk([c, m, y, k]))),
         _ => {
-            let at = dict.get(key.as_bytes()).and_then(Object::at);
             reader.say(id, at, Fault::InvalidColor { key });
             Ok(None)
         }
@@ -383,7 +383,7 @@ pub(crate) fn read_legacy_border<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     within: Option<ObjectId>,
 ) -> Result<Option<LegacyBorder>, Error> {
-    let Some((arr, id)) = reader.array_entry(dict, within, "Border")? else {
+    let Some((arr, id, _)) = reader.array_entry(dict, within, "Border")? else {
         return Ok(None);
     };
     if arr.len() < 3 {
@@ -396,7 +396,7 @@ pub(crate) fn read_legacy_border<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let bw = reader.number_at(&arr[2], id, wrong())?.unwrap_or(0.0);
     let dash = match arr.get(3) {
         Some(d_obj) => match reader.array_value(d_obj, id, wrong())? {
-            Some((d_arr, d_id)) => Some(reader.dashes(d_arr, d_id, "Border")?),
+            Some((d_arr, d_id, _)) => Some(reader.dashes(d_arr, d_id, "Border")?),
             None => None,
         },
         None => None,
@@ -446,7 +446,7 @@ fn read_borders_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             None => BorderStyle::Solid,
         };
         let mut dash = match reader.array_entry(bs, bs_id, "D")? {
-            Some((d_arr, d_id)) => reader.dashes(d_arr, d_id, "D")?,
+            Some((d_arr, d_id, _)) => reader.dashes(d_arr, d_id, "D")?,
             None => Vec::new(),
         };
         if style == BorderStyle::Dashed && dash.is_empty() {

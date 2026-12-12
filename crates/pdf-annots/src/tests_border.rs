@@ -51,6 +51,9 @@ fn objects() -> Objects {
         7,
         Object::from(dict! { "S" => Object::name("C"), "I" => 2 }),
     );
+    // A reference to the border style dictionary 1, and one to that.
+    put(8, Object::from(ObjectId::new(1, 0)));
+    put(9, Object::from(ObjectId::new(8, 0)));
     objects
 }
 
@@ -357,6 +360,22 @@ fn cases() -> Vec<Case> {
             },
             &[],
         ),
+        // Both rules read a dictionary through a reference to a reference,
+        // PDFium's `GetDictFor` among them, and tell nothing of it; through
+        // one more, PDFium's reads none.
+        case(
+            "/BS through a reference to a reference",
+            square(dict! { "BS" => ObjectId::new(8, 0) }),
+            border(3.0, BorderStyle::Inset, &[]),
+            &[],
+        ),
+        case(
+            "/BS through three references",
+            square(dict! { "BS" => ObjectId::new(9, 0) }),
+            border(3.0, BorderStyle::Inset, &[]),
+            &[],
+        )
+        .by_pdfium(Border::default(), &[wrong("BS")]),
         case(
             "/BS's width by reference",
             square(dict! { "BS" => dict! { "W" => ObjectId::new(6, 0) } }),
@@ -391,9 +410,9 @@ fn cases() -> Vec<Case> {
             &[Fault::ReferenceLoop],
         )
         // PDFium's `GetDictFor` follows two references and goes no further,
-        // so it meets no loop: each reference it finds where it reads no
-        // more is a reference to a reference, told as no dictionary.
-        .by_pdfium(Border::default(), &[wrong("BS"), wrong("BS")]),
+        // so it meets no loop: a reference to a reference where it reads no
+        // more, told as no dictionary.
+        .by_pdfium(Border::default(), &[wrong("BS")]),
         case(
             "/BS a reference to nothing",
             square(dict! { "BS" => ObjectId::new(50, 0) }),

@@ -588,7 +588,7 @@ fn dictionaries_arrays_and_streams_read_each_class_by_each_rules() {
     let arrays = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
             Ok(array_for_with(store, d, Some(D), key, rules, HOPS, sink)?
-                .map(|(items, owner)| (items.len(), owner)))
+                .map(|(items, owner, _)| (items.len(), owner)))
         }
     };
     check(
@@ -623,6 +623,32 @@ fn dictionaries_arrays_and_streams_read_each_class_by_each_rules() {
             Ok(stream_of_with(store, direct, Some(D), rules, HOPS, sink)?.map(|(at, _)| at))
         });
         assert_eq!((got, kinds(&faults)), (Ok(None), vec![WrongType]));
+    }
+}
+
+#[test]
+fn an_array_is_placed_where_it_was_reached() {
+    // `/A 17 0 R` written at 30..36 in object 50; object 17 the array, written at 80..87.
+    let (written, held) = (Span::new(None, 30, 36), Span::new(None, 80, 87));
+    let array = Object::from(vec![Object::from(1), Object::from(0)]).with_span(held);
+    let store = MixedStore {
+        objects: BTreeMap::from([(id(17), array)]),
+        errors: BTreeMap::new(),
+    };
+    let store = &store;
+    let direct = Object::from(vec![Object::from(1)]).with_span(written);
+    let d = dict! { "A" => Object::reference(17).with_span(written), "B" => direct };
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        let (got, _) = both(|sink| {
+            Ok(array_for_with(store, &d, Some(D), b"A", rules, HOPS, sink)?
+                .map(|(items, owner, at)| (items.len(), owner, at)))
+        });
+        assert_eq!(got, Ok(Some((2, Some(id(17)), Some(held)))), "{rules:?}");
+        let (got, _) = both(|sink| {
+            Ok(array_for_with(store, &d, Some(D), b"B", rules, HOPS, sink)?
+                .map(|(items, owner, at)| (items.len(), owner, at)))
+        });
+        assert_eq!(got, Ok(Some((1, Some(D), Some(written)))), "{rules:?}");
     }
 }
 

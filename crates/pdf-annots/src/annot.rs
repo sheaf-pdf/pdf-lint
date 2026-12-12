@@ -416,7 +416,7 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         budget,
         sink,
     };
-    let Some((items, annots_id)) =
+    let Some((items, annots_id, _)) =
         reader.array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
     else {
         return Ok(Vec::new());

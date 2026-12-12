@@ -165,8 +165,12 @@ impl fmt::Debug for WidgetText<'_> {
 ///   [`Fault::DefaultAppearance`] in the object it was read from. A widget's
 ///   own of a dictionary that isn't a widget annotation's (no `/Subtype
 ///   /Widget`), which `pdf-annots` doesn't parse, is parsed here as the
-///   field's is. Where there is none, or it names no font, the text is drawn
-///   in Helvetica at an automatic size, as PDFium draws it, and
+///   field's is. Under [`Rules::Pdfium`], where the string reads empty
+///   (there's none, or it's `null`, an empty string, or a value of another
+///   type), the font is the one the form's `/DA` names, read through two
+///   references, as PDFium's font map names it; the color and the size stay
+///   the empty string's. Where there is none, or it names no font, the text
+///   is drawn in Helvetica at an automatic size, as PDFium draws it, and
 ///   [`Fault::MissingDefaultAppearance`] is told, once: where the string is
 ///   the widget's own that `pdf-annots` parsed, it's told by `pdf-annots`,
 ///   as a string that names no font.
@@ -279,7 +283,8 @@ impl WidgetDa {
 /// The default appearance string of `widget` of `field`, `annot` the widget
 /// read as an annotation: the widget's own `/DA`, else the field's effective
 /// one (its own, an ancestor's, or the form's), each with the object it's
-/// read from.
+/// read from, its font under [`Rules::Pdfium`] the form's where it reads
+/// empty ([`form_font`]).
 ///
 /// The widget's own is the one `pdf-annots` parsed reading `annot`, which
 /// told what departs in it, so it's told once; where `annot` isn't a
@@ -314,12 +319,13 @@ where
         Some(own) => {
             let at = widget.id().or(field.id());
             if let TypedAnnot::Widget(typed) = annot.typed() {
-                return Ok(WidgetDa {
+                let read = WidgetDa {
                     parsed: typed.da.clone(),
                     given: true,
                     at,
                     by_annots: true,
-                });
+                };
+                return Ok(form_font(read, own.is_empty(), field, rules, budget));
             }
             (Some(own), at)
         }
@@ -335,12 +341,44 @@ where
             },
         )
     });
-    Ok(WidgetDa {
+    let read = WidgetDa {
         parsed,
         given: da.is_some(),
         at,
         by_annots: false,
-    })
+    };
+    let empty = da.as_deref().is_none_or(<[u8]>::is_empty);
+    Ok(form_font(read, empty, field, rules, budget))
+}
+
+/// `read`, its font named by the form's `/DA` where the string it was read
+/// from is `empty` (there's none, or it has no bytes), under
+/// [`Rules::Pdfium`], as PDFium's font map names a widget's font
+/// (`CPDF_BAFontMap::GetAnnotDefaultFont`, as of chromium/8152): by the
+/// string `GetFieldAttr` and `GetString` read of the widget, and by the
+/// form's where that's empty. The color and the size stay the string's, as
+/// `CPDF_FormControl::GetDefaultAppearance` reads them, which a `/DA` held
+/// stops at, `null` among it. Under [`Rules::Iso`] one string gives all
+/// three.
+fn form_font(
+    mut read: WidgetDa,
+    empty: bool,
+    field: &Field<'_>,
+    rules: Rules,
+    budget: &mut Budget,
+) -> WidgetDa {
+    if rules == Rules::Iso || !empty {
+        return read;
+    }
+    let font_name = (field.form_da.as_deref())
+        .and_then(|da| DefaultAppearance::parse(da, budget))
+        .and_then(|da| da.font_name);
+    if font_name.is_some() {
+        read.parsed
+            .get_or_insert_with(DefaultAppearance::default)
+            .font_name = font_name;
+    }
+    read
 }
 
 /// A text widget's appearance made from what the read layer gives
