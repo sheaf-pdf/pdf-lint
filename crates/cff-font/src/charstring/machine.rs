@@ -297,7 +297,9 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     /// Which of its elements are numbers written as integers, one of
     /// §3.2's four integer forms that no operator has made or copied since
     /// (`roll` moves one as it is), a bit each from the bottom: what PDFium
-    /// asks of a subroutine's number, an element's or a `seac`'s code.
+    /// asks of a subroutine's number, an element's or a `seac`'s code. The
+    /// bits at its length and above say nothing: each is set as its number
+    /// is pushed.
     written: u64,
     /// The numbers and operators run, which PDFium's reading counts.
     operations: u64,
@@ -667,17 +669,19 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         let room = self.caps.argument_stack.min(ARGUMENT_STACK);
         let slots = self.stack.get_mut(len..room)?;
         let program = &mut self.frames[self.depth].program;
-        let start = program.offset();
-        let (count, integers) = program.numbers(slots);
-        // A number as its program writes it, an integer's form or not.
-        self.written = self.written & ((1 << len) - 1) | integers << len;
+        let start = program.read();
+        let (count, fives) = program.numbers(slots);
+        // A number as its program writes it, an integer's form or not. The
+        // bits at the stack's length and above say nothing: each is set as
+        // its number is pushed.
+        self.written = (self.written | u64::MAX << len) & !(fives << len);
         self.len = len + count;
         let operator = program.operator();
         if pdfium {
             self.operations += count as u64 + u64::from(operator.is_some());
         }
         // No more than a whole run's, which the budget has left.
-        budget.charge_work_left((program.offset() - start) as u64);
+        budget.charge_work_left((program.read() - start) as u64);
         operator
     }
 
@@ -1322,8 +1326,8 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         self.pop();
         let local = operator == Operator::Callsubr;
         let (subrs, structure) = match local {
-            true => (self.local, Structure::LocalSubrIndex),
-            false => (Some(self.global), Structure::GlobalSubrIndex),
+            true => (self.local.as_ref(), Structure::LocalSubrIndex),
+            false => (Some(&self.global), Structure::GlobalSubrIndex),
         };
         let no_such = Refusal::NoSuchSubr { number };
         let Some(subrs) = subrs else {
@@ -1367,7 +1371,12 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         if !O::GEOMETRY && self.reuse(subr, at, budget)? {
             return Ok(());
         }
-        let key = Key::new(subr, self.fd, self.len, self.phase());
+        // A run is summarised under its key, and none is where the listener
+        // draws.
+        let key = match O::GEOMETRY {
+            true => Key::default(),
+            false => Key::new(subr, self.fd, self.len, self.phase()),
+        };
         let program = Program::new(bytes, start, structure);
         self.depth += 1;
         self.frames[self.depth] = Frame::new(program, Some(subr), key, self.len, self.stems);

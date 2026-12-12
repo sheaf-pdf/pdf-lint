@@ -114,6 +114,13 @@ impl<'a> Program<'a> {
         self.start + self.at
     }
 
+    /// How many of its bytes are read: where its next token begins, from
+    /// its own first byte.
+    #[inline]
+    pub(super) const fn read(&self) -> usize {
+        self.at
+    }
+
     /// The bytes it has left, from its next token's first.
     #[inline]
     pub(super) fn rest(&self) -> &'a [u8] {
@@ -156,15 +163,16 @@ impl<'a> Program<'a> {
     /// charge: a number whole within its bytes, of §3.2's five forms. It
     /// stops at the first token that isn't one, which it leaves to be read:
     /// an operator, a number its end cuts short, or none; and where `into`
-    /// is full. Gives how many it read and which of them were written as
-    /// integers, a bit each from the first: every form but the five-byte
-    /// one. The caller charges the bytes it moved past.
+    /// is full. Gives how many it read and which of them were written in
+    /// the five-byte form, a bit each from the first: every other form is
+    /// an integer's. The caller charges the bytes it moved past
+    /// ([`Program::read`]).
     #[inline(always)]
     pub(super) fn numbers(&mut self, into: &mut [Fixed]) -> (usize, u64) {
         let bytes = self.bytes;
         let mut at = self.at;
-        // Which were written in the five-byte form, a bit each.
         let (mut count, mut fives) = (0, 0_u64);
+        // How many bytes the number read last is: one of §3.2's forms.
         let mut form = 0;
         while let Some(slot) = into.get_mut(count) {
             let Some(&b0) = bytes.get(at) else { break };
@@ -195,6 +203,8 @@ impl<'a> Program<'a> {
                         break;
                     };
                     form = 5;
+                    // A slice of the argument stack, of fewer numbers than
+                    // a `u64` has bits.
                     fives |= 1 << count;
                     i32::from_be_bytes(four)
                 }
@@ -208,12 +218,7 @@ impl<'a> Program<'a> {
             self.at = at;
             self.last = Last::Number(n, form);
         }
-        // A slice of the argument stack, of fewer numbers than a `u64`
-        // has bits.
-        let read = 1_u64
-            .checked_shl(count as u32)
-            .map_or(u64::MAX, |bit| bit - 1);
-        (count, read & !fives)
+        (count, fives)
     }
 
     /// Reads the operator its next token is, where that token is an
@@ -510,23 +515,24 @@ mod tests {
                     let bytes = &whole[..len];
                     let mut budget = Budget::default();
                     let mut one = Program::new(bytes, 100, Structure::CharStringsIndex);
-                    let (mut numbers, mut integers) = (Vec::new(), 0_u64);
+                    let (mut numbers, mut fives) = (Vec::new(), 0_u64);
                     while numbers.len() < room {
                         let mut ahead = one;
                         let Ok(Token::Number(n)) = ahead.next(false, &mut budget) else {
                             break;
                         };
                         let five = matches!(ahead.last(), Last::Number(_, 5));
-                        integers |= u64::from(!five) << numbers.len();
+                        fives |= u64::from(five) << numbers.len();
                         numbers.push(n);
                         one = ahead;
                     }
                     let mut run = Program::new(bytes, 100, Structure::CharStringsIndex);
                     let mut stack = [Fixed::ZERO; 48];
-                    let (count, written) = run.numbers(&mut stack[..room]);
+                    let (count, in_five) = run.numbers(&mut stack[..room]);
                     assert_eq!(&stack[..count], &numbers[..], "{bytes:?} into {room}");
-                    assert_eq!(written, integers, "{bytes:?} into {room}");
+                    assert_eq!(in_five, fives, "{bytes:?} into {room}");
                     assert_eq!(state(&run), state(&one), "{bytes:?} into {room}");
+                    assert_eq!(run.read(), one.offset() - 100);
                     runs += usize::from(count > 1);
                     let mut ahead = one;
                     match ahead.next(false, &mut budget) {

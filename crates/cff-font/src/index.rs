@@ -252,14 +252,36 @@ impl<'a> Index<'a> {
     }
 
     /// Object `i`'s bytes and where it begins: [`Index::get`]'s and
-    /// [`Index::offset`]'s, each offset read once.
+    /// [`Index::offset`]'s, its two offsets, which lie together, read at
+    /// once.
     #[inline]
     pub(crate) fn object(&self, i: usize) -> Option<(&'a [u8], usize)> {
         if i >= self.len() {
             return None;
         }
-        let begins = self.bound(i)?;
-        Some((self.data.get(begins..self.bound(i + 1)?)?, begins))
+        let size = usize::from(self.off_size);
+        // Two offsets of 1 to 4 bytes (§5), each size's pair read at once.
+        let (begins, ends) = match *bytes(self.data, self.entry(i), 2 * size)? {
+            [a, b] => (u32::from(a), u32::from(b)),
+            [a, b, c, d] => (
+                u32::from_be_bytes([0, 0, a, b]),
+                u32::from_be_bytes([0, 0, c, d]),
+            ),
+            [a, b, c, d, e, f] => (
+                u32::from_be_bytes([0, a, b, c]),
+                u32::from_be_bytes([0, d, e, f]),
+            ),
+            [a, b, c, d, e, f, g, h] => (
+                u32::from_be_bytes([a, b, c, d]),
+                u32::from_be_bytes([e, f, g, h]),
+            ),
+            ref pair => {
+                let (begins, ends) = pair.split_at_checked(size)?;
+                (offset(begins), offset(ends))
+            }
+        };
+        let begins = reach(self.base, begins)?;
+        Some((self.data.get(begins..reach(self.base, ends)?)?, begins))
     }
 
     /// Where its offset `k` reaches, from the data's first byte: object `k`'s
@@ -336,8 +358,14 @@ fn bytes(data: &[u8], at: usize, n: usize) -> Option<&[u8]> {
 /// holds them.
 #[inline]
 fn read_offset(data: &[u8], at: usize, size: u8) -> Option<u32> {
+    Some(offset(bytes(data, at, usize::from(size))?))
+}
+
+/// The offset `bytes` are, big-endian.
+#[inline]
+fn offset(bytes: &[u8]) -> u32 {
     // An INDEX's offsets are 1 to 4 bytes (§5), each size read at once.
-    Some(match *bytes(data, at, usize::from(size))? {
+    match *bytes {
         [a] => u32::from(a),
         [a, b] => u32::from_be_bytes([0, 0, a, b]),
         [a, b, c] => u32::from_be_bytes([0, a, b, c]),
@@ -345,7 +373,7 @@ fn read_offset(data: &[u8], at: usize, size: u8) -> Option<u32> {
         ref bytes => bytes
             .iter()
             .fold(0, |offset, &byte| offset << 8 | u32::from(byte)),
-    })
+    }
 }
 
 /// Where `offset` reaches from `base`: `None` where the sum passes a `usize`,
@@ -412,6 +440,39 @@ mod tests {
             assert_eq!(index.iter().len(), 4);
             assert!(index.iter().eq(ITEMS.iter().copied()));
         }
+    }
+
+    /// An object's bytes and its beginning read at once are what
+    /// [`Index::get`] and [`Index::offset`] read apart, over bytes nothing
+    /// was held to as over the data read: an INDEX of each offset size
+    /// over its data cut at each length, and with each of its bytes
+    /// changed, each way.
+    #[test]
+    fn an_object_read_at_once_is_its_bytes_and_its_offset() {
+        let mut held = [0_usize; 2];
+        for off_size in 1..=4 {
+            let mut data = vec![0xEE; 5];
+            let at = fixture::index(&mut data, &ITEMS, off_size);
+            data.extend(b"after");
+            let place = read(&data, at.start).0.unwrap().place();
+            let cuts = (0..=data.len()).map(|cut| data[..cut].to_vec());
+            let changed = (at.start..at.end).flat_map(|byte| {
+                let mut other = data.clone();
+                [0x01, 0x80, 0xFF].map(|bits| {
+                    other[byte] = data[byte] ^ bits;
+                    other.clone()
+                })
+            });
+            for other in cuts.chain(changed) {
+                let index = place.over(&other);
+                for i in 0..=ITEMS.len() {
+                    let apart = index.get(i).map(|bytes| (bytes, index.offset(i).unwrap()));
+                    assert_eq!(index.object(i), apart, "offSize {off_size}, object {i}");
+                    held[usize::from(apart.is_some())] += 1;
+                }
+            }
+        }
+        assert!(held[0] > 500 && held[1] > 500, "{held:?}");
     }
 
     #[test]
