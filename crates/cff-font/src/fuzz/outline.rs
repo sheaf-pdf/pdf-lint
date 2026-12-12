@@ -346,6 +346,9 @@ struct Pass<'a> {
     outlines: &'a Outlines,
     /// Whether the input chose the caps; the default caps' pass is first.
     capped: bool,
+    /// The font read to read each token of a charstring alone
+    /// (`Caps::token_by_token`).
+    alone: &'a Font<'a>,
 }
 
 /// What the body holds of glyph `gid`'s drawing in `pass`, under `work`,
@@ -353,8 +356,9 @@ struct Pass<'a> {
 /// glyph, the same path and the same work through each sink; faults no
 /// more than the work, each placed with a glyph inside the data; the same
 /// glyph or error, path, faults and work through the font's handle over
-/// its data; at the work it took the same, and one unit short refused; the
-/// glyph
+/// its data; the same of all four with each token of its programs read
+/// alone, and the same analysis; at the work it took the same, and one unit
+/// short refused; the glyph
 /// [`Font::glyph`]'s where both give one, and its refusal the drawing's
 /// but for a call's number; where a listener hears the glyph whole, the
 /// path's counts what its operators draw by their patterns ([`counted`]),
@@ -385,6 +389,17 @@ fn glyph(
     assert_eq!(again, all, "the handle drew another");
     assert_eq!(kept, every, "the handle told other faults");
     drew.kept += 1;
+    // A run of tokens read at once is each of them read alone.
+    let mut alone: Vec<(Place, Fault)> = Vec::new();
+    let slowly = draw(pass.alone, gid, limits, &mut alone);
+    assert_eq!((&slowly, &alone), (&all, &every), "a run moved it");
+    let analysed = |font: &Font<'_>| {
+        let mut budget = Budget::new(limits);
+        let mut faults: Vec<(Place, Fault)> = Vec::new();
+        let glyph = font.glyph(gid, &mut budget, &mut faults);
+        (glyph, faults, budget.work_used())
+    };
+    assert_eq!(analysed(font), analysed(pass.alone), "a run moved it");
     let wrapped = |&(_, fault): &(Place, Fault)| fault == Fault::Coordinate;
     let wraps = every.iter().filter(|fault| wrapped(fault)).count();
     for (place, fault) in &every {
@@ -555,7 +570,8 @@ fn glyph(
 /// no more than the work, no memory); the same glyph, path and work
 /// whatever hears its faults, the faults no more than the work and each
 /// placed with a glyph inside the data; the same through the font's
-/// handle; at the work it took the same, and one unit short refused; its
+/// handle; the same with each token of its programs read alone, `alone`'s
+/// drawing; at the work it took the same, and one unit short refused; its
 /// error one such a drawing gives, a glyph PDFium draws nothing of
 /// ([`Error::Undrawn`]), and the note's for a token its program's end cuts
 /// ([`Refusal::Truncated`]) alone, which it reads; and the glyph's analysis
@@ -564,6 +580,7 @@ fn glyph(
 fn as_pdfium(
     font: &Font<'_>,
     strict: &Font<'_>,
+    alone: &Font<'_>,
     gids: impl Iterator<Item = u16>,
     data: &[u8],
     drew: &mut Drew,
@@ -593,6 +610,10 @@ fn as_pdfium(
         let again = draw_kept(&outlines, data, gid, limits, &mut kept);
         assert_eq!(again, all, "the handle drew another");
         assert_eq!(kept, every, "the handle told other faults");
+        // A run of tokens read at once is each of them read alone.
+        let mut each: Vec<(Place, Fault)> = Vec::new();
+        let slowly = draw(alone, gid, limits, &mut each);
+        assert_eq!((&slowly, &each), (&all, &every), "a run moved it");
 
         let (exact, told, spent) = draw(font, gid, limits.with_work(used), ());
         assert_eq!((told, spent), (path, used));
@@ -651,8 +672,9 @@ fn as_pdfium(
 /// the font's handle, which it makes, and holds to what the font says of
 /// itself and to the memory it charges, given back whole: its drawings
 /// over other data ([`other`]), `change` the input's choice of a byte.
+/// `alone` is the font read to read each token of a charstring alone.
 fn glyphs(
-    font: &Font<'_>,
+    (font, alone): (&Font<'_>, &Font<'_>),
     gids: impl Iterator<Item = u16> + Clone,
     data: &[u8],
     capped: bool,
@@ -671,6 +693,7 @@ fn glyphs(
         data,
         outlines: &outlines,
         capped,
+        alone,
     };
     let mut left = OUTLINES_WORK;
     for gid in gids.clone() {
@@ -801,8 +824,10 @@ fn other(
 /// work whatever hears its faults, the faults no more than the work and
 /// each placed with a glyph inside the data, a wrapped coordinate told
 /// once, last, at the glyph's charstring's start; at the work it took the
-/// same, one unit short refused; the glyph [`Font::glyph`]'s where both
-/// give one, and what the analysis refuses refused but for a call's
+/// same, one unit short refused; with each token of its programs read
+/// alone, which a run of them read at once is held to, the same drawing
+/// and the same analysis, glyph or error, path, faults and work; the
+/// glyph [`Font::glyph`]'s where both give one, and what the analysis refuses refused but for a call's
 /// number; where the glyph is no `seac`, its path's `move_to`s, lines,
 /// curves, `close`s and masks counted what each operator draws by its
 /// pattern at the count it's given, its faults and its work a listener's
@@ -845,11 +870,17 @@ pub fn outlines(data: &[u8]) -> Drew {
             let Ok(font) = set.font(0, &mut budget, ()) else {
                 continue;
             };
+            // The same font, to read each token of a charstring alone.
+            let each = caps.with_token_by_token();
+            let each = FontSet::read_with(data, each, &mut Budget::default(), ());
+            let each = each.expect("the set read once");
+            let mut budget = Budget::new(Limits::DEFAULT.with_work(FONTS_WORK));
+            let alone = each.font(0, &mut budget, ()).expect("the font read once");
             let count = font.glyph_count();
             let gids = (0..GLYPHS.min(count)).map(|k| (usize::from(first) + k) % count);
             let gids = gids.map(|gid| u16::try_from(gid).expect("a GID"));
             glyphs(
-                &font,
+                (&font, &alone),
                 gids.clone(),
                 data,
                 capped,
@@ -861,7 +892,10 @@ pub fn outlines(data: &[u8]) -> Drew {
             let mut budget = Budget::new(Limits::DEFAULT.with_work(FONTS_WORK));
             let read = set.font_as(0, Reading::Pdfium, &mut budget, ());
             if let Ok(pdfium) = read {
-                as_pdfium(&pdfium, &font, gids, data, &mut drew);
+                let mut budget = Budget::new(Limits::DEFAULT.with_work(FONTS_WORK));
+                let alone = each.font_as(0, Reading::Pdfium, &mut budget, ());
+                let alone = alone.expect("the font read once");
+                as_pdfium(&pdfium, &font, &alone, gids, data, &mut drew);
             }
         }
     }
@@ -873,10 +907,14 @@ pub fn outlines(data: &[u8]) -> Drew {
         let set = FontSet::read_with(&built.data, caps, &mut budget, ());
         let set = set.expect("a built font set reads");
         let font = set.font(0, &mut budget, ()).expect("a built font reads");
+        let each = caps.with_token_by_token();
+        let each = FontSet::read_with(&built.data, each, &mut budget, ());
+        let each = each.expect("a built font set reads");
+        let alone = each.font(0, &mut budget, ()).expect("a built font reads");
         let gids = (0..font.glyph_count()).map(|gid| u16::try_from(gid).expect("a GID"));
         let data = &built.data;
         glyphs(
-            &font,
+            (&font, &alone),
             gids.clone(),
             data,
             capped,
@@ -886,7 +924,9 @@ pub fn outlines(data: &[u8]) -> Drew {
         );
         let read = set.font_as(0, Reading::Pdfium, &mut budget, ());
         let pdfium = read.expect("a built font reads");
-        as_pdfium(&pdfium, &font, gids, data, &mut drew);
+        let alone = each.font_as(0, Reading::Pdfium, &mut budget, ());
+        let alone = alone.expect("a built font reads");
+        as_pdfium(&pdfium, &font, &alone, gids, data, &mut drew);
     }
     drew
 }

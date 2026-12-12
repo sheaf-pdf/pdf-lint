@@ -2,7 +2,9 @@
 //! numbers in §3.2's five forms, operators of one byte or of the escape and
 //! a second, and a mask's bytes, which the machine asks for by the stem
 //! count only a run knows (§4.3). Each byte read is a unit of work, charged
-//! before it's read.
+//! before it's read; but a run of numbers and the operator after it read at
+//! once ([`Program::numbers`], [`Program::operator`]), which the machine
+//! charges, having found the work left before it read them.
 
 use super::{Fixed, Operator};
 use crate::error::Refusal;
@@ -66,6 +68,9 @@ pub(super) struct Program<'a> {
     at: usize,
     /// The token read last.
     last: Last,
+    /// The token read before the operator read last: what a call's
+    /// subroutine number is written as, or isn't.
+    before: Last,
 }
 
 impl<'a> Program<'a> {
@@ -79,6 +84,7 @@ impl<'a> Program<'a> {
             structure,
             at: 0,
             last: Last::Start,
+            before: Last::Start,
         }
     }
 
@@ -126,6 +132,13 @@ impl<'a> Program<'a> {
         self.last
     }
 
+    /// The token read before the operator read last: [`Last::Start`] where
+    /// the operator was the program's first token, and before any is read.
+    #[inline]
+    pub(super) const fn before(&self) -> Last {
+        self.before
+    }
+
     /// How many bytes its next token is, by its first byte: §3.2's forms and
     /// §3.3's escape. `None` where it's read whole.
     #[inline]
@@ -136,6 +149,91 @@ impl<'a> Program<'a> {
             255 => 5,
             _ => 1,
         })
+    }
+
+    /// Reads the run of numbers its next tokens are into `into`, one a
+    /// slot from its first, each as [`Program::next`] reads it but at no
+    /// charge: a number whole within its bytes, of §3.2's five forms. It
+    /// stops at the first token that isn't one, which it leaves to be read:
+    /// an operator, a number its end cuts short, or none; and where `into`
+    /// is full. Gives how many it read and which of them were written as
+    /// integers, a bit each from the first: every form but the five-byte
+    /// one. The caller charges the bytes it moved past.
+    #[inline(always)]
+    pub(super) fn numbers(&mut self, into: &mut [Fixed]) -> (usize, u64) {
+        let bytes = self.bytes;
+        let mut at = self.at;
+        // Which were written in the five-byte form, a bit each.
+        let (mut count, mut fives) = (0, 0_u64);
+        let mut form = 0;
+        while let Some(slot) = into.get_mut(count) {
+            let Some(&b0) = bytes.get(at) else { break };
+            let bits = match b0 {
+                32..=246 => {
+                    form = 1;
+                    (i32::from(b0) - 139) << 16
+                }
+                247..=254 => {
+                    let Some(&b1) = bytes.get(at + 1) else { break };
+                    form = 2;
+                    let (high, low) = (i32::from(b0), i32::from(b1));
+                    match b0 {
+                        247..=250 => ((high - 247) * 256 + low + 108) << 16,
+                        _ => (-(high - 251) * 256 - low - 108) << 16,
+                    }
+                }
+                28 => {
+                    let Some(&[high, low]) = bytes.get(at + 1..).and_then(<[u8]>::first_chunk)
+                    else {
+                        break;
+                    };
+                    form = 3;
+                    i32::from(i16::from_be_bytes([high, low])) << 16
+                }
+                255 => {
+                    let Some(&four) = bytes.get(at + 1..).and_then(<[u8]>::first_chunk::<4>) else {
+                        break;
+                    };
+                    form = 5;
+                    fives |= 1 << count;
+                    i32::from_be_bytes(four)
+                }
+                _ => break,
+            };
+            *slot = Fixed::from_bits(bits);
+            count += 1;
+            at += usize::from(form);
+        }
+        if let Some(&n) = count.checked_sub(1).and_then(|last| into.get(last)) {
+            self.at = at;
+            self.last = Last::Number(n, form);
+        }
+        // A slice of the argument stack, of fewer numbers than a `u64`
+        // has bits.
+        let read = 1_u64
+            .checked_shl(count as u32)
+            .map_or(u64::MAX, |bit| bit - 1);
+        (count, read & !fives)
+    }
+
+    /// Reads the operator its next token is, where that token is an
+    /// operator whole within its bytes that Appendix A doesn't reserve, as
+    /// [`Program::next`] reads it but at no charge: the caller charges the
+    /// bytes it moved past, 1 or the escape's 2 (§3.3). Gives it with where
+    /// it is. `None`, having read nothing, at a number, at a reserved
+    /// operator, at an escape its end cuts short, and where it's read
+    /// whole.
+    #[inline(always)]
+    pub(super) fn operator(&mut self) -> Option<(Operator, usize)> {
+        let at = self.at;
+        let (operator, form) = match *self.bytes.get(at)? {
+            12 => (Operator::from_escaped(*self.bytes.get(at + 1)?)?, 2),
+            code => (Operator::from_byte(code)?, 1),
+        };
+        self.at = at + form;
+        self.before = self.last;
+        self.last = Last::Operator(operator);
+        Some((operator, self.start + at))
     }
 
     /// Whether its next token, a number or an escape, runs past its end.
@@ -209,7 +307,10 @@ impl<'a> Program<'a> {
         self.last = match token {
             // A token is 5 bytes at the most.
             Token::Number(n) => Last::Number(n, need as u8),
-            Token::Operator(operator) => Last::Operator(operator),
+            Token::Operator(operator) => {
+                self.before = self.last;
+                Last::Operator(operator)
+            }
         };
         Ok(token)
     }
@@ -383,6 +484,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A run of numbers read at once, and the operator read after it, are
+    /// the tokens [`Program::next`] reads one by one, and leave the program
+    /// as they do: over every first byte after a number, with tails of each
+    /// kind, cut at each length, into room for none, one, two and all of
+    /// the numbers. What `next` refuses or finds cut short is left unread.
+    #[test]
+    fn a_run_read_at_once_is_its_tokens_read_one_by_one() {
+        let tails: [[u8; 5]; 5] = [
+            [0; 5],
+            [0xFF; 5],
+            [12, 34, 139, 14, 28],
+            [28, 255, 12, 0, 247],
+            [246, 250, 1, 21, 255],
+        ];
+        let state = |program: &Program<'_>| (program.offset(), program.last(), program.before());
+        let (mut runs, mut operators) = (0, 0);
+        for code in 0..=u8::MAX {
+            for tail in tails {
+                let whole = [&[139, code][..], &tail].concat();
+                for (len, room) in (0..=whole.len()).flat_map(|len| [0, 1, 2, 48].map(|r| (len, r)))
+                {
+                    let bytes = &whole[..len];
+                    let mut budget = Budget::default();
+                    let mut one = Program::new(bytes, 100, Structure::CharStringsIndex);
+                    let (mut numbers, mut integers) = (Vec::new(), 0_u64);
+                    while numbers.len() < room {
+                        let mut ahead = one;
+                        let Ok(Token::Number(n)) = ahead.next(false, &mut budget) else {
+                            break;
+                        };
+                        let five = matches!(ahead.last(), Last::Number(_, 5));
+                        integers |= u64::from(!five) << numbers.len();
+                        numbers.push(n);
+                        one = ahead;
+                    }
+                    let mut run = Program::new(bytes, 100, Structure::CharStringsIndex);
+                    let mut stack = [Fixed::ZERO; 48];
+                    let (count, written) = run.numbers(&mut stack[..room]);
+                    assert_eq!(&stack[..count], &numbers[..], "{bytes:?} into {room}");
+                    assert_eq!(written, integers, "{bytes:?} into {room}");
+                    assert_eq!(state(&run), state(&one), "{bytes:?} into {room}");
+                    runs += usize::from(count > 1);
+                    let mut ahead = one;
+                    match ahead.next(false, &mut budget) {
+                        Ok(Token::Operator(operator)) => {
+                            assert_eq!(run.operator(), Some((operator, one.offset())));
+                            assert_eq!(state(&run), state(&ahead), "{bytes:?} into {room}");
+                            assert_eq!(run.before(), one.last());
+                            operators += 1;
+                        }
+                        _ => {
+                            assert_eq!(run.operator(), None, "{bytes:?} into {room}");
+                            assert_eq!(state(&run), state(&one), "{bytes:?} into {room}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            runs > 1000 && operators > 1000,
+            "{runs} runs, {operators} operators"
+        );
     }
 
     /// A number or an escape that runs past the program's end is refused at

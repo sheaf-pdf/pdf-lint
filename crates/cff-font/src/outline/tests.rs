@@ -17,7 +17,8 @@ use crate::fixture::charstring::{self as cs, program, tokens};
 use crate::fixture::{self, FontAt, FontDict, entry, int, real};
 use crate::limits::Caps;
 use crate::{
-    Budget, Error, Exhausted, Fault, FontSet, Limits, Place, Reading, Refusal, Sid, Structure,
+    Budget, Error, Exhausted, Fault, FontSet, Keying, Limits, Place, Reading, Refusal, Sid,
+    Structure,
 };
 
 mod pdfium;
@@ -1226,6 +1227,159 @@ fn a_drawing_gives_the_analysis_glyph_of_every_seed() {
         glyphs >= 200 && seacs >= 2 && called >= 3,
         "{glyphs} glyphs, {seacs} seacs, {called} computed calls"
     );
+}
+
+/// What a drawing gave, and what an analysis gave, of one glyph on one
+/// budget: each the glyph or the error, the faults and the work, and the
+/// drawing what its path was told.
+type Read = (
+    (Result<Glyph, Error>, Vec<String>, Vec<(Place, Fault)>, u64),
+    (Result<Glyph, Error>, Vec<(Place, Fault)>, u64),
+);
+
+/// Glyph `gid` of `font` drawn and analysed, each on a budget of `work`.
+fn read_of(font: &crate::Font<'_>, gid: u16, work: u64) -> Read {
+    let limits = Limits::DEFAULT.with_work(work);
+    let mut budget = Budget::new(limits);
+    let (mut told, mut faults) = (Told::default(), Vec::new());
+    let glyph = font.outline(gid, &mut told, &mut budget, &mut faults);
+    let drawn = (glyph, told.0, faults, budget.work_used());
+    let mut budget = Budget::new(limits);
+    let mut faults = Vec::new();
+    let glyph = font.glyph(gid, &mut budget, &mut faults);
+    (drawn, (glyph, faults, budget.work_used()))
+}
+
+/// Holds every glyph of the fonts of `data`, read by each reading under
+/// `caps`, to the same glyph read with each token of its programs alone
+/// (`Caps::token_by_token`), which a run of tokens read at once gives the
+/// same of: drawn and analysed, the glyph or the error, the path, the
+/// faults and the work; on a budget of 2^16 units, which holds all but
+/// the heaviest whole, and on budgets from none to the work it took, so a
+/// run is held where the budget stops it: each of them where `every`, and
+/// else the last nine and sixteen spread over the rest. And each font's
+/// subset of all its glyphs and of each glyph alone, which is written from
+/// the calls a run tells, each by the number read before it: the same
+/// glyphs, bytes, faults and work, or the same error. Gives how many
+/// glyphs it held, and how many of them it subset.
+fn alone_alike(name: &str, data: &[u8], caps: Caps, every: bool) -> [usize; 2] {
+    let read = |caps| FontSet::read_with(data, caps, &mut Budget::default(), ());
+    let (Ok(at_once), Ok(alone)) = (read(caps), read(caps.with_token_by_token())) else {
+        return [0; 2];
+    };
+    let (mut glyphs, mut subsets) = (0, 0);
+    for index in 0..at_once.font_count() {
+        for reading in [Reading::Strict, Reading::Pdfium] {
+            let fonts = (
+                at_once.font_as(index, reading, &mut Budget::default(), ()),
+                alone.font_as(index, reading, &mut Budget::default(), ()),
+            );
+            let (at_once, alone) = match fonts {
+                (Ok(at_once), Ok(alone)) => (at_once, alone),
+                (at_once, alone) => {
+                    assert_eq!(at_once.err(), alone.err(), "{name} font {index}");
+                    continue;
+                }
+            };
+            let all: Vec<u16> = (0..u16::try_from(at_once.glyph_count()).unwrap()).collect();
+            let subset = |font: &crate::Font<'_>, glyphs: &[u16]| {
+                let mut budget = Budget::new(Limits::DEFAULT.with_work(1 << 16));
+                let (mut out, mut faults) = (Vec::new(), Vec::<(Place, Fault)>::new());
+                let made = font.subset(glyphs, Keying::Source, &mut budget, &mut faults, &mut out);
+                let made = made.map(|subset| subset.glyphs().to_vec());
+                (made, out, faults, budget.work_used())
+            };
+            let made = (subset(&at_once, &all), subset(&alone, &all));
+            assert_eq!(made.0, made.1, "{name} font {index} {reading:?}");
+            for &gid in &all {
+                let name = format!("{name} font {index} glyph {gid} {reading:?}");
+                let made = (subset(&at_once, &[gid]), subset(&alone, &[gid]));
+                assert_eq!(made.0, made.1, "{name}");
+                subsets += usize::from(made.0.0.is_ok());
+                let whole = read_of(&at_once, gid, 1 << 16);
+                assert_eq!(whole, read_of(&alone, gid, 1 << 16), "{name}");
+                glyphs += 1;
+                let used = whole.0.3.max(whole.1.2);
+                let step = if every { 1 } else { (used / 16).max(1) };
+                for work in (0..=used).filter(|work| work % step == 0 || used - work <= 8) {
+                    let (at_once, alone) =
+                        (read_of(&at_once, gid, work), read_of(&alone, gid, work));
+                    assert_eq!(at_once, alone, "{name} on {work}");
+                }
+            }
+        }
+    }
+    [glyphs, subsets]
+}
+
+/// A run of tokens read at once, a charstring's numbers and the operator
+/// after them, is each of them read alone: of every glyph of every seed,
+/// drawn by each reading and analysed, the same glyph or error, path,
+/// faults and work, on a budget that holds it and on budgets that don't,
+/// the error of one its work refuses the same charge refused; and subset,
+/// the same bytes.
+#[test]
+fn a_run_of_tokens_read_at_once_is_each_read_alone() {
+    let (mut glyphs, mut subsets) = (0, 0);
+    for seed in crate::fuzz::seeds() {
+        let [held, subset] = alone_alike(seed.name, &seed.data, Caps::DEFAULT, false);
+        glyphs += held;
+        subsets += subset;
+    }
+    assert!(
+        glyphs >= 400 && subsets >= 200,
+        "{glyphs} glyphs, {subsets} subsets"
+    );
+}
+
+/// The same on every budget from none to the work a glyph takes, and under
+/// each cap a run of tokens is stopped by: the numbers and operators
+/// PDFium's reading counts, from one to more than a glyph has, and the
+/// argument stack, from none to the note's 48; of glyphs that
+/// call, with a number written before the call, one of them in a longer
+/// form than it needs, which a subset that renumbers the subroutine
+/// rewrites where it stands, one with a fraction and one computed; that fill the stack; that hold reserved operators, masks
+/// and a number their end cuts short; and that end without `endchar`.
+#[test]
+fn a_run_of_tokens_is_stopped_where_each_token_alone_is() {
+    let stack: String = (1..=50).map(|n| format!("{n} ")).collect();
+    let built = font_of(
+        &[
+            "endchar",
+            "50 1 2 hstemhm 10 20 rmoveto 1 2 3 4 5 6 rrcurveto 7 8 rlineto #1cff96 callsubr \
+             1.5 2.5 rlineto 9 hlineto 10 vlineto -105 callsubr -107 callgsubr endchar",
+            &format!("{stack}rlineto endchar"),
+            "10 20 rmoveto -107.0 callsubr 1 -108 add callsubr 3 4 rlineto endchar",
+            "1 2 rmoveto #02 3 4 rlineto #0c10 5 hlineto 6 7 rlineto #1c00",
+            "1 2 hstemhm 3 4 vstemhm hintmask #c0 5 6 rmoveto cntrmask #80 7 8 rlineto endchar",
+            "1 2 rmoveto 3 4 rlineto 5 6",
+            "1 2 add 3 mul 4 rmoveto 5 6 exch rlineto 7 dup rlineto 8 9 10 11 12 13 #0c",
+        ],
+        &[
+            "9 9 rlineto return",
+            "3 4 rlineto return",
+            "5 -5 rlineto -107 callgsubr return",
+        ],
+        &["1 1 1 1 1 1 rrcurveto return"],
+    );
+    let [mut glyphs, subsets] = alone_alike("default", &built.data, Caps::DEFAULT, true);
+    // The glyph of the three calls is subset, by each reading, its first
+    // call's number rewritten from three bytes.
+    assert!(subsets >= 6, "{subsets} subsets");
+    for operations in 1..=120 {
+        let caps = Caps::DEFAULT.with_pdfium_operations(operations);
+        glyphs += alone_alike(
+            &format!("{operations} operations"),
+            &built.data,
+            caps,
+            false,
+        )[0];
+    }
+    for arguments in 0..=48 {
+        let caps = Caps::DEFAULT.with_argument_stack(arguments);
+        glyphs += alone_alike(&format!("{arguments} arguments"), &built.data, caps, false)[0];
+    }
+    assert_eq!(glyphs, 170 * 2 * 8);
 }
 
 /// The font's matrix: a name-keyed font's Top DICT's, or Table 9's

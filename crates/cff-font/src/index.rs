@@ -251,6 +251,17 @@ impl<'a> Index<'a> {
         self.bound(i)
     }
 
+    /// Object `i`'s bytes and where it begins: [`Index::get`]'s and
+    /// [`Index::offset`]'s, each offset read once.
+    #[inline]
+    pub(crate) fn object(&self, i: usize) -> Option<(&'a [u8], usize)> {
+        if i >= self.len() {
+            return None;
+        }
+        let begins = self.bound(i)?;
+        Some((self.data.get(begins..self.bound(i + 1)?)?, begins))
+    }
+
     /// Where its offset `k` reaches, from the data's first byte: object `k`'s
     /// beginning, or for `k` its count, the last object's end. Read from the
     /// offsets the read checked, so `None` only for a `k` past them; over
@@ -325,12 +336,16 @@ fn bytes(data: &[u8], at: usize, n: usize) -> Option<&[u8]> {
 /// holds them.
 #[inline]
 fn read_offset(data: &[u8], at: usize, size: u8) -> Option<u32> {
-    let bytes = bytes(data, at, usize::from(size))?;
-    Some(
-        bytes
+    // An INDEX's offsets are 1 to 4 bytes (§5), each size read at once.
+    Some(match *bytes(data, at, usize::from(size))? {
+        [a] => u32::from(a),
+        [a, b] => u32::from_be_bytes([0, 0, a, b]),
+        [a, b, c] => u32::from_be_bytes([0, a, b, c]),
+        [a, b, c, d] => u32::from_be_bytes([a, b, c, d]),
+        ref bytes => bytes
             .iter()
             .fold(0, |offset, &byte| offset << 8 | u32::from(byte)),
-    )
+    })
 }
 
 /// Where `offset` reaches from `base`: `None` where the sum passes a `usize`,
@@ -386,11 +401,14 @@ mod tests {
             for (i, item) in ITEMS.iter().enumerate() {
                 assert_eq!(index.get(i), Some(*item), "offSize {off_size}");
                 assert_eq!(index.offset(i), Some(at.objects[i]));
+                assert_eq!(index.object(i), Some((*item, at.objects[i])));
             }
             assert_eq!(index.get(4), None);
             assert_eq!(index.offset(4), None);
+            assert_eq!(index.object(4), None);
             assert_eq!(index.get(usize::MAX), None);
             assert_eq!(index.offset(usize::MAX), None);
+            assert_eq!(index.object(usize::MAX), None);
             assert_eq!(index.iter().len(), 4);
             assert!(index.iter().eq(ITEMS.iter().copied()));
         }

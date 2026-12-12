@@ -478,7 +478,11 @@ impl<'a> Font<'a> {
         faults: &mut S,
     ) -> Result<Run, Error> {
         budget.charge_work(1)?;
-        Machine::new(self.programs(), gid, outline, marker, summaries)?.run(budget, faults)
+        // The machine is run where it's made, never moved.
+        match Machine::new(self.programs(), gid, outline, marker, summaries) {
+            Ok(ref mut machine) => machine.run(budget, faults),
+            Err(error) => Err(error),
+        }
     }
 
     /// The caps its set was read under.

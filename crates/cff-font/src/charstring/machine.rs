@@ -25,6 +25,12 @@
 //! fault, that reading refuses, so that no analysis rests on bytes a
 //! renderer reads another way.
 //!
+//! Most of a program is read a run of tokens at once, its numbers and the
+//! operator after them (`Machine::tokens`), where neither the budget's
+//! work nor a count PDFium's reading keeps can stop the run; every other
+//! token is read alone (`Machine::token`), which reads those the same, so
+//! that a glyph's run is one run however its tokens are read.
+//!
 //! A pure subroutine run (`summary`'s rule) is summarised when it returns,
 //! and a call of the same subroutine from the same state takes its summary
 //! for a unit of work and one a number it left, without running it again,
@@ -44,6 +50,26 @@ use crate::limits::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, Caps, PDFIUM_OPERATIONS, PDFIUM_SUBR_DEPTH,
     STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
 };
+
+/// What [`Machine::token`] read.
+enum Read {
+    /// An operator, with where it is: to be run.
+    Operator(Operator, usize),
+    /// A number, pushed; a reserved operator PDFium reads past; or a
+    /// subroutine's end, returned from: the run reads on.
+    On,
+    /// The end of the glyph's program, which has no `endchar`, at this
+    /// offset.
+    End(usize),
+}
+
+/// The most tokens [`Machine::tokens`] reads at once: the numbers a stack
+/// holds, and an operator.
+const RUN_TOKENS: u64 = ARGUMENT_STACK as u64 + 1;
+
+/// The most bytes [`Machine::tokens`] reads at once: the longest number's
+/// five (§3.2) for each of a stack's, and the escape's two (§3.3).
+const RUN_BYTES: u64 = 5 * ARGUMENT_STACK as u64 + 2;
 
 /// The frames a run has: the glyph's program and each call's above it, to
 /// the deeper of the two readings' nesting, PDFium's 16.
@@ -466,20 +492,19 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         })
     }
 
-    /// The machine run for `mode`, where [`Machine::new`]'s is the
-    /// analysis's.
-    pub(crate) const fn in_mode(mut self, mode: Mode) -> Machine<'f, 's, O, M> {
+    /// Has the machine run for `mode`, where [`Machine::new`]'s is the
+    /// analysis's. It's set where it stands, as its run is made: a machine
+    /// holds every program a glyph's calls may nest, too much to move.
+    pub(crate) const fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
-        self
     }
 
-    /// The machine with Font DICT `fd`'s Local Subrs in place of its
+    /// Gives the machine Font DICT `fd`'s Local Subrs in place of its
     /// glyph's own: a `seac`'s component's, which PDFium runs with the
     /// `seac` glyph's.
-    pub(crate) fn with_subrs_of(mut self, fd: u8) -> Machine<'f, 's, O, M> {
+    pub(crate) fn set_subrs_of(&mut self, fd: u8) {
         self.fd = fd;
         self.local = self.programs.taken(fd).local;
-        self
     }
 
     /// Whether the run reads as PDFium does.
@@ -501,7 +526,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     /// `endchar` were there ([`Fault::NoEnd`]), the stack its arguments,
     /// refused where an `endchar` of them is ([`Refusal::Arguments`]).
     pub(crate) fn run<S: Sink<Fault>>(
-        mut self,
+        &mut self,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Run, Error> {
@@ -525,71 +550,135 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     ) -> Result<Option<usize>, Error> {
         self.too_long(0, budget, faults)?;
         loop {
-            let program = &self.frames[self.depth].program;
-            if program.is_done() {
-                // A program that ends without its last operator: a
-                // subroutine returns, and the glyph's ends as at `endchar`.
-                let end = program.offset();
-                let structure = program.structure();
-                self.fault(self.place(structure, end), Fault::NoEnd, budget, faults)?;
-                if self.depth == 0 {
-                    return Ok(Some(end));
-                }
-                self.returned(budget)?;
-                continue;
-            }
-            let at = program.offset();
-            let before = program.last();
-            if self.pdfium() {
-                // PDFium draws nothing of a glyph of 20,000,000 numbers and
-                // operators, each one of them, through every call.
-                self.operations += 1;
-                if self.operations >= self.caps.pdfium_operations {
-                    return Err(self.refuse(at, Refusal::TooManyOperations));
-                }
-            }
-            // PDFium reads a number or an escape its program's end cuts
-            // short with a 0 for each byte missing.
-            let cut = self.pdfium() && program.is_cut();
-            if cut {
-                let why = Refusal::Truncated;
-                self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
-            }
-            let token = match self.frames[self.depth].program.next(cut, budget) {
-                Err(Halt::Refused {
-                    why: why @ Refusal::Reserved { escaped, code },
-                    ..
-                }) if self.pdfium() => {
-                    // PDFium reads past a reserved operator, and empties
-                    // the stack as at one that clears it, but at 12 16 and
-                    // 12 17, which leave it.
-                    self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
-                    if !(escaped && matches!(code, 16 | 17)) {
-                        self.no_width();
-                        self.clear();
-                    }
-                    continue;
-                }
-                token => token.map_err(|halt| self.halted(halt))?,
+            // Most of a charstring's tokens are numbers and whole operators
+            // the note names, read at once with nothing else to look for;
+            // each other token, and each of these a count or the budget
+            // stops, is read one at a time, which reads these the same.
+            let (operator, at) = match self.tokens(budget) {
+                Some(read) => read,
+                None => match self.token(budget, faults)? {
+                    Read::Operator(operator, at) => (operator, at),
+                    Read::On => continue,
+                    Read::End(end) => return Ok(Some(end)),
+                },
             };
-            match token {
-                Token::Number(n) => {
-                    // §3.2's 255 form is five bytes, and each other an
-                    // integer's.
-                    let program = &self.frames[self.depth].program;
-                    let integer = !matches!(program.last(), Last::Number(_, 5));
-                    self.push(n, at)?;
-                    if integer {
-                        self.written |= 1 << (self.len - 1);
-                    }
-                }
-                Token::Operator(operator) => {
-                    if self.operator(operator, at, before, budget, faults)? {
-                        return Ok(None);
-                    }
-                }
+            if self.operator(operator, at, budget, faults)? {
+                return Ok(None);
             }
         }
+    }
+
+    /// Reads the running program's next token, any there is, or its end:
+    /// a number is pushed, and an operator given to be run; a program that
+    /// ends without its last operator returns to its caller, or is the
+    /// glyph's end ([`Fault::NoEnd`]).
+    #[inline(never)]
+    fn token<S: Sink<Fault>>(
+        &mut self,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<Read, Error> {
+        let program = &self.frames[self.depth].program;
+        if program.is_done() {
+            // A program that ends without its last operator: a
+            // subroutine returns, and the glyph's ends as at `endchar`.
+            let end = program.offset();
+            let structure = program.structure();
+            self.fault(self.place(structure, end), Fault::NoEnd, budget, faults)?;
+            if self.depth == 0 {
+                return Ok(Read::End(end));
+            }
+            self.returned(budget)?;
+            return Ok(Read::On);
+        }
+        let at = program.offset();
+        if self.pdfium() {
+            // PDFium draws nothing of a glyph of 20,000,000 numbers and
+            // operators, each one of them, through every call.
+            self.operations += 1;
+            if self.operations >= self.caps.pdfium_operations {
+                return Err(self.refuse(at, Refusal::TooManyOperations));
+            }
+        }
+        // PDFium reads a number or an escape its program's end cuts
+        // short with a 0 for each byte missing.
+        let cut = self.pdfium() && program.is_cut();
+        if cut {
+            let why = Refusal::Truncated;
+            self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+        }
+        let token = match self.frames[self.depth].program.next(cut, budget) {
+            Err(Halt::Refused {
+                why: why @ Refusal::Reserved { escaped, code },
+                ..
+            }) if self.pdfium() => {
+                // PDFium reads past a reserved operator, and empties
+                // the stack as at one that clears it, but at 12 16 and
+                // 12 17, which leave it.
+                self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+                if !(escaped && matches!(code, 16 | 17)) {
+                    self.no_width();
+                    self.clear();
+                }
+                return Ok(Read::On);
+            }
+            token => token.map_err(|halt| self.halted(halt))?,
+        };
+        match token {
+            Token::Number(n) => {
+                // §3.2's 255 form is five bytes, and each other an
+                // integer's.
+                let program = &self.frames[self.depth].program;
+                let integer = !matches!(program.last(), Last::Number(_, 5));
+                self.push(n, at)?;
+                if integer {
+                    self.written |= 1 << (self.len - 1);
+                }
+                Ok(Read::On)
+            }
+            Token::Operator(operator) => Ok(Read::Operator(operator, at)),
+        }
+    }
+
+    /// Reads the run of numbers the running program has next, and the
+    /// operator after them where it's whole and one the note names: most
+    /// of a charstring's tokens, each read as [`Machine::token`] reads one
+    /// alone, with the count PDFium's reading keeps, the token's bytes
+    /// charged and a number's push. It reads nothing where the budget's
+    /// work or that count might not have room for a whole run
+    /// ([`RUN_BYTES`], [`RUN_TOKENS`]), and no token but these, nor a
+    /// number the stack has no room for: all [`Machine::token`]'s to
+    /// read, refuse or run. Gives the operator it read, where it read one,
+    /// with where it is, to be run. Apart from the rest of the run, so
+    /// that what it reads by stays at hand through a run of numbers.
+    #[inline(never)]
+    fn tokens(&mut self, budget: &mut Budget) -> Option<(Operator, usize)> {
+        #[cfg(any(test, fuzzing))]
+        if self.caps.token_by_token {
+            return None;
+        }
+        let pdfium = self.pdfium();
+        if budget.work_remaining() < RUN_BYTES
+            || pdfium && self.operations.saturating_add(RUN_TOKENS) >= self.caps.pdfium_operations
+        {
+            return None;
+        }
+        let len = self.len;
+        let room = self.caps.argument_stack.min(ARGUMENT_STACK);
+        let slots = self.stack.get_mut(len..room)?;
+        let program = &mut self.frames[self.depth].program;
+        let start = program.offset();
+        let (count, integers) = program.numbers(slots);
+        // A number as its program writes it, an integer's form or not.
+        self.written = self.written & ((1 << len) - 1) | integers << len;
+        self.len = len + count;
+        let operator = program.operator();
+        if pdfium {
+            self.operations += count as u64 + u64::from(operator.is_some());
+        }
+        // No more than a whole run's, which the budget has left.
+        budget.charge_work_left((program.offset() - start) as u64);
+        operator
     }
 
     /// What the run gives at its end.
@@ -616,13 +705,12 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         }
     }
 
-    /// Runs `operator`, read at `at` after `before`: whether it ends the
+    /// Runs `operator`, read at `at`: whether it ends the
     /// glyph.
     fn operator<S: Sink<Fault>>(
         &mut self,
         operator: Operator,
         at: usize,
-        before: Last,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<bool, Error> {
@@ -661,7 +749,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 self.clear();
             }
             Hintmask | Cntrmask => self.mask(operator, at, budget, faults)?,
-            Callsubr | Callgsubr => self.call(operator, at, before, budget, faults)?,
+            Callsubr | Callgsubr => self.call(operator, at, budget, faults)?,
             Return => {
                 if self.depth == 0 {
                     return Err(self.refuse(at, Refusal::ReturnInGlyph));
@@ -1193,7 +1281,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         }
     }
 
-    /// A call at `at` after `before`: its number the number written just
+    /// A call at `at`: its number the number written just
     /// before it, refused otherwise by an analysis, and for a drawing the
     /// stack's top ([`Mode`]); the subroutine its number and the
     /// bias name, refused where none; no deeper than the cap; a unit of
@@ -1204,7 +1292,6 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         &mut self,
         operator: Operator,
         at: usize,
-        before: Last,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<(), Error> {
@@ -1216,7 +1303,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         if self.pdfium() && !self.is_written(0) {
             return Err(self.refuse(at, Refusal::Operand { operator }));
         }
-        let written = match before {
+        let written = match self.frames[self.depth].program.before() {
             Last::Number(n, len) => match n.integer() {
                 Some(number) => Ok((number, len)),
                 None => Err(Refusal::FractionalSubr),
@@ -1244,8 +1331,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         };
         let index = i64::from(number) + i64::from(subrs.bias());
         let found = (usize::try_from(index).ok()).and_then(|index| {
-            let bytes = subrs.index().get(index)?;
-            let start = subrs.index().offset(index)?;
+            let (bytes, start) = subrs.index().object(index)?;
             Some((u16::try_from(index).ok()?, bytes, start))
         });
         let Some((index, bytes, start)) = found else {

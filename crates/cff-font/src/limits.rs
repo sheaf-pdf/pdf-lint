@@ -164,6 +164,16 @@ impl Budget {
         }
     }
 
+    /// Charges `units` of work that the caller found left
+    /// ([`Budget::work_remaining`]): [`Budget::charge_work`]'s charge, with
+    /// no refusal to give, for a reader that asks once for a run of tokens
+    /// and charges what it read of it.
+    #[inline]
+    pub(crate) fn charge_work_left(&mut self, units: u64) {
+        debug_assert!(units <= self.work_remaining(), "{units} units aren't left");
+        self.work = self.work.saturating_add(units);
+    }
+
     /// Charges `bytes` of working memory, held until they're released
     /// ([`Budget::release_working`]).
     ///
@@ -416,6 +426,11 @@ pub(crate) struct Caps {
     pub(crate) pdfium_subr_depth: usize,
     /// [`PDFIUM_OPERATIONS`], at most: a drawing's as PDFium draws.
     pub(crate) pdfium_operations: u64,
+    /// Whether a charstring's tokens are each read alone, never a run of
+    /// them at once: the reading the tests and the fuzz bodies hold a
+    /// run's to, which gives the same of every glyph.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) token_by_token: bool,
 }
 
 impl Caps {
@@ -430,6 +445,8 @@ impl Caps {
         output_bytes: OUTPUT_BYTES,
         pdfium_subr_depth: PDFIUM_SUBR_DEPTH,
         pdfium_operations: PDFIUM_OPERATIONS,
+        #[cfg(any(test, fuzzing))]
+        token_by_token: false,
     };
 
     /// The caps with `dict_operands` set to `operands`.
@@ -481,6 +498,13 @@ impl Caps {
         self
     }
 
+    /// The caps with a charstring's tokens each read alone.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_token_by_token(mut self) -> Caps {
+        self.token_by_token = true;
+        self
+    }
+
     /// The caps with `pdfium_subr_depth` set to `depth`.
     #[cfg(any(test, fuzzing))]
     pub(crate) const fn with_pdfium_subr_depth(mut self, depth: usize) -> Caps {
@@ -521,6 +545,20 @@ mod tests {
         assert_eq!(budget, before, "a refused charge changes nothing");
         budget.charge_work(0).unwrap();
         assert_eq!(budget, before, "a charge of nothing is taken at the limit");
+    }
+
+    #[test]
+    fn work_found_left_is_charged_as_any_work_is() {
+        let (mut left, mut asked) = (Budget::default(), Budget::default());
+        for units in [0, 1, 242, 1 << 20] {
+            assert!(units <= left.work_remaining());
+            left.charge_work_left(units);
+            asked.charge_work(units).unwrap();
+            assert_eq!(left, asked, "{units} units");
+        }
+        let mut whole = Budget::new(Limits::DEFAULT.with_work(7));
+        whole.charge_work_left(7);
+        assert_eq!((whole.work_used(), whole.work_remaining()), (7, 0));
     }
 
     #[test]

@@ -372,15 +372,17 @@ fn run<P: Path + ?Sized, S: Sink<Fault>>(
     // A listener that draws has every call run, so no summary is kept or
     // taken, and nothing is held.
     let mut summaries = Summaries::new();
-    let machine = Machine::new(programs, gid, &mut drawer, NoMarker, &mut summaries);
-    let run = machine.and_then(|machine| {
-        let machine = machine.in_mode(mode);
-        let machine = match subrs.filter(|_| mode == Mode::Pdfium) {
-            Some(fd) => machine.with_subrs_of(fd),
-            None => machine,
-        };
-        machine.run(budget, faults)
-    });
+    // The machine is run where it's made, never moved.
+    let run = match Machine::new(programs, gid, &mut drawer, NoMarker, &mut summaries) {
+        Ok(ref mut machine) => {
+            machine.set_mode(mode);
+            if let Some(fd) = subrs.filter(|_| mode == Mode::Pdfium) {
+                machine.set_subrs_of(fd);
+            }
+            machine.run(budget, faults)
+        }
+        Err(error) => Err(error),
+    };
     summaries.release(budget);
     *wrapped |= drawer.wrapped;
     run
