@@ -388,8 +388,9 @@ fn run<P: Path + ?Sized, S: Sink<Fault>>(
 
 /// A drawing's error as its caller is given it: what a drawing of a font
 /// read as PDFium reads one refuses is a glyph PDFium draws nothing of
-/// ([`Error::Undrawn`]), but a number or an escape its program's end cuts
-/// short, which PDFium wasn't measured at.
+/// ([`Error::Undrawn`]). A token its program's end cuts short isn't among
+/// them, as such a drawing reads it; were one refused, it would stay the
+/// note's error, as PDFium fails no glyph at it.
 fn undrawn(error: Error, reading: Reading) -> Error {
     match (error, reading) {
         (

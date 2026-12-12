@@ -231,6 +231,7 @@ impl<'a> Index<'a> {
 
     /// Object `i`'s bytes, `None` for an `i` past the last.
     #[must_use]
+    #[inline]
     pub fn get(&self, i: usize) -> Option<&'a [u8]> {
         if i >= self.len() {
             return None;
@@ -242,6 +243,7 @@ impl<'a> Index<'a> {
     /// INDEX's own offsets count from the byte before its objects); `None`
     /// for an `i` past the last.
     #[must_use]
+    #[inline]
     pub fn offset(&self, i: usize) -> Option<usize> {
         if i >= self.len() {
             return None;
@@ -254,6 +256,7 @@ impl<'a> Index<'a> {
     /// offsets the read checked, so `None` only for a `k` past them; over
     /// other bytes than were read ([`IndexPlace::over`]), read as they're
     /// found, wherever that reaches, which its callers check.
+    #[inline]
     fn bound(&self, k: usize) -> Option<usize> {
         reach(
             self.base,
@@ -313,12 +316,14 @@ impl fmt::Debug for Index<'_> {
 }
 
 /// The `n` bytes at `at` in `data`, if the data holds them.
+#[inline]
 fn bytes(data: &[u8], at: usize, n: usize) -> Option<&[u8]> {
     data.get(at..at.checked_add(n)?)
 }
 
 /// The offset of `size` bytes, big-endian, at `at` in `data`, if the data
 /// holds them.
+#[inline]
 fn read_offset(data: &[u8], at: usize, size: u8) -> Option<u32> {
     let bytes = bytes(data, at, usize::from(size))?;
     Some(
@@ -330,11 +335,13 @@ fn read_offset(data: &[u8], at: usize, size: u8) -> Option<u32> {
 
 /// Where `offset` reaches from `base`: `None` where the sum passes a `usize`,
 /// which a 32-bit target's can.
+#[inline]
 fn reach(base: usize, offset: u32) -> Option<usize> {
     base.checked_add(to_usize(offset))
 }
 
 /// An offset as a `usize`, which the crate holds to 32 bits at the least.
+#[inline]
 const fn to_usize(offset: u32) -> usize {
     offset as usize
 }

@@ -49,8 +49,9 @@
 //!
 //! # Cargo Features
 //!
-//! - **`programs`** *(default)*: Parses embedded font programs via `skrifa`, and a CFF
-//!   program's charset, encoding and CIDs via `cff-font` as PDFium reads them, for
+//! - **`programs`** *(default)*: Parses embedded TrueType and Type 1 font programs via
+//!   `skrifa`, and a CFF program via `cff-font` as PDFium reads it, its charset, encoding
+//!   and CIDs and its glyphs' Type 2 charstrings, drawn as PDFium draws them, for
 //!   [`Font::char_box`], vector glyph contours ([`Font::outline`], [`Font::outline_status`],
 //!   [`FallbackProgram`]), fallback heights, and program character mappings ([`FontProgram`]).
 //!   [`Font::read_for_text`] and [`Fonts::for_text`] skip program parsing, while

@@ -37,19 +37,26 @@ use crate::Error;
 /// 32000-2 doesn't set and PDFium, which uses none of the chain, has none of.
 pub const CMAPS: usize = 512;
 
-/// How much charstring a program's glyphs may evaluate, in bytes, shared out
-/// between them: each glyph its share, but no less than [`GLYPH_FUEL`]. Past its
-/// share, a glyph's box is none ([`Font::char_box`](crate::Font::char_box)), and
-/// nothing's told. A number of ours (kind 4), fixed so that a glyph's box is its
-/// program's, drawn once and kept in the font whoever asks first. A real glyph
-/// evaluates a few hundred. read-fonts' evaluator has a bound of its own, which no
-/// fuel raises: a glyph past a million operations, each number and operator one, is
-/// unknown.
+/// How much charstring a program's glyphs may evaluate, shared out between them:
+/// each glyph its share, but no less than [`GLYPH_FUEL`]. Past its share, a glyph's
+/// box is none ([`Font::char_box`](crate::Font::char_box)), and nothing's told. A
+/// number of ours (kind 4), fixed so that a glyph's box is its program's, drawn
+/// once and kept in the font whoever asks first. A real glyph evaluates a few
+/// hundred.
+///
+/// A CFF glyph's is counted in cff-font's work: a unit a byte of charstring run,
+/// each time it's run, one a subroutine call, one the glyph and each component of
+/// an accented character, and one a fault. Its fuel is its only bound on what it
+/// runs; apart from it, an outline keeps no more than 2^20 path commands, past
+/// which it's over its budget ([`OutlineOutcome::BudgetExceeded`](crate::OutlineOutcome)).
+/// A Type 1 glyph's is counted in bytes of charstring, and read-fonts' evaluator,
+/// which runs it, has a bound of its own that no fuel raises: a glyph past a
+/// million operations, each number and operator one, is unknown.
 pub const FONT_FUEL: usize = 1 << 24;
 
-/// The least charstring a glyph may evaluate, in bytes, whatever its share of
-/// [`FONT_FUEL`]: a number of ours (kind 4). It doesn't raise read-fonts' million
-/// operations.
+/// The least charstring a glyph may evaluate, whatever its share of
+/// [`FONT_FUEL`], in that fuel's units: a number of ours (kind 4). It doesn't raise
+/// read-fonts' million operations, a Type 1 glyph's.
 pub const GLYPH_FUEL: usize = 1 << 14;
 
 /// The most glyphs a TrueType glyph's composites may draw, itself and empty ones

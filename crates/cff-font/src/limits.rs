@@ -149,6 +149,7 @@ impl Budget {
     ///
     /// [`Exhausted::Work`] where the work used and `units` would pass
     /// [`Limits::work`], or overflow a `u64`; what's used is left as it was.
+    #[inline]
     pub fn charge_work(&mut self, units: u64) -> Result<(), Exhausted> {
         match self.work.checked_add(units) {
             Some(next) if next <= self.limits.work => {

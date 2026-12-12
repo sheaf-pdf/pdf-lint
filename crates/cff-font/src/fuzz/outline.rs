@@ -557,10 +557,10 @@ fn glyph(
 /// placed with a glyph inside the data; the same through the font's
 /// handle; at the work it took the same, and one unit short refused; its
 /// error one such a drawing gives, a glyph PDFium draws nothing of
-/// ([`Error::Undrawn`]) or a number its program's end cuts
-/// ([`Refusal::Truncated`]); and the glyph's analysis the same glyph or
-/// error, the same faults and the same work as `strict`'s, as an analysis
-/// is the note's whatever the font's reading.
+/// ([`Error::Undrawn`]), and the note's for a token its program's end cuts
+/// ([`Refusal::Truncated`]) alone, which it reads; and the glyph's analysis
+/// the same glyph or error, the same faults and the same work as
+/// `strict`'s, as an analysis is the note's whatever the font's reading.
 fn as_pdfium(
     font: &Font<'_>,
     strict: &Font<'_>,
@@ -814,8 +814,9 @@ fn other(
 /// ([`Reading::Pdfium`]): each glyph's drawing, as PDFium draws, keeps the
 /// same promises of its path, its sinks, its handle, its work and its
 /// memory; its error is a glyph PDFium draws nothing of
-/// ([`Error::Undrawn`]) or a number its program's end cuts; and its
-/// analysis is the note's reading's, glyph, faults and work.
+/// ([`Error::Undrawn`]), the note's error for none but a token its
+/// program's end cuts, which it reads; and its analysis is the note's
+/// reading's, glyph, faults and work.
 ///
 /// Of each font's handle ([`Font::outlines`]): it says of the font what
 /// the font says; it charges the memory it holds and gives it back; each

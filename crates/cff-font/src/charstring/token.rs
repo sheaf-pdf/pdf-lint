@@ -71,6 +71,7 @@ pub(super) struct Program<'a> {
 impl<'a> Program<'a> {
     /// `bytes`, an object of `structure` at `start` from the data's first
     /// byte, from its first token.
+    #[inline]
     pub(super) const fn new(bytes: &'a [u8], start: usize, structure: Structure) -> Program<'a> {
         Program {
             bytes,
@@ -82,16 +83,19 @@ impl<'a> Program<'a> {
     }
 
     /// How many bytes it is.
+    #[inline]
     pub(super) const fn len(&self) -> usize {
         self.bytes.len()
     }
 
     /// The INDEX it's an object of.
+    #[inline]
     pub(super) const fn structure(&self) -> Structure {
         self.structure
     }
 
     /// Where its first byte is, from the data's first byte.
+    #[inline]
     pub(super) const fn start(&self) -> usize {
         self.start
     }
@@ -99,27 +103,32 @@ impl<'a> Program<'a> {
     /// Where its next token begins, from the data's first byte: one past its
     /// last byte where it's read whole. An object of an INDEX the read held
     /// to the data, so the sum is no more than the data's length.
+    #[inline]
     pub(super) const fn offset(&self) -> usize {
         self.start + self.at
     }
 
     /// The bytes it has left, from its next token's first.
+    #[inline]
     pub(super) fn rest(&self) -> &'a [u8] {
         self.bytes.get(self.at..).unwrap_or(&[])
     }
 
     /// Whether it's read whole.
+    #[inline]
     pub(super) const fn is_done(&self) -> bool {
         self.at >= self.bytes.len()
     }
 
     /// The token read last.
+    #[inline]
     pub(super) const fn last(&self) -> Last {
         self.last
     }
 
     /// How many bytes its next token is, by its first byte: §3.2's forms and
     /// §3.3's escape. `None` where it's read whole.
+    #[inline]
     fn need(&self) -> Option<usize> {
         Some(match self.bytes.get(self.at)? {
             28 => 3,
@@ -130,6 +139,7 @@ impl<'a> Program<'a> {
     }
 
     /// Whether its next token, a number or an escape, runs past its end.
+    #[inline]
     pub(super) fn is_cut(&self) -> bool {
         (self.need()).is_some_and(|need| need > self.bytes.len() - self.at)
     }
@@ -140,6 +150,7 @@ impl<'a> Program<'a> {
     /// and a 0 for each one missing make, the program then read whole; and
     /// [`Refusal::Reserved`] at an operator Appendix A reserves. A program
     /// read whole has no token: the caller asks [`Program::is_done`] first.
+    #[inline]
     pub(super) fn next(&mut self, padded: bool, budget: &mut Budget) -> Result<Token, Halt> {
         let at = self.at;
         let Some(need) = self.need() else {
@@ -207,6 +218,7 @@ impl<'a> Program<'a> {
     /// the data's first byte (§4.3), charging a unit a byte: the bytes it has
     /// where the mask runs past its end, then [`Refusal::Truncated`] at the
     /// operator.
+    #[inline]
     pub(super) fn mask(
         &mut self,
         count: usize,
@@ -226,6 +238,7 @@ impl<'a> Program<'a> {
     /// The bytes it has left, read as a mask its end cuts short: it's read
     /// whole after them. [`Program::mask`] charged them before it refused
     /// the mask.
+    #[inline]
     pub(super) fn take_rest(&mut self) -> &'a [u8] {
         let rest = self.rest();
         self.at = self.bytes.len();
@@ -233,6 +246,7 @@ impl<'a> Program<'a> {
     }
 
     /// `why`, refused at `at` in its bytes.
+    #[inline]
     const fn refused(&self, at: usize, why: Refusal) -> Halt {
         Halt::Refused {
             at: self.start + at,

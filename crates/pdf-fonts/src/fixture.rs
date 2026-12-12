@@ -1822,7 +1822,6 @@ fn cff_last(otto: &[u8]) -> Vec<u8> {
 /// one: a whole number as the shortest operand that holds it, a number with a point as
 /// a 16.16 operand (255), `~N` the 16.16 operand of the bits N, an operator by its
 /// name, `#HH` the byte HH, and `N*[ ... ]` what it holds N times over.
-#[cfg(all(test, feature = "programs"))]
 pub fn t2(text: &str) -> Vec<u8> {
     fn run(words: &[&str], out: &mut Vec<u8>) {
         let mut at = 0;
@@ -1916,7 +1915,6 @@ pub fn t2(text: &str) -> Vec<u8> {
 
 /// A draw probe's Private DICT: its entries as written, and its Local Subrs, whose
 /// INDEX follows it.
-#[cfg(all(test, feature = "programs"))]
 #[derive(Debug, Clone, Default)]
 pub struct DrawPrivate {
     /// Its entries, the Subrs offset aside.
@@ -1925,7 +1923,6 @@ pub struct DrawPrivate {
     pub subrs: Vec<Vec<u8>>,
 }
 
-#[cfg(all(test, feature = "programs"))]
 impl DrawPrivate {
     /// One of `widths`, defaultWidthX and nominalWidthX as written, or of a
     /// nominalWidthX of 0 alone, and of the subroutines `subrs` ([`t2`]).
@@ -1946,7 +1943,6 @@ impl DrawPrivate {
 }
 
 /// A draw probe's bare CFF, as [`draw_cff`] writes it.
-#[cfg(all(test, feature = "programs"))]
 #[derive(Debug, Clone, Default)]
 pub struct DrawCff {
     /// Every glyph's charstring, `.notdef`'s first.
@@ -1974,7 +1970,6 @@ pub struct DrawCff {
 /// CharStrings INDEX, the Top DICT's Private DICT and its Local Subrs, FDSelect, each
 /// Font DICT's Private DICT and its Local Subrs, Font DICT INDEX and a charset of
 /// format 0; the Standard Encoding; every offset in a DICT five bytes.
-#[cfg(all(test, feature = "programs"))]
 pub fn draw_cff(font: &DrawCff) -> Vec<u8> {
     #[derive(Default)]
     struct At {
@@ -2093,12 +2088,10 @@ pub fn draw_cff(font: &DrawCff) -> Vec<u8> {
 
 /// The glyph every name-keyed draw probe ends with: a square, so a glyph that fails
 /// shows beside one that draws.
-#[cfg(all(test, feature = "programs"))]
 const DRAW_SQUARE: &str = "0 0 rmoveto 200 0 rlineto 0 200 rlineto -200 0 rlineto endchar";
 
 /// The code a name-keyed draw probe's glyph `place` after `.notdef` is drawn by: `A`
 /// to `Z`, then `a` to `z`, the Standard Encoding's codes of its name.
-#[cfg(all(test, feature = "programs"))]
 pub fn draw_code(place: usize) -> u8 {
     match place {
         0..26 => b'A' + place as u8,
@@ -2109,7 +2102,6 @@ pub fn draw_code(place: usize) -> u8 {
 
 /// A name-keyed draw probe: `.notdef` of no point, the glyphs `glyphs` named `A` to
 /// `Z` then `a` to `z`, and a square after them.
-#[cfg(all(test, feature = "programs"))]
 fn draw_lettered(glyphs: &[Vec<u8>], font: DrawCff) -> Vec<u8> {
     let all = [&[t2("endchar")][..], glyphs, &[t2(DRAW_SQUARE)]].concat();
     // The Standard Strings' SIDs of `A` (34) and of `a` (66).
@@ -2126,7 +2118,6 @@ fn draw_lettered(glyphs: &[Vec<u8>], font: DrawCff) -> Vec<u8> {
 
 /// A draw probe of one program for the glyphs of one question: each glyph a label and
 /// its charstring's text ([`t2`]).
-#[cfg(all(test, feature = "programs"))]
 #[derive(Debug, Clone, Default)]
 struct DrawFamily {
     name: &'static str,
@@ -2145,26 +2136,26 @@ struct DrawFamily {
 
 /// A draw probe: its name, `cff-draw-` aside, its program, and what each of its glyphs
 /// after `.notdef` is, the square aside.
-#[cfg(all(test, feature = "programs"))]
 #[derive(Debug, Clone)]
 pub struct DrawProbe {
     /// Its name, `cff-draw-` aside.
     pub name: String,
     /// The program.
     pub program: Vec<u8>,
-    /// Each glyph after `.notdef`, by what it's of, the square aside.
+    /// Each glyph after `.notdef`, by what it's of, the square aside: what the tests
+    /// that draw name a glyph by (with `programs`), which the fuzz body, taking the
+    /// program alone, doesn't read.
+    #[cfg_attr(not(all(test, feature = "programs")), allow(dead_code))]
     pub glyphs: Vec<String>,
 }
 
 /// Operators of a draw probe, each with the counts of arguments it's given.
-#[cfg(all(test, feature = "programs"))]
 pub type DrawCounts = Vec<(&'static str, Vec<usize>)>;
 
 /// The operators whose every count of arguments a draw probe draws
 /// (`counts-<group>`), each with its counts: a glyph `<operator> of <count>` moves
 /// to (-2, -2), draws a line to the origin, and gives the operator the arguments 2,
 /// 4, 8 and on, so its box's right and top say which arguments it drew by.
-#[cfg(all(test, feature = "programs"))]
 pub fn draw_counts() -> Vec<(&'static str, DrawCounts)> {
     let all = |operators: &[&'static str]| -> DrawCounts {
         (operators.iter().map(|&o| (o, (0..15).collect()))).collect()
@@ -2196,7 +2187,6 @@ pub fn draw_counts() -> Vec<(&'static str, DrawCounts)> {
 /// subpath: a glyph `<operator> of <count>` draws lines to (1, 0) and (1, 1), gives
 /// the operator the arguments 4, 8, 16 and on, and draws a line of one unit across
 /// and one up, so its box's right and top, less 2, say which arguments moved it.
-#[cfg(all(test, feature = "programs"))]
 pub fn draw_moves() -> DrawCounts {
     (["rmoveto", "hmoveto", "vmoveto"].iter())
         .map(|&operator| (operator, (0..7).collect()))
@@ -2216,7 +2206,6 @@ pub fn draw_moves() -> DrawCounts {
 /// FontMatrix (`matrix-*`), real widths (`widths-*`), a FontBBox of another count
 /// than four (`bbox-*`), and a font with an FDArray and no ROS whose Font DICT
 /// differs from its Top DICT's Private DICT (`fdarray-only`).
-#[cfg(all(test, feature = "programs"))]
 pub fn draw_probes() -> Vec<DrawProbe> {
     let texts = |texts: &[&str]| -> Vec<Vec<u8>> { texts.iter().map(|t| t2(t)).collect() };
     let mut probes: Vec<DrawProbe> = (draw_families().iter())
@@ -2396,7 +2385,6 @@ pub fn draw_probes() -> Vec<DrawProbe> {
 
 /// [`draw_probes`]' programs, each by the name of its file among the PDFium oracle's
 /// programs, `cff-draw-<probe>`.
-#[cfg(all(test, feature = "programs"))]
 pub fn draw_programs() -> Vec<(String, Vec<u8>)> {
     (draw_probes().into_iter())
         .map(|probe| (format!("cff-draw-{}", probe.name), probe.program))
@@ -2608,7 +2596,6 @@ pub fn open_programs() -> Vec<(String, Vec<u8>)> {
 }
 
 /// The draw probes of one program for the glyphs of one question.
-#[cfg(all(test, feature = "programs"))]
 fn draw_families() -> Vec<DrawFamily> {
     vec![
         DrawFamily {

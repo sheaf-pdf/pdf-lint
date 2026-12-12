@@ -21,9 +21,10 @@ thiserror = "2"
 # With `predefined-cmaps`: Adobe's predefined CMaps, from its bundle alone,
 # never a file's bytes.
 hayro-cmap = { version = "0.1", optional = true }
-# With `programs`: a font's program read, TrueType's by skrifa, a CFF program's
-# outlines and Type 1's by what it has of read-fonts, Type 1's behind its `type1`
-# feature.
+# With `programs`: a font's program read, TrueType's by skrifa and Type 1's by
+# what it has of read-fonts, behind its `type1` feature. A CFF program's glyphs
+# are drawn by cff-font; of read-fonts it takes the DICT's entries and the sinks
+# a point is placed by, Type 1's too.
 skrifa = { version = "0.50", default-features = false, features = ["std", "type1"], optional = true }
 # With `embed`: a TrueType program cut to the glyphs a document draws, without
 # its default `variable-fonts`, which would bring a second skrifa and

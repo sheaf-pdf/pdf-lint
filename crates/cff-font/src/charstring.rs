@@ -374,6 +374,7 @@ impl Operator {
     /// Appendix reserves, for the escape (12) and for a byte that begins a
     /// number (28, and 32 to 255).
     #[must_use]
+    #[inline]
     pub const fn from_byte(code: u8) -> Option<Operator> {
         use Operator::*;
         Some(match code {
@@ -407,6 +408,7 @@ impl Operator {
     /// The operator of the escape, 12, and `code` (Appendix A): `None` for a
     /// code the Appendix reserves.
     #[must_use]
+    #[inline]
     pub const fn from_escaped(code: u8) -> Option<Operator> {
         use Operator::*;
         Some(match code {

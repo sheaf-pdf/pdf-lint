@@ -176,11 +176,11 @@ pub enum Error {
     /// [`Outlines::draw`](crate::Outlines::draw)) met, in the glyph's
     /// charstring or a `seac`'s component's, what PDFium, as of
     /// chromium/8152, fails the glyph at; `why` says what. So a caller that
-    /// draws beside PDFium can tell a glyph PDFium leaves undrawn from one
-    /// this reader can't read ([`Error::Charstring`], which such a drawing
-    /// gives only for a number or an escape its program's end cuts short,
-    /// [`Refusal::Truncated`], where PDFium's reading isn't known). Its
-    /// fields are [`Error::Charstring`]'s.
+    /// draws beside PDFium is told a glyph PDFium leaves undrawn by an error
+    /// of its own, where the note's drawing gives [`Error::Charstring`],
+    /// which such a drawing gives for none: a number, an escape or a mask
+    /// its program's end cuts short, the note's [`Refusal::Truncated`], it
+    /// reads as PDFium does. Its fields are [`Error::Charstring`]'s.
     #[error(
         "glyph {glyph}'s charstring{}: {why}, at the {}; PDFium draws nothing of it",
         In(*.subr),

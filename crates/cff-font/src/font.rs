@@ -618,12 +618,14 @@ impl<'a> Subrs<'a> {
 
     /// The INDEX, by the subroutines' own indexes.
     #[must_use]
+    #[inline]
     pub const fn index(&self) -> &Index<'a> {
         &self.index
     }
 
     /// The bias (§16).
     #[must_use]
+    #[inline]
     pub const fn bias(&self) -> u16 {
         self.bias
     }

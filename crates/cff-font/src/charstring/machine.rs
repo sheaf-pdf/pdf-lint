@@ -93,6 +93,7 @@ impl<'f> Frame<'f> {
     /// `program`, the subroutine `subr` or the glyph's own, entered with
     /// `entry` arguments on the stack and `stems` stem hints declared, its
     /// run summarised under `key`.
+    #[inline]
     const fn new(
         program: Program<'f>,
         subr: Option<SubrRef>,
@@ -315,6 +316,7 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
 /// a mask's implicit `vstem`s 2k, k from 0; and `endchar` 0, or 4, the
 /// deprecated `seac`'s (Appendix C; of more, the last four are read as
 /// its, with this count's fault); k from 1 where it isn't said.
+#[inline]
 const fn takes(operator: Operator, count: usize) -> bool {
     use Operator::*;
     let even = count.is_multiple_of(2);
@@ -348,6 +350,7 @@ const fn takes(operator: Operator, count: usize) -> bool {
 /// (`flex` 12, `hflex` 7, `hflex1` 9, `flex1` 11); and two or three for
 /// `endchar`, or left where a glyph's program ends without one. A run of
 /// any reading refuses the glyph there ([`Refusal::Arguments`]).
+#[inline]
 const fn fails(operator: Operator, count: usize) -> bool {
     use Operator::*;
     let odd = !count.is_multiple_of(2);
@@ -369,6 +372,7 @@ const fn fails(operator: Operator, count: usize) -> bool {
 
 /// The operators a path is drawn by (§4.1): they take their arguments and
 /// clear the stack.
+#[inline]
 const fn is_path(operator: Operator) -> bool {
     use Operator::*;
     matches!(

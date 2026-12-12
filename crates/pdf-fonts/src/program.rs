@@ -402,6 +402,15 @@ impl Face {
         Some((self.keys.as_ref()?, self.data.get(at..at + len)?))
     }
 
+    /// The face keeping at most `most` path commands of an outline of a CFF glyph,
+    /// in place of [`MAX_OUTLINE_COMMANDS`]: what the fuzz body sets small, to reach
+    /// it.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn keeping(mut self, most: usize) -> Face {
+        self.commands = most;
+        self
+    }
+
     /// The box PDFium gives a simple font's code drawing glyph `gid` of it,
     /// in glyph units (`CPDF_SimpleFont::LoadCharMetrics`): its outline's
     /// box, normalized; `-1` on every side where FreeType can't load it, as

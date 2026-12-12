@@ -11,7 +11,10 @@
 //! program, bare and in an OpenType font, its keys (its glyphs' names, its encoding,
 //! a CIDFont's CIDs and an accented character's components) what cff-font reads, each
 //! glyph one the program has, the same within less or refused for the budget, and
-//! refused a unit of work or a byte of memory short. Built with fuzz/'s
+//! refused a unit of work or a byte of memory short; and its first glyphs drawn by
+//! cff-font, each by its box and by its outline, costing no more than its fuel, an
+//! outline holding no more than the path commands it may keep, the same twice, and
+//! within a small fuel and fewer commands the same or past them. Built with fuzz/'s
 //! `predefined-cmaps`, a predefined CMap is read from pdf-fonts' bundle; without it,
 //! as pdf-lint's binary is built, as one the build hasn't.
 
