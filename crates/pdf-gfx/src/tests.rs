@@ -6570,6 +6570,34 @@ fn a_forms_matrix_and_box_are_read_by_each_rules() {
     }
 }
 
+/// By ISO's rules a form's `/BBox` is followed through a chain of references
+/// as far as `HOPS - 1` of them: a loop is the file's damage, no box; a chain
+/// one reference longer, which ISO 32000-2 allows and the cap doesn't read,
+/// fails the frame (`Why::Capped`).
+#[test]
+fn a_loop_is_no_box_and_a_chain_past_hops_fails_the_frame() {
+    use pdf_objects::limits::HOPS;
+    let hops = u32::try_from(HOPS).unwrap();
+    let mut objects = BTreeMap::from([
+        (ObjectId::new(1, 0), Object::reference(2)),
+        (ObjectId::new(2, 0), Object::reference(1)),
+    ]);
+    // From 101, `HOPS - 1` references to the box; from 100, one more.
+    for n in 100..99 + hops {
+        objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+    }
+    objects.insert(ObjectId::new(99 + hops, 0), whole_numbers(&[0, 0, 20, 10]));
+    let frame = |bbox: u32| {
+        let form = dict! { "BBox" => Object::reference(bbox) };
+        FormHeader::read_frame(&objects, &form, Rules::Iso)
+            .map(|(_, bbox)| bbox)
+            .map_err(|e| e.why)
+    };
+    assert_eq!(frame(1), Ok(None));
+    assert_eq!(frame(101), Ok(Some(Rect::new(0.0, 0.0, 20.0, 10.0))));
+    assert_eq!(frame(100), Err(Why::Capped));
+}
+
 /// A form's frame, its `/Matrix` and `/BBox`, is read without its
 /// `/Resources`: where those don't read for the caller's reason the header
 /// fails and the frame doesn't, by either rules. Where the matrix or the box

@@ -1070,26 +1070,48 @@ fn the_tree_is_read_field_depth_deep() {
     assert_eq!(FIELD_DEPTH, 64);
 }
 
-/// A chain of references is followed `HOPS` hops: one longer reads as
-/// nothing, told.
+/// A field is followed through `HOPS - 1` references at most: one reference
+/// further is past the cap, which ISO 32000-2 doesn't set, so the read fails
+/// (`Why::Capped`); a chain that meets a reference again is a loop, the file's
+/// damage, no field and told.
 #[test]
 fn a_chain_of_references_is_followed_as_far_as_hops() {
-    let far = |length: usize| {
+    let far = |length: usize, looped: bool| {
         let mut store = Store::default();
         let ids: Vec<_> = (0..length).map(|_| store.reserve()).collect();
         for pair in ids.windows(2) {
             store.set(pair[0], Object::from(pair[1]));
         }
-        store.set(
-            ids[length - 1],
-            dict! { "T" => Object::text("far"), "FT" => Object::name("Tx") },
-        );
+        match looped {
+            true => store.set(ids[length - 1], Object::from(ids[0])),
+            false => store.set(
+                ids[length - 1],
+                dict! { "T" => Object::text("far"), "FT" => Object::name("Tx") },
+            ),
+        }
         let catalog = catalog_of(refs(&ids[..1]));
-        let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
-        (form.fields().len(), faults)
+        let mut sink: Vec<(Place, Fault)> = Vec::new();
+        let form = Form::read_with(
+            &store.objects,
+            &catalog,
+            Rules::Pdfium,
+            &mut Budget::default(),
+            &mut sink,
+        );
+        let faults: Vec<Fault> = sink.into_iter().map(|(_, fault)| fault).collect();
+        (
+            form.map(|form| form.map(|form| form.fields().len())),
+            faults,
+        )
     };
-    assert_eq!(far(HOPS - 1), (1, vec![]));
-    assert_eq!(far(HOPS), (0, vec![Fault::ReferenceLoop]));
+    assert_eq!(far(HOPS - 1, false), (Ok(Some(1)), vec![]));
+    let (past, faults) = far(HOPS, false);
+    assert!(
+        matches!(past, Err(Error::Unreadable(ref u)) if u.why == Why::Capped),
+        "{past:?}"
+    );
+    assert_eq!(faults, vec![]);
+    assert_eq!(far(3, true), (Ok(Some(0)), vec![Fault::ReferenceLoop]));
 }
 
 #[test]

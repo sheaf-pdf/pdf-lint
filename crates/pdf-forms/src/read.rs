@@ -32,9 +32,11 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     }
 
     /// Follows `value` through its references to what it names: `None` for
-    /// `null`, a dangling reference, a damaged object, or a chain past
-    /// `pdf_objects::limits::HOPS`. The second value is the object the result was read
-    /// within: its own number when it was reached by reference, else `within`.
+    /// `null`, a dangling reference, a damaged object, or a loop of
+    /// references; a chain past `pdf_objects::limits::HOPS` is
+    /// [`Error::Unreadable`]. The second value is the object the result was
+    /// read within: its own number when it was reached by reference, else
+    /// `within`.
     pub(crate) fn reached(
         &mut self,
         value: &'o Object,
@@ -57,12 +59,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
 
     /// Follows `value` as [`reached`](Self::reached) does, but gives a `null`
     /// it comes to as the object it is: `None` for a dangling reference, a
-    /// damaged object, or a chain past `pdf_objects::limits::HOPS` alone.
+    /// damaged object, or a loop of references alone.
     ///
     /// It's `pdf_objects::access::follow_with`, which says what doesn't read
-    /// for a reason that's the caller's ([`Error::Unreadable`]), its faults
+    /// for a reason that's the caller's ([`Error::Unreadable`]), a chain past
+    /// `pdf_objects::limits::HOPS` among them (`Why::Capped`), its faults
     /// told as this crate's, where `value` is: a damaged object as
-    /// [`Fault::DamagedObject`], a chain too long as [`Fault::ReferenceLoop`].
+    /// [`Fault::DamagedObject`], a loop as [`Fault::ReferenceLoop`].
     fn followed(
         &mut self,
         value: &'o Object,
@@ -72,7 +75,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let here = Place::new(within, value.at());
         let mut told = map_sink(&mut *self.sink, |_, fault| match fault {
             access::Fault::Damaged { id } => Some((here, Fault::DamagedObject(id))),
-            access::Fault::HopLimit => Some((here, Fault::ReferenceLoop)),
+            access::Fault::Loop { .. } => Some((here, Fault::ReferenceLoop)),
             _ => None,
         });
         // A value goes through `HOPS - 1` references at most to its object.

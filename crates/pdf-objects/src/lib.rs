@@ -57,7 +57,8 @@
 //! - **Resolver, dual-mode access, bounds, and diagnostic traits ([`Resolve`], [`Streams`],
 //!   [`access`], [`limits`], [`fault`]):** Borrowed indirect object lookup ([`Resolve`],
 //!   [`ResolveFn`]) and why an object doesn't read ([`Why`], sorted by [`Unreadable::triage`]
-//!   and [`Unreadable::goes_without`]), ISO vs. PDFium object accessors ([`access`]), bounded
+//!   and [`Unreadable::goes_without`]), ISO vs. PDFium readers of a dictionary's entries and of
+//!   values through references ([`access`]), bounded
 //!   decoded stream access ([`Streams`], [`DecodedStream`], [`StreamStatus`], [`WithStreams`]), the
 //!   caller's bounds on hostile input and the budget each call spends of them ([`Bounds`],
 //!   [`Budget`]) beside the family-wide constants ([`limits::HOPS`], [`limits::WORK_BYTES`]),
@@ -82,6 +83,7 @@ pub mod fault;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+mod kinds;
 pub mod limits;
 pub mod object;
 pub mod parse;

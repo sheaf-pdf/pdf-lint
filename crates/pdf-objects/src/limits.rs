@@ -48,7 +48,8 @@
 //! ```
 
 /// How many indirect references a chain followed reference by reference passes through, at the
-/// most, across the family: a number of ours (kind 4), past which a chain is taken for a loop.
+/// most, across the family: a number of ours (kind 4), past which a chain is
+/// [`Why::Capped`](crate::Why::Capped), a loop within it told apart as the file's damage.
 /// [`access`](crate::access)'s `follow` functions take theirs as an argument, and the family
 /// passes this one.
 pub const HOPS: usize = 32;

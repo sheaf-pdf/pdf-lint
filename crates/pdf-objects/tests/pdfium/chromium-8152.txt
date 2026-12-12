@@ -197,3 +197,146 @@ kids-generation-past-16-bits	50 60
 kids-negative-number	no-page
 kids-two-minus-and-plus	no-page
 kids-plus-generation	50 60
+mediabox-by-reference	100 50
+mediabox-chained	612 792
+mediabox-dangling	612 792
+mediabox-null-object	612 792
+mediabox-damaged-object	612 792
+mediabox-stream	612 792
+mediabox-dictionary	612 792
+mediabox-element-by-reference	70 50
+mediabox-element-chained	100 50
+mediabox-element-dangling	100 50
+mediabox-element-damaged	100 50
+mediabox-element-real-by-reference	69.5 50
+mediabox-element-name	100 50
+mediabox-element-string	100 50
+mediabox-element-true	100 50
+mediabox-element-null	100 50
+mediabox-element-array	100 50
+mediabox-three	612 792
+mediabox-five	612 792
+mediabox-empty	612 792
+info-title-by-reference	text abc
+info-title-chained	text %
+info-title-dangling	text %
+info-title-damaged	text %
+info-title-null-object	text %
+info-title-name	text abc
+info-title-name-escaped	text a%20b
+info-title-name-by-reference	text abc
+info-title-integer	text %
+info-title-real	text %
+info-title-true	text %
+info-title-null	text %
+info-title-array	text %
+info-title-dictionary	text %
+info-title-hex-by-reference	text abc
+kids-element-reference-to-reference	no-page
+viewer-copies-integer	scaling 1 copies 3 duplex 0 range none lang %
+viewer-copies-by-reference	scaling 1 copies 3 duplex 0 range none lang %
+viewer-copies-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-dangling	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-damaged	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-real	scaling 1 copies 3 duplex 0 range none lang %
+viewer-copies-real-negative	scaling 1 copies -3 duplex 0 range none lang %
+viewer-copies-real-past-i32	scaling 1 copies 2147483647 duplex 0 range none lang %
+viewer-copies-real-past-f32	scaling 1 copies 16777216 duplex 0 range none lang %
+viewer-copies-u32-max	scaling 1 copies -1 duplex 0 range none lang %
+viewer-copies-past-32-bits	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-true	scaling 1 copies 1 duplex 0 range none lang %
+viewer-copies-false	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-name	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-string	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-null	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-absent	scaling 1 copies 0 duplex 1 range none lang %
+viewer-preferences-by-reference	scaling 1 copies 2 duplex 0 range none lang %
+viewer-preferences-chain-of-two	scaling 1 copies 2 duplex 0 range none lang %
+viewer-preferences-chain-of-three	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-stream	scaling 0 copies 2 duplex 0 range none lang %
+viewer-preferences-stream-chained	scaling 0 copies 2 duplex 0 range none lang %
+viewer-preferences-dangling	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-damaged	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-array	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-null	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-name	scaling 1 copies 1 duplex 0 range none lang %
+viewer-scaling-string	scaling 0 copies 0 duplex 0 range none lang %
+viewer-scaling-by-reference	scaling 0 copies 0 duplex 0 range none lang %
+viewer-scaling-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-scaling-number	scaling 1 copies 0 duplex 0 range none lang %
+viewer-scaling-true	scaling 1 copies 0 duplex 0 range none lang %
+viewer-duplex-string	scaling 1 copies 0 duplex 1 range none lang %
+viewer-duplex-by-reference	scaling 1 copies 0 duplex 3 range none lang %
+viewer-duplex-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-duplex-number	scaling 1 copies 0 duplex 0 range none lang %
+viewer-direction-name	scaling 1 copies 0 duplex 0 range none Direction R2L lang %
+viewer-direction-by-reference	scaling 1 copies 0 duplex 0 range none lang %
+viewer-direction-string	scaling 1 copies 0 duplex 0 range none lang %
+viewer-view-area-name-escaped	scaling 1 copies 0 duplex 0 range none ViewArea CropBox lang %
+viewer-range-by-reference	scaling 1 copies 0 duplex 0 range 2,4 lang %
+viewer-range-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-range-element-by-reference	scaling 1 copies 0 duplex 0 range 1,3 lang %
+viewer-range-element-chained	scaling 1 copies 0 duplex 0 range 1,0 lang %
+viewer-range-element-real	scaling 1 copies 0 duplex 0 range 1,2 lang %
+viewer-range-element-booleans	scaling 1 copies 0 duplex 0 range 1,0 lang %
+viewer-range-element-name	scaling 1 copies 0 duplex 0 range 0,2 lang %
+viewer-range-element-u32-max	scaling 1 copies 0 duplex 0 range -1,2 lang %
+viewer-range-empty	scaling 1 copies 0 duplex 0 range none lang %
+viewer-range-dictionary	scaling 1 copies 0 duplex 0 range none lang %
+viewer-lang-by-reference	scaling 1 copies 1 duplex 0 range none lang de
+viewer-lang-chained	scaling 1 copies 1 duplex 0 range none lang %
+viewer-lang-name	scaling 1 copies 1 duplex 0 range none lang fr
+viewer-lang-true	scaling 1 copies 1 duplex 0 range none lang %
+annots-flags-integer	idx 0 sub 5 flags 4 rect 10 20 30 40
+annots-flags-u32-max	idx 0 sub 5 flags 4294967295 rect 10 20 30 40
+annots-flags-minus-one	idx 0 sub 5 flags 4294967295 rect 10 20 30 40
+annots-flags-past-32-bits	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-flags-i32-min	idx 0 sub 5 flags 2147483648 rect 10 20 30 40
+annots-flags-by-reference	idx 0 sub 5 flags 4 rect 10 20 30 40
+annots-flags-chained	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-flags-dangling	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-flags-damaged	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-flags-real	idx 0 sub 5 flags 3 rect 10 20 30 40
+annots-flags-real-past-i32	idx 0 sub 5 flags 2147483647 rect 10 20 30 40
+annots-flags-true	idx 0 sub 5 flags 1 rect 10 20 30 40
+annots-flags-name	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-flags-null	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-subtype-text	idx 0 sub 1 flags 0 rect 10 20 30 40
+annots-subtype-by-reference	idx 0 sub 0 flags 0 rect 10 20 30 40
+annots-subtype-string	idx 0 sub 0 flags 0 rect 10 20 30 40
+annots-subtype-unknown	idx 0 sub 0 flags 0 rect 10 20 30 40
+annots-rect-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-rect-chained	idx 0 sub 5 flags 0 rect 0 0 0 0
+annots-rect-dangling	idx 0 sub 5 flags 0 rect 0 0 0 0
+annots-rect-three	idx 0 sub 5 flags 0 rect 0 0 0 0
+annots-rect-five	idx 0 sub 5 flags 0 rect 0 0 0 0
+annots-rect-out-of-order	idx 0 sub 5 flags 0 rect 30 40 10 20
+annots-rect-element-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-rect-element-chained	idx 0 sub 5 flags 0 rect 10 0 30 40
+annots-rect-element-name	idx 0 sub 5 flags 0 rect 10 0 30 40
+annots-rect-element-real	idx 0 sub 5 flags 0 rect 10.5 20.25 30 40
+annots-rect-element-past-32-bits	idx 0 sub 5 flags 0 rect 10 0 30 40
+annots-rect-name	idx 0 sub 5 flags 0 rect 0 0 0 0
+annots-border	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 2
+annots-border-four	idx 0 sub 5 flags 0 rect 10 20 30 40 border 1 2 3
+annots-border-two	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-border-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 3
+annots-border-chained	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-border-element-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 3
+annots-border-element-name	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 0
+annots-contents	idx 0 sub 5 flags 0 rect 10 20 30 40 contents hi
+annots-contents-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 contents hi
+annots-contents-chained	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-contents-name	idx 0 sub 5 flags 0 rect 10 20 30 40 contents hi
+annots-contents-name-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 contents hi
+annots-contents-number	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-contents-array	idx 0 sub 5 flags 0 rect 10 20 30 40
+annots-author-and-name	idx 0 sub 5 flags 0 rect 10 20 30 40 author me nm n1
+annots-element-direct	idx 0 sub 5 flags 4 rect 10 20 30 40
+annots-element-chained	none
+annots-element-stream	none
+annots-element-dangling	idx 1 sub 5 flags 4 rect 10 20 30 40
+annots-element-integer	idx 1 sub 5 flags 4 rect 10 20 30 40
+annots-annots-by-reference	idx 0 sub 5 flags 4 rect 10 20 30 40
+annots-annots-chained	none
+annots-annots-dictionary	none

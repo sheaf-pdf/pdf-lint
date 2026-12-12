@@ -110,8 +110,10 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
 
     /// Follows a chain of references to what it names, as ISO 32000-2 reads a
     /// value, which bounds no chain: none for null, for a reference to no
-    /// object, and for a chain of [`HOPS`] references or more, told nothing;
-    /// a damaged object told as the reader tells one.
+    /// object, and for a loop of references, told nothing; a damaged object
+    /// told as the reader tells one; and a chain of [`HOPS`] references or
+    /// more, which ISO 32000-2 allows and the cap doesn't read, the reading's
+    /// failure (`Why::Capped`, [`ObjReader::take_failure`]).
     pub(crate) fn followed(&self, value: &'o Object) -> Option<&'o Object> {
         let objects: &dyn Resolve<'o> = &self.objects;
         let failed = &self.failed;

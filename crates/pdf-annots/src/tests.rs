@@ -4379,13 +4379,16 @@ fn flattening_keeps_what_it_passes_over_of_annots_reached_through_references() {
 }
 
 /// A value is followed through `HOPS - 1` references at most, as every reader
-/// of the family follows one: a page's `/Annots` one reference further is
-/// none, told as a loop.
+/// of the family follows one: a page's `/Annots` one reference further is past
+/// the cap, which ISO 32000-2 doesn't set, so the read fails (`Why::Capped`);
+/// a chain that meets a reference again is a loop, the file's damage, none
+/// and told.
 #[test]
 fn a_chain_of_references_is_followed_as_far_as_hops() {
+    use pdf_objects::Why;
     use pdf_objects::limits::HOPS;
 
-    let far = |length: usize| {
+    let far = |length: usize, looped: bool| {
         let mut store = Store::default();
         let annot = flat_annot(&mut store, "Square", 0);
         let ids: Vec<ObjectId> = (0..length)
@@ -4394,9 +4397,11 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
         for pair in ids.windows(2) {
             store.objects.insert(pair[0], Object::from(pair[1]));
         }
-        store
-            .objects
-            .insert(ids[length - 1], Object::from(vec![Object::from(annot)]));
+        let last = match looped {
+            true => Object::from(ids[0]),
+            false => Object::from(vec![Object::from(annot)]),
+        };
+        store.objects.insert(ids[length - 1], last);
         let page = dict! { "Annots" => ids[0] };
         let mut told = Vec::new();
         let annots = page_annots_with(
@@ -4406,13 +4411,19 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
             Rules::Iso,
             &mut Budget::default(),
             &mut told,
-        )
-        .unwrap();
+        );
         let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
-        (annots.len(), told)
+        (annots.map(|annots| annots.len()), told)
     };
-    assert_eq!(far(HOPS - 1), (1, vec![]));
-    assert_eq!(far(HOPS), (0, vec![Fault::ReferenceLoop]));
+    assert_eq!(far(HOPS - 1, false), (Ok(1), vec![]));
+    let (past, told) = far(HOPS, false);
+    assert!(
+        matches!(past, Err(Error::Unreadable(ref u)) if u.why == Why::Capped),
+        "{past:?}"
+    );
+    assert_eq!(told, vec![]);
+    assert_eq!(far(3, true), (Ok(0), vec![Fault::ReferenceLoop]));
+    assert_eq!(far(1, true), (Ok(0), vec![Fault::ReferenceLoop]));
 }
 
 /// An appearance is placed by the box and matrix its form is drawn by: the

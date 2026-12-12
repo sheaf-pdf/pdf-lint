@@ -189,19 +189,21 @@ fn a_built_annotation_is_put_after_those_its_page_had() {
     assert_eq!(stream.dict.get(b"Annots"), Some(&Object::from(vec![r(3)])));
     assert_eq!(stream.data, file[&id(1)].as_stream().unwrap().data);
 
-    // An `/Annots` that's no array, a reference to none, one the file damaged, or a chain past
-    // HOPS, is replaced by one of the annotation alone.
+    // An `/Annots` that's no array, a reference to none, one the file damaged, or a loop of
+    // references, is replaced by one of the annotation alone.
     let mut chain: Vec<_> = (2..2 + HOPS as u32).map(|n| at(n, r(n + 1))).collect();
     chain.push(at(2 + HOPS as u32, vec![r(9)]));
     for (annots, damaged) in [
         (Object::from(5), false),
         (r(50), false),
         (r(4), true),
-        (r(2), false),
+        (r(60), false),
     ] {
         let mut objects = BTreeMap::from([
             at(1, page_of(dict! { "Annots" => annots.clone() })),
             at(4, vec![r(9)]),
+            at(60, r(61)),
+            at(61, r(60)),
         ]);
         objects.extend(chain.iter().cloned());
         let unreads = Unreads {
@@ -222,6 +224,18 @@ fn a_built_annotation_is_put_after_those_its_page_had() {
             "{annots:?}"
         );
     }
+
+    // A chain of more references than HOPS, which ISO 32000-2 allows and the cap doesn't read,
+    // fails the write (`Why::Capped`) with nothing put: an `/Annots` there is never written over.
+    let mut objects = BTreeMap::from([at(1, page_of(dict! { "Annots" => r(2) }))]);
+    objects.extend(chain.iter().cloned());
+    let mut store = Overlay::new(&objects, 100);
+    let error = note().apply(&mut store, id(1), &mut HashMap::new());
+    assert!(
+        matches!(&error, Err(Error::Unreadable(u)) if u.why == Why::Capped),
+        "{error:?}"
+    );
+    assert!(store.puts().is_empty());
 }
 
 /// The page a built annotation goes on is read by the triage: none, another kind of object, a

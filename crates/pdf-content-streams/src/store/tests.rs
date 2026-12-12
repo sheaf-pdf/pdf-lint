@@ -304,6 +304,51 @@ fn what_does_not_read_for_the_callers_reason_fails_the_bind_and_changes_nothing(
     assert_eq!(resources.as_dict().unwrap().get(b"XObject"), Some(&r(7)));
 }
 
+/// A `/Resources` given by a loop of references is the file's damage, read as none: a new
+/// dictionary, bound into. One given by a chain of more references than
+/// [`HOPS`](pdf_objects::limits::HOPS), which ISO 32000-2 allows and the cap doesn't read, fails
+/// the bind (`Why::Capped`), and nothing is changed; one of `HOPS` exactly is read.
+#[test]
+fn a_loop_is_none_and_a_chain_past_hops_fails_the_bind() {
+    let hops = u32::try_from(pdf_objects::limits::HOPS).unwrap();
+    let mut file = BTreeMap::from([(id(1), r(2)), (id(2), r(1))]);
+    // From 100, a chain of `hops` references to the resources; from 99, one more.
+    for n in 99..99 + hops {
+        file.insert(id(n), r(n + 1));
+    }
+    file.insert(id(99 + hops), Object::from(dict! { "Font" => dict! {} }));
+    let needs = ResourceNeeds(vec![Need {
+        kind: ResKind::ExtGState,
+        name: b"G1".to_vec(),
+        res: Res::dict(dict! { "ca" => 0.5 }).unwrap(),
+    }]);
+    let bind = |resources: Object| {
+        let mut store = Overlay::new(&file, 500);
+        let mut resources = resources;
+        let bound = needs.bind(&mut store, &mut resources, &mut HashMap::new());
+        (
+            bound.map_err(|error| (error.id, error.why)),
+            resources,
+            store.puts().len(),
+        )
+    };
+    let (bound, resources, _) = bind(r(1));
+    assert_eq!(bound, Ok(()));
+    let keys: Vec<&[u8]> = resources
+        .as_dict()
+        .unwrap()
+        .iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, [&b"ExtGState"[..]]);
+    let (bound, resources, _) = bind(r(100));
+    assert_eq!(bound, Ok(()));
+    assert!(resources.as_dict().unwrap().has(b"Font"));
+    let (bound, resources, puts) = bind(r(99));
+    assert_eq!(bound, Err((id(99 + hops), Why::Capped)));
+    assert_eq!((resources, puts), (r(99), 0));
+}
+
 /// A resource's references renumbered alone: `(i, 0)` the `i`th number, at any depth, a
 /// stream's dictionary's among them; one past them, or of another generation, null; and
 /// nothing else changed.

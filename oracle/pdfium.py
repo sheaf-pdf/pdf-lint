@@ -85,10 +85,24 @@ def num(x):
     return "%.9g" % x
 
 
-def pdf(content=None, resources=b"<< >>", mediabox=b"[0 0 200 200]", info=None, kids=b"3 0 R"):
+def bodies(objects):
+    """`objects`, each as written between its `n 0 obj` and `endobj`, each
+    followed by a line `endobj`, as a list of their bodies; none for None."""
+    if objects is None:
+        return []
+    split = objects.split(b"\nendobj\n")
+    if split[-1] != b"":
+        raise SystemExit("a case's objects each end in a line `endobj`")
+    return split[:-1]
+
+
+def pdf(content=None, resources=b"<< >>", mediabox=b"[0 0 200 200]", info=None, kids=b"3 0 R",
+        objects=None):
     """A one-page PDF: `content` its content stream (none if None), `info`
     the trailer's /Info dictionary (none if None), `kids` the page tree's
-    /Kids as written, its page object 3."""
+    /Kids as written, its page object 3; and `objects` (`bodies`) the
+    objects after those, numbered on from them: from 4 with neither a
+    content stream nor /Info, from 5 with one."""
     page = (b"<< /Type /Page /Parent 2 0 R /MediaBox " + mediabox
             + (b" /Contents 4 0 R" if content is not None else b"")
             + b" /Resources " + resources + b" >>")
@@ -98,6 +112,8 @@ def pdf(content=None, resources=b"<< >>", mediabox=b"[0 0 200 200]", info=None, 
         objs.append(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
     if info is not None:
         objs.append(info)
+    info_at = len(objs)
+    objs += bodies(objects)
     out = bytearray(b"%PDF-1.7\n")
     offsets = []
     for i, o in enumerate(objs, 1):
@@ -107,7 +123,7 @@ def pdf(content=None, resources=b"<< >>", mediabox=b"[0 0 200 200]", info=None, 
     out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
     for o in offsets:
         out += b"%010d 00000 n \n" % o
-    trailer = b" /Info %d 0 R" % len(objs) if info is not None else b""
+    trailer = b" /Info %d 0 R" % info_at if info is not None else b""
     out += b"trailer\n<< /Size %d /Root 1 0 R%s >>\nstartxref\n%d\n%%%%EOF\n" % (
         len(objs) + 1, trailer, xref)
     return bytes(out)
@@ -115,15 +131,11 @@ def pdf(content=None, resources=b"<< >>", mediabox=b"[0 0 200 200]", info=None, 
 
 def contents_pdf(contents, objects):
     """A one-page PDF whose page's /Contents is `contents` as written, and
-    whose objects from 4 on are `objects`: each as written between its
-    `n 0 obj` and `endobj`, each followed by a line `endobj`."""
+    whose objects from 4 on are `objects` (`bodies`)."""
     page = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents " + contents
             + b" /Resources << >> >>")
-    bodies = objects.split(b"\nendobj\n")
-    if bodies[-1] != b"":
-        raise SystemExit("a contents case's objects each end in a line `endobj`")
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page] + bodies[:-1]
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page] + bodies(objects)
     out = bytearray(b"%PDF-1.7\n")
     offsets = []
     for i, o in enumerate(objs, 1):
@@ -2026,11 +2038,12 @@ def answer(pdfium, kind, files):
             return "found" if words[words.index("font") + 1] == "Courier" else "not-found"
         return "text " + words[words.index("size") + 3]
     if kind == "mediabox":
-        return size_answer(pdfium.size(pdf(None, mediabox=files["obj"])))
+        return size_answer(pdfium.size(pdf(None, mediabox=files["obj"], objects=files.get("objects"))))
     if kind == "kids":
-        return size_answer(pdfium.size(pdf(None, mediabox=b"[0 0 50 60]", kids=files["obj"])))
+        made = pdf(None, mediabox=b"[0 0 50 60]", kids=files["obj"], objects=files.get("objects"))
+        return size_answer(pdfium.size(made))
     if kind == "info":
-        text = pdfium.meta(pdf(None, info=files["obj"]), files["tag"])
+        text = pdfium.meta(pdf(None, info=files["obj"], objects=files.get("objects")), files["tag"])
         return "no-document" if text is None else "text " + esc(text)
     if kind == "pages":
         return pages_answer(pdfium.pages(files["pdf"]))

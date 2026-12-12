@@ -101,9 +101,9 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 /// changed where it is: in the object a chain of references to it names
 /// ([`HOPS`] in a row at most), that object changed and put back whole, so
 /// whatever else holds it sees the font too; else in its entry, put back in
-/// the one above it, the catalog last. One that's missing, no dictionary, or
-/// one the file damaged is a new one where it was, a new form with no
-/// fields. Nothing is changed where the font is there under the name
+/// the one above it, the catalog last. One that's missing, no dictionary,
+/// one the file damaged, or a loop of references is a new one where it was,
+/// a new form with no fields. Nothing is changed where the font is there under the name
 /// already. Everything is read before the first put.
 ///
 /// ```
@@ -148,9 +148,10 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 /// `catalog` holds no dictionary, or one the file damaged; and
 /// [`Error::Unreadable`] where it, or an object on the chain of the form, its
 /// default resources or their font dictionary, doesn't read for the caller's
-/// reason ([`Unreadable::triage`]): past a limit or a cap, behind a password,
-/// through a filter not taken, or whose source didn't give its bytes, which
-/// is never read as none.
+/// reason ([`Unreadable::triage`]): past a limit or a cap (a chain of more
+/// than [`HOPS`] references among them), behind a password, through a filter
+/// not taken, or whose source didn't give its bytes, which is never read as
+/// none.
 pub fn register<S: ObjectStore + ?Sized>(
     store: &mut S,
     catalog: ObjectId,
@@ -266,9 +267,10 @@ struct Held {
 
 /// The dictionary `value` is, or that a chain of references from it names in
 /// `store` ([`HOPS`] in a row at most), as [`Held`]; for anything but a
-/// dictionary, for none, for a chain past [`HOPS`] or one that ends at an
+/// dictionary, for none, for a loop of references or one that ends at an
 /// object the file damaged, neither. Where the chain reaches an object that
-/// doesn't read for the caller's reason, why ([`Unreadable::triage`]).
+/// doesn't read for the caller's reason, or runs past [`HOPS`]
+/// (`Why::Capped`), why ([`Unreadable::triage`]).
 fn held<'s, S: ObjectStore + ?Sized>(
     store: Stored<'s, S>,
     value: Option<&'s Object>,

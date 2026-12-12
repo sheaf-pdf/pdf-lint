@@ -139,12 +139,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// Object `id` followed through its references to what it names, with
     /// the number of the object it's read from: `None` for `null`, an object
     /// that isn't there, a damaged one (told as [`Fault::DamagedObject`]), or
-    /// a chain of more than `pdf_objects::limits::HOPS` objects (told as
-    /// [`Fault::ReferenceLoop`], in the last object read).
+    /// a loop of references (told as [`Fault::ReferenceLoop`], in the object
+    /// that holds the reference met again).
     ///
     /// It's `pdf_objects::access::follow_id_with`, which says what doesn't
-    /// read for a reason that's the caller's ([`Error::Unreadable`]), its
-    /// faults told as this crate's.
+    /// read for a reason that's the caller's ([`Error::Unreadable`]), a chain
+    /// of more than `pdf_objects::limits::HOPS` objects among them
+    /// (`Why::Capped`), its faults told as this crate's.
     pub(crate) fn resolve_id(
         &mut self,
         id: ObjectId,
@@ -154,7 +155,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             access::Fault::Damaged { id } => {
                 Some((Place::new(Some(id), None), Fault::DamagedObject(id)))
             }
-            access::Fault::HopLimit => Some((Place::new(at.object, None), Fault::ReferenceLoop)),
+            access::Fault::Loop { .. } => Some((Place::new(at.object, None), Fault::ReferenceLoop)),
             _ => None,
         });
         let reached = access::follow_id_with(objects, id, HOPS, &mut told)?;
@@ -167,12 +168,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// what it names, with the object it was read within: its own number
     /// where it was reached by reference, else `within`. `None` for `null`,
     /// a reference to an object that isn't there, a damaged one (told as
-    /// [`Fault::DamagedObject`]), or a chain of `HOPS` references or more
-    /// (told as [`Fault::ReferenceLoop`]), each told where `value` is.
+    /// [`Fault::DamagedObject`]), or a loop of references (told as
+    /// [`Fault::ReferenceLoop`]), each told where `value` is.
     ///
     /// It's `pdf_objects::access::follow_non_null_with`, which says what
     /// doesn't read for a reason that's the caller's
-    /// ([`Error::Unreadable`]), its faults told as this crate's.
+    /// ([`Error::Unreadable`]), a chain of `HOPS` references or more among
+    /// them (`Why::Capped`), its faults told as this crate's.
     pub(crate) fn reached(
         &mut self,
         value: &'o Object,
@@ -182,7 +184,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let here = Place::new(within, value.at());
         let mut told = map_sink(&mut *self.sink, |_, fault| match fault {
             access::Fault::Damaged { id } => Some((here, Fault::DamagedObject(id))),
-            access::Fault::HopLimit => Some((here, Fault::ReferenceLoop)),
+            access::Fault::Loop { .. } => Some((here, Fault::ReferenceLoop)),
             _ => None,
         });
         // A value goes through `HOPS - 1` references at most to its object.
