@@ -4424,6 +4424,9 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
     assert_eq!(told, vec![]);
     assert_eq!(far(3, true), (Ok(0), vec![Fault::ReferenceLoop]));
     assert_eq!(far(1, true), (Ok(0), vec![Fault::ReferenceLoop]));
+    // A loop longer than `HOPS` is a loop still, not a chain past the cap.
+    let loop_past = far(HOPS + 1, true);
+    assert_eq!(loop_past, (Ok(0), vec![Fault::ReferenceLoop]));
 }
 
 /// An appearance is placed by the box and matrix its form is drawn by: the

@@ -1087,7 +1087,7 @@ fn the_tree_is_read_field_depth_deep() {
 /// A field is followed through `HOPS` references at most: one reference
 /// further is past the cap, which ISO 32000-2 doesn't set, so the read fails
 /// (`Why::Capped`); a chain that meets a reference again is a loop, the file's
-/// damage, no field and told.
+/// damage, no field and told, however long.
 #[test]
 fn a_chain_of_references_is_followed_as_far_as_hops() {
     let far = |length: usize, looped: bool| {
@@ -1126,6 +1126,9 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
     );
     assert_eq!(faults, vec![]);
     assert_eq!(far(3, true), (Ok(Some(0)), vec![Fault::ReferenceLoop]));
+    // A loop longer than `HOPS` is a loop still, not a chain past the cap.
+    let loop_past = far(HOPS + 1, true);
+    assert_eq!(loop_past, (Ok(Some(0)), vec![Fault::ReferenceLoop]));
 }
 
 #[test]

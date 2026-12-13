@@ -1369,6 +1369,9 @@ fn placed(content: &Concat, at: Range<usize>) -> (usize, Range<usize>) {
 fn unread(error: &bytes::Error) -> &'static str {
     match error {
         bytes::Error::Decode(_) => DECODE,
+        bytes::Error::Filters(bytes::Unfiltered::Chain { .. }) => {
+            "a content stream whose filters are through a chain of references past those followed"
+        }
         bytes::Error::Filters(_) => "a content stream through filters the reader doesn't take",
         bytes::Error::Decrypt(_) => "a content stream that doesn't decrypt cleanly",
         bytes::Error::Encrypted | bytes::Error::Locked | bytes::Error::Unsupported => {

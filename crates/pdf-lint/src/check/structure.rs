@@ -22,8 +22,9 @@
 //! The pages ISO's walk reads, where it reads the tree whole, are what the
 //! predicates' `fn:NumberOfPages` and `fn:PageProperty` read. Of what it
 //! tells, what the walk can't say is a [`Rule::PageTree`] finding: a page
-//! or a node listed again, a node listed inside itself, a `/Parent` chain
-//! that loops, and a reference that names another reference, always; a
+//! or a node listed again, a node listed inside itself and a `/Parent`
+//! chain that loops, always (a chain of references is followed, and a loop
+//! of them is the walk's `unresolved`); a
 //! root's `/Parent`, a `/Parent` that isn't the numbered node listing it, a
 //! `/Type` that doesn't say what's there, a tree of no pages, and a node's
 //! `/Count` that's an integer other than the pages under it, where the walk
@@ -893,6 +894,9 @@ fn way_unread(why: Why, catalog: bool) -> Option<&'static str> {
 fn data_unread(error: &bytes::Error) -> &'static str {
     match error {
         bytes::Error::Decode(_) => "a metadata stream that doesn't decode cleanly",
+        bytes::Error::Filters(bytes::Unfiltered::Chain { .. }) => {
+            "a metadata stream whose filters are through a chain of references past those followed"
+        }
         bytes::Error::Filters(_) => "a metadata stream through filters the reader doesn't take",
         bytes::Error::Decrypt(_) => "a metadata stream that doesn't decrypt cleanly",
         bytes::Error::Encrypted | bytes::Error::Locked | bytes::Error::Unsupported => {
@@ -3110,6 +3114,39 @@ mod tests {
         fixture::assembled("1.7", &objects, "<< /Size 5 /Root 1 0 R >>")
     }
 
+    /// [`metadata`]'s file, its stream's `/Filter` through a chain of one
+    /// more reference than are followed, objects 10 on.
+    fn filters_past_the_chain(data: &[u8]) -> Vec<u8> {
+        let hops = u32::try_from(pdf_objects::limits::HOPS).unwrap();
+        let stream = [
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Filter 10 0 R /Length {} >>\nstream\n",
+                data.len()
+            )
+            .into_bytes(),
+            data.to_vec(),
+            b"\nendstream".to_vec(),
+        ]
+        .concat();
+        let page = page("2 0 R");
+        let mut objects: Vec<(u32, Vec<u8>)> = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, page.into_bytes()),
+            (4, stream),
+        ];
+        for n in 10..10 + hops {
+            objects.push((n, format!("{} 0 R", n + 1).into_bytes()));
+        }
+        objects.push((10 + hops, b"/FlateDecode".to_vec()));
+        let objects: Vec<(u32, &[u8])> = objects.iter().map(|(n, o)| (*n, &o[..])).collect();
+        let trailer = format!("<< /Size {} /Root 1 0 R >>", 11 + hops);
+        fixture::assembled("1.7", &objects, &trailer)
+    }
+
     /// Each XMP finding of `file`'s check, holding what `hold` does, as
     /// [`found`] gives a tree finding, but its bytes those of `data`, the
     /// packet, in its stream, 4 0 R.
@@ -3758,7 +3795,8 @@ mod tests {
     /// A packet whose stream's data doesn't come whole beside its reading
     /// isn't read, which is counted as not checked, where its stream is
     /// held, in content's words for the same: data that doesn't decode
-    /// cleanly, and filters the reader doesn't take.
+    /// cleanly, filters the reader doesn't take, and filters past the chain
+    /// of references the reader follows.
     #[test]
     fn a_packet_whose_stream_doesnt_decode_isnt_read() {
         let (data, _) = faulty();
@@ -3773,6 +3811,10 @@ mod tests {
             (
                 metadata(&data, "/Filter /JBIG2Decode"),
                 "a metadata stream through filters the reader doesn't take",
+            ),
+            (
+                filters_past_the_chain(&data),
+                "a metadata stream whose filters are through a chain of references past those followed",
             ),
         ];
         for (file, why) in shapes {

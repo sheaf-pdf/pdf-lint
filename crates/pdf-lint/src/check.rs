@@ -234,7 +234,7 @@ use std::num::ParseIntError;
 use std::rc::Rc;
 
 use pdf_objects::access;
-use pdf_objects::limits::{Bounds, Budget, HOPS};
+use pdf_objects::limits::{Bounds, Budget, HOPS, LOOP_HOPS};
 use pdf_objects::{Resolve, Rules, Unreadable};
 use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::date::Date;
@@ -956,10 +956,11 @@ pub enum Rule {
     /// it by ISO's rules reads it, from the catalog the trailer as written
     /// leads to, where the model can't say so: a page or a node the tree
     /// lists again, or a node listed inside itself, in the node that lists
-    /// it, its key `Kids`; a `/Parent` chain that loops, `Parent`; and a
-    /// reference that names another reference, at the key whose value holds
-    /// it. And where the walk found nothing by the model's rules
-    /// ([`Rule::Missing`], [`Rule::Type`], [`Rule::Value`],
+    /// it, its key `Kids`; and a `/Parent` chain that loops, `Parent`. A
+    /// chain of references is followed, as an object may be a reference
+    /// alone (7.3.10), and a loop of them is the walk's
+    /// [`Rule::Unresolved`]. And where the walk found nothing by the model's
+    /// rules ([`Rule::Missing`], [`Rule::Type`], [`Rule::Value`],
     /// [`Rule::Indirect`], [`Rule::Direct`], [`Rule::Special`],
     /// [`Rule::Unresolved`], [`Rule::Unlisted`]) in that object at that
     /// key: a `/Parent` on the root, or one that isn't the node listing it,
@@ -1052,15 +1053,14 @@ pub enum Rule {
     /// an Indexed space's lookup table a string not as long as its base and
     /// high value say, a profile's `/Alternate` of another count of
     /// components, a tint transform that doesn't take and give what its
-    /// space does, a space that reaches itself, a reference that names
-    /// another reference, elements past a family's, a `/WhitePoint`,
-    /// `/BlackPoint`, `/Gamma`, `/Matrix` or Lab `/Range` that isn't what
-    /// its family has, a colorant named twice, `All` in a DeviceN space,
-    /// `None` in an NChannel one, an NChannel space's spot colorant that
-    /// `/Colorants` has no entry for, a `/Colorants` entry that's a
-    /// Separation space of another colorant, and a process dictionary's
-    /// `/Components` not a name for each of its space's components. Each
-    /// where the walk found nothing by the model's rules
+    /// space does, a space that reaches itself, elements past a family's, a
+    /// `/WhitePoint`, `/BlackPoint`, `/Gamma`, `/Matrix` or Lab `/Range`
+    /// that isn't what its family has, a colorant named twice, `All` in a
+    /// DeviceN space, `None` in an NChannel one, an NChannel space's spot
+    /// colorant that `/Colorants` has no entry for, a `/Colorants` entry
+    /// that's a Separation space of another colorant, and a process
+    /// dictionary's `/Components` not a name for each of its space's
+    /// components. Each where the walk found nothing by the model's rules
     /// ([`Rule::Missing`], [`Rule::Type`], [`Rule::Value`],
     /// [`Rule::Indirect`], [`Rule::Direct`], [`Rule::Special`],
     /// [`Rule::Unresolved`], [`Rule::Unlisted`]) in that object at that
@@ -1107,11 +1107,12 @@ pub enum Rule {
     /// the same.
     ColorSpace,
     /// A font that breaks ISO 32000-2 (9.6.2.1, 9.6.5, 9.7.4.3, 9.7.5.3,
-    /// 9.7.6.1, 9.10.3, 7.3.10), as pdf-fonts reads each the walk reached
-    /// in the newest revision as one of the model's font tables, for its
-    /// text, no program read, where the model can't say so: a simple font
-    /// with no `/Widths` that isn't one of the standard 14, where the model
-    /// doesn't ask one, as of a TrueType font before PDF 2.0; a `/Widths`
+    /// 9.7.6.1, 9.10.3), as pdf-fonts reads each the walk reached in the
+    /// newest revision as one of the model's font tables, for its text, no
+    /// program read, each entry through its chain of references (7.3.10),
+    /// where the model can't say so: a simple font with no `/Widths` that
+    /// isn't one of the standard 14, where the model doesn't ask one, as of
+    /// a TrueType font before PDF 2.0; a `/Widths`
     /// of another length than `/FirstChar` and `/LastChar` say, where the
     /// model doesn't hold it, as of a TrueType or MMType1 font; a
     /// `/FirstChar` that's no byte's code, or none where a `/Widths` is; a
@@ -1119,9 +1120,8 @@ pub enum Rule {
     /// not one CIDFont; a `/W` or `/W2` cut short by an array where a
     /// range's last CID goes; a `/ToUnicode` stream that doesn't decode; a
     /// CMap's `/UseCMap` chain that comes back to a CMap of it, or with a
-    /// stream that doesn't decode, in that stream; and a reference that
-    /// names another reference, in the object it leads to. Each where the
-    /// walk found nothing by the model's rules ([`Rule::Missing`],
+    /// stream that doesn't decode, in that stream. Each where the walk
+    /// found nothing by the model's rules ([`Rule::Missing`],
     /// [`Rule::Type`], [`Rule::Value`], [`Rule::Indirect`],
     /// [`Rule::Direct`], [`Rule::Special`], [`Rule::Unresolved`],
     /// [`Rule::Unlisted`]) in that object at that key, so that what the
@@ -4621,9 +4621,10 @@ impl<'a> Walk<'a> {
     /// revision as it was written, where the file's reading gives it
     /// ([`Walk::reads`]). What it doesn't come to an object through is
     /// [`Gone`]: a reference to no object, as one the file hasn't, one that
-    /// doesn't read, one met again on the way, and in an earlier revision's
-    /// trailer one written over or freed since that isn't read; or one past
-    /// [`HOPS`] references, which isn't followed. Outside an earlier
+    /// doesn't read, one met again on the way, however far past [`HOPS`]
+    /// ([`Walk::looped`]), and in an earlier revision's trailer one written
+    /// over or freed since that isn't read; or one past [`HOPS`] references
+    /// that meets none again, which isn't followed. Outside an earlier
     /// revision's trailer, the objects a chain passed through, each only a
     /// reference, are kept as passed ([`Walk::passed`]), wherever it ends:
     /// reached, the reference that names no object found once, where it's
@@ -4651,6 +4652,9 @@ impl<'a> Walk<'a> {
             }
             if chain.len() == HOPS {
                 self.pass(&chain);
+                if let Some(met) = self.looped(&as_of, &chain, to) {
+                    return Err(Gone::To(met));
+                }
                 self.beyond(to);
                 return Err(Gone::Past(to));
             }
@@ -4666,6 +4670,34 @@ impl<'a> Walk<'a> {
         let id = chain.pop();
         self.pass(&chain);
         Ok((id, at))
+    }
+
+    /// Where a chain of [`HOPS`] references, `chain`, that goes on to `to`
+    /// meets a reference again, read on a reference at a time through
+    /// [`LOOP_HOPS`] references in all: the reference met again, the objects
+    /// read on through kept as passed ([`Walk::pass`]), a loop however long
+    /// it is, which names no object (ISO 32000-2, 7.3.10). None where the
+    /// chain ends, or doesn't read, first, or meets none again within them:
+    /// a chain past [`HOPS`], which isn't followed.
+    fn looped(&self, as_of: &AsOf<'_>, chain: &[ObjectId], mut to: ObjectId) -> Option<ObjectId> {
+        let mut seen: HashSet<ObjectId> = chain.iter().copied().collect();
+        let mut more = Vec::new();
+        for _ in HOPS..LOOP_HOPS {
+            seen.insert(to);
+            more.push(to);
+            let object = access::resolve_with(as_of, to, None, None, &mut ())
+                .ok()
+                .flatten()?;
+            let Value::Ref(next) = *object.value() else {
+                return None;
+            };
+            if seen.contains(&next) {
+                self.pass(&more);
+                return Some(next);
+            }
+            to = next;
+        }
+        None
     }
 
     /// Keeps `chain`, objects a chain of references passed through, as
@@ -8438,7 +8470,8 @@ mod tests {
     /// found unresolved, the objects on the way reached as far as it went
     /// and what it goes on to not found unreached. A loop of references
     /// names no object: unresolved, at the reference met again, its objects
-    /// reached; and so a chain to an object the file hasn't.
+    /// reached, however long it is; and so a chain to an object the file
+    /// hasn't.
     #[test]
     fn a_chain_of_references_is_followed_and_what_it_passes_through_is_reached() {
         // The annotation's /Contents through a chain of `n` references,
@@ -8484,6 +8517,37 @@ mod tests {
             [(Some(4), "AnnotText", "Contents", Rule::Unresolved, "20 0 R")],
             "{report}"
         );
+        // A loop longer than the references followed is a loop too, however
+        // far past them it's met again: unresolved there, nothing of it
+        // unreached, nothing counted past the cap. Objects 20 to 20 + n - 1,
+        // the last back to `into`.
+        let ring = |n: u32, into: u32| {
+            let mut objects = changed(clean(), 4, |annot| annot.set("Contents", r(20)));
+            for k in 0..n {
+                let next = if k + 1 < n { 20 + k + 1 } else { 20 + into };
+                objects.push((20 + k, r(next).into()));
+            }
+            checked(&objects)
+        };
+        for (n, into) in [(most + 1, 0), (40, 0), (40, 5), (200, 150)] {
+            let report = ring(n, into);
+            let met = format!("{} 0 R", 20 + into);
+            assert_eq!(
+                found(&report),
+                [(
+                    Some(4),
+                    "AnnotText",
+                    "Contents",
+                    Rule::Unresolved,
+                    met.as_str()
+                )],
+                "{n} into {into}: {report}"
+            );
+            assert!(
+                (report.unchecked.keys()).all(|u| u.why != CHAIN),
+                "{n} into {into}: {report}"
+            );
+        }
         // A chain to 99, which the file hasn't.
         let mut objects = changed(clean(), 4, |annot| annot.set("Contents", r(20)));
         objects.push((20, r(21).into()));
