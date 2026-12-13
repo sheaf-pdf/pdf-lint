@@ -45,15 +45,16 @@ use std::collections::HashSet;
 use std::mem;
 
 use pdf_color::{Fault, FaultKind, Space};
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::limits::{Bounds, Budget, HOPS};
 use pdf_objects::{Unreadable, Why};
 
 use super::content::times;
 use super::kept::Kept;
 use super::own::Own;
 use super::told::{Keyed, Told, holding};
-use super::{Code, Finding, Graphic, Made, REFERENCES, Rule, Walk};
+use super::{Code, Finding, Graphic, Made, Rule, Walk};
 use crate::object::{Object, ObjectId, Span};
 
 /// The model's color space tables: what the walk reaches as one is a color
@@ -403,15 +404,11 @@ impl<'a> Walk<'a> {
                 .is_some_and(|(held, written, at)| held.is_none() && written.at() == Some(*at))
         });
         let family = there.filter(|_| placed.of_a_family()).and_then(|there| {
-            // Through its references, as the walk reaches the space.
-            let (mut object, mut space) = (object, there);
-            for _ in 0..REFERENCES {
-                let Some(id) = space.as_reference() else {
-                    break;
-                };
-                (object, space) = (Some(id), self.source.get(id).ok()?);
-            }
-            Some((object, space.as_array()?.first()?.at()?))
+            // Through its chain of references, as the walk reaches the
+            // space.
+            let reached = access::follow(self.source, there, HOPS).ok().flatten()?;
+            let object = reached.owner.or(object);
+            Some((object, reached.object.as_array()?.first()?.at()?))
         });
         let first = object.and_then(|id| self.spaces_at.get(&id));
         let (path, table) = self.path_and_table(object, written, at, keyed, first, space);

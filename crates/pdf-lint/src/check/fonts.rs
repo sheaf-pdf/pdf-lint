@@ -79,7 +79,7 @@ use super::content::times;
 use super::kept::Kept;
 use super::own::Own;
 use super::told::{Keyed, Told, holding, written_at};
-use super::{Code, Finding, Graphic, Made, NESTING, REFERENCES, Rule, Walk};
+use super::{Code, Finding, Graphic, Made, NESTING, Rule, Walk};
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 use crate::source::Source;
 
@@ -452,26 +452,19 @@ fn asked<'a>(
     }
 }
 
-/// `value` through its references, at most [`REFERENCES`]: the number of
-/// the last, none where it's written in place, and what it comes to; none
-/// for null, a reference to what the file hasn't, which is null (ISO
-/// 32000-2, 7.3.10), or one past the last.
+/// `value` through its chain of references, as ISO 32000-2 reads a value
+/// (7.3.10), through [`HOPS`] of them at most ([`access::follow_non_null`]):
+/// the number of the last, none where it's written in place, and what it
+/// comes to; none for null, a reference to what the file hasn't, which is
+/// null, or to what doesn't read, a loop of them, or a chain past [`HOPS`].
 fn through<'a>(
     source: &'a dyn Source,
     value: &'a Object,
 ) -> Option<(Option<ObjectId>, &'a Object)> {
-    let (mut id, mut at) = (None, value);
-    for _ in 0..REFERENCES {
-        match at.value() {
-            Value::Ref(to) => {
-                at = source.get(*to).ok()?;
-                id = Some(*to);
-            }
-            Value::Null => return None,
-            _ => return Some((id, at)),
-        }
-    }
-    None
+    let reached = access::follow_non_null(source, value, HOPS)
+        .ok()
+        .flatten()?;
+    Some((reached.owner, reached.object))
 }
 
 /// Whether `read`, the font `font` reads as, has Latin characters: a letter
@@ -509,14 +502,17 @@ fn latin_in(source: &dyn Source, font: &Dict, read: &Font, composite: bool) -> O
 /// The codes a simple font's `/Widths` gives widths for: from its
 /// `/FirstChar`, 0 where it has none, as many as `/Widths` has, as far as
 /// its `/LastChar` where that's within them and above 0, as PDFium reads
-/// them, no code past 255; none where it has no `/Widths`.
+/// them, no code past 255; none where it has no `/Widths`. Each is read as
+/// ISO 32000-2 reads a value, through its chain of references
+/// ([`access::i64_for_with`], [`access::array_for_with`]): an integer, an
+/// array.
 fn given_widths(source: &dyn Source, font: &Dict) -> Option<RangeInclusive<u32>> {
     let integer = |key: &[u8]| {
-        let (_, value) = through(source, font.get(key)?)?;
-        value.as_integer()
+        let read = access::i64_for_with(source, font, None, key, Rules::Iso, HOPS, &mut ());
+        read.ok().flatten()
     };
-    let (_, widths) = through(source, font.get(b"Widths")?)?;
-    let widths = widths.as_array()?;
+    let widths = access::array_for_with(source, font, None, b"Widths", Rules::Iso, HOPS, &mut ());
+    let (widths, ..) = widths.ok().flatten()?;
     let first = integer(b"FirstChar").unwrap_or(0);
     let end = first.saturating_add(widths.len() as i64);
     let last = match integer(b"LastChar") {

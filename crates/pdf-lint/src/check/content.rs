@@ -178,7 +178,7 @@ use pdf_objects::{Resolve, Triage, Unreadable};
 use pdf_structure::pdf_filters;
 
 use super::own::Own;
-use super::{Code, Finding, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
+use super::{Code, Finding, Gone, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 
@@ -1845,7 +1845,8 @@ impl<'a> Walk<'a> {
         let raw = dict.get(b"Resources")?;
         match self.resolve(raw) {
             Ok((id, object)) => (!object.is_null()).then_some(Ok(Resources { id, object })),
-            Err(id) => match self.source.resolve(id) {
+            Err(Gone::Past(id)) => Some(Err(id)),
+            Err(Gone::To(id)) => match self.source.resolve(id) {
                 Ok(None) => None,
                 Ok(Some(_)) | Err(_) => Some(Err(id)),
             },

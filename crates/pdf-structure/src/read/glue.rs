@@ -204,6 +204,8 @@ fn what_a_viewer_takes_of_a_decode_is_by_its_kind() {
     }
     let many = Unfiltered::Filters { count: 26 };
     assert_eq!(why(Err(Error::Filters(many)), false), Err(Why::Capped));
+    let chain = Unfiltered::Chain { id };
+    assert_eq!(why(Err(Error::Filters(chain)), false), Err(Why::Capped));
     let other = Unfiltered::Unsupported {
         filter: b"JBIG2Decode".to_vec(),
     };

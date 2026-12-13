@@ -1151,11 +1151,13 @@ impl<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, 'r, R, S> {
     }
 
     /// The node's `/Count`, as PDFium's count goes by it: if it's positive and
-    /// under the cap, a real's whole part, a reference followed.
+    /// under the cap, a reference followed, read as `GetIntegerFor` reads it
+    /// ([`access::pdfium_integer_of`]: `true` is 1, a real is cut through a
+    /// float, an integer past 32 bits is 0).
     fn trusted(&mut self, node: &'o Dict) -> Result<Option<usize>, Error> {
         let count = self
             .found(node, b"Count")?
-            .and_then(|(_, count)| whole(count));
+            .map(|(_, count)| i64::from(access::pdfium_integer_of(count)));
         Ok(count
             .filter(|count| (1..PDFIUM_PAGE_MAX).contains(count))
             .map(|count| count as usize))

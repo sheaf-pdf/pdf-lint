@@ -10,6 +10,9 @@ pages-count-at-the-page-cap	count 3 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null
 pages-count-under-the-page-cap	count 1048574 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null ; null
 pages-count-none	count 3 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null
 pages-count-reference	count 1 : 3 200 0 ; null ; null
+pages-count-true	count 1 : 3 200 0 ; null ; null
+pages-count-real-rounded-up	count 2 : 3 200 0 ; 4 200 0 ; null ; null
+pages-count-past-32-bits	count 3 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null
 pages-count-reference-chain	count 3 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null
 pages-count-reference-to-nothing	count 3 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null
 pages-count-null	count 3 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null

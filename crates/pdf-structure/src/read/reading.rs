@@ -1901,7 +1901,9 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
 /// that an object that doesn't read is said as a reference to it is; then,
 /// past the limit, [`Why::Limit`]; past the reader's own cap on a stream's
 /// data, where that's less than the limit, [`Why::Bounds`]; through more
-/// filters than it takes ([`Unfiltered::Filters`]), [`Why::Capped`]; in a
+/// filters than it takes ([`Unfiltered::Filters`]), or a `/Filter` or
+/// `/DecodeParms` through more references than it follows
+/// ([`Unfiltered::Chain`]), [`Why::Capped`]; in a
 /// file no password the reader was given opens, one whose security handler
 /// it can't open, a stream the encryption dictionary refers to or one that
 /// doesn't decrypt cleanly, [`Why::Locked`]; a source that didn't give the
@@ -2094,7 +2096,7 @@ pub fn viewed(
         Err(
             error @ (Error::Locked | Error::Encrypted | Error::Unsupported | Error::Decrypt(_)),
         ) => Err(unreadable(Why::Locked, &error)),
-        Err(error @ Error::Filters(Unfiltered::Filters { .. })) => {
+        Err(error @ Error::Filters(Unfiltered::Filters { .. } | Unfiltered::Chain { .. })) => {
             Err(unreadable(Why::Capped, &error))
         }
         Err(error @ Error::Filters(_)) => Err(unreadable(Why::Filter, &error)),

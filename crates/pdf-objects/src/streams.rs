@@ -8,13 +8,16 @@
 //! caller-enforced byte limit.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 #[cfg(target_has_atomic = "ptr")]
 use std::sync::Arc;
 
 #[cfg(feature = "filters")]
 use crate::Rules;
+use crate::access;
 use crate::fault::quote;
+use crate::limits::HOPS;
 use crate::object::{Dict, Name, Named, Object, ObjectId, Value};
 use crate::{Resolve, Unreadable, Why};
 
@@ -117,6 +120,14 @@ pub enum Unfiltered {
         /// The key.
         key: Vec<u8>,
     },
+    /// A value of its `/Filter` or `/DecodeParms`, or one of their elements or parameters, that's
+    /// a chain of more references than [`HOPS`], which ISO 32000-2 allows (7.3.10) and the reader
+    /// doesn't follow: a cap of ours, the reader's, never the file's.
+    #[error("{id} R, on the way to its /Filter or /DecodeParms, is past a chain of {hops} references", hops = HOPS)]
+    Chain {
+        /// The first reference past them.
+        id: ObjectId,
+    },
 }
 
 impl fmt::Debug for Unfiltered {
@@ -157,6 +168,7 @@ impl fmt::Debug for Unfiltered {
             }
             Unfiltered::NotADictionary => f.write_str("NotADictionary"),
             Unfiltered::Key { key } => named(f, "Key", "key", key),
+            Unfiltered::Chain { id } => f.debug_struct("Chain").field("id", id).finish(),
         }
     }
 }
@@ -483,12 +495,17 @@ pub fn parse_filter_chain_with<'a, E>(
     ))
 }
 
+/// `res`, an error of a filter's parameters said as theirs ([`Unfiltered::Parameters`]): but a
+/// chain past [`HOPS`], which is the reader's cap and no fault of the parameters, said alone.
 fn map_filter_param<T, E>(
     filter: &[u8],
     res: Result<T, FilterChainError<E>>,
 ) -> Result<T, FilterChainError<E>> {
     res.map_err(|e| match e {
         FilterChainError::Resolve(r) => FilterChainError::Resolve(r),
+        FilterChainError::Unfiltered(why @ Unfiltered::Chain { .. }) => {
+            FilterChainError::Unfiltered(why)
+        }
         FilterChainError::Unfiltered(why) => FilterChainError::Unfiltered(Unfiltered::Parameters {
             filter: filter.to_vec(),
             why: Box::new(why),
@@ -496,31 +513,51 @@ fn map_filter_param<T, E>(
     })
 }
 
-/// How many references a `/Filter` or `/DecodeParms` value, or one of their elements, is followed
-/// through, at the most: a number of ours, past which a chain reads as none (a limit of kind 4,
-/// [`limits`](crate::limits)).
-const REFERENCES: usize = 8;
+/// A filter chain's resolver as a [`Resolve`], for [`access`]' following: what it gives; and
+/// where it fails, its error kept to give back, and in its place [`Why::Source`], which the read
+/// triage carries out of the following whole.
+struct Through<'r, 'a, E> {
+    resolve: &'r dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>,
+    failed: Cell<Option<E>>,
+}
 
-/// `o`, or what its references lead to, followed at most [`REFERENCES`] times: none for a null,
-/// a reference to no object, or a longer chain.
+impl<'a, E> Resolve<'a> for &Through<'_, 'a, E> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        (self.resolve)(id).map_err(|error| {
+            self.failed.set(Some(error));
+            Unreadable::new(id, Why::Source, "the filter chain's resolver failed")
+        })
+    }
+}
+
+/// `o`, or what its chain of references leads to, as ISO 32000-2 reads a value (7.3.10), through
+/// [`HOPS`] of them at most ([`access::follow_non_null_with`]): none for a null, a reference to no
+/// object, or a loop of them. A chain past [`HOPS`] is [`Unfiltered::Chain`], the reader's cap,
+/// and where references aren't followed one is [`Unfiltered::Reference`].
 fn chain_resolved<'a, E>(
-    mut o: &'a Object,
+    o: &'a Object,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
 ) -> Result<Option<&'a Object>, FilterChainError<E>> {
-    for _ in 0..REFERENCES {
-        match (o.value(), resolve) {
-            (Value::Ref(_), None) => return Err(Unfiltered::Reference.into()),
-            (Value::Ref(id), Some(resolve)) => {
-                match resolve(*id).map_err(FilterChainError::Resolve)? {
-                    Some(to) => o = to,
-                    None => return Ok(None),
-                }
-            }
-            (Value::Null, _) => return Ok(None),
-            _ => return Ok(Some(o)),
-        }
+    let Some(resolve) = resolve else {
+        return match o.value() {
+            Value::Ref(_) => Err(Unfiltered::Reference.into()),
+            Value::Null => Ok(None),
+            _ => Ok(Some(o)),
+        };
+    };
+    let through = Through {
+        resolve,
+        failed: Cell::new(None),
+    };
+    match access::follow_non_null_with(&through, o, None, HOPS, &mut ()) {
+        Ok(reached) => Ok(reached.map(|reached| reached.object)),
+        // The resolver's own failure, or else the one error the following
+        // makes of itself: a chain past the cap.
+        Err(past) => match through.failed.take() {
+            Some(error) => Err(FilterChainError::Resolve(error)),
+            None => Err(Unfiltered::Chain { id: past.id }.into()),
+        },
     }
-    Ok(None)
 }
 
 fn chain_parameters<'a, E>(
@@ -1266,27 +1303,59 @@ mod tests {
         assert!(flipped.is_intact());
     }
 
-    /// A `/Filter` is followed through a chain of fewer references than
-    /// [`REFERENCES`]; a chain of as many reads as no filter.
+    /// A `/Filter` is followed through a chain of as many references as
+    /// [`HOPS`], as ISO 32000-2 reads a value (7.3.10); a chain of one more is
+    /// the reader's cap, said, and a loop of them is no filter.
     #[test]
-    fn a_filter_is_followed_through_fewer_references_than_references() {
-        let filters = |references: u32| {
+    fn a_filter_is_followed_through_a_chain_of_hops_references() {
+        let filters = |references: u32, looped: bool| {
             let mut objects = BTreeMap::new();
             for n in 1..references {
                 objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
             }
-            objects.insert(ObjectId::new(references, 0), Object::name("FlateDecode"));
+            let last = match looped {
+                true => Object::reference(1),
+                false => Object::name("FlateDecode"),
+            };
+            objects.insert(ObjectId::new(references, 0), last);
             let dict = crate::dict! { "Filter" => Object::reference(1) };
             let resolve = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
-            parse_filter_chain_with(&dict, Some(&resolve))
-                .unwrap()
-                .0
-                .standard
-                .len()
+            parse_filter_chain_with(&dict, Some(&resolve)).map(|(chain, _)| chain.standard.len())
         };
-        let most = u32::try_from(REFERENCES).unwrap();
-        assert_eq!(filters(most - 1), 1);
-        assert_eq!(filters(most), 0);
+        let most = u32::try_from(HOPS).unwrap();
+        assert_eq!(filters(most, false), Ok(1));
+        let past = Unfiltered::Chain {
+            id: ObjectId::new(most + 1, 0),
+        };
+        assert_eq!(
+            past.to_string(),
+            format!(
+                "{} 0 R, on the way to its /Filter or /DecodeParms, is past a chain of {HOPS} references",
+                most + 1
+            ),
+        );
+        assert_eq!(filters(most + 1, false), Err(past.into()));
+        assert_eq!(filters(3, true), Ok(0));
+        // A parameter past them is said alone, not as the filter's.
+        let mut objects = BTreeMap::new();
+        for n in 1..=most + 1 {
+            objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+        }
+        let dict = crate::dict! {
+            "Filter" => Object::name("FlateDecode"),
+            "DecodeParms" => crate::dict! { "Predictor" => Object::reference(1) },
+        };
+        let resolve = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
+        let why = parse_filter_chain_with(&dict, Some(&resolve)).unwrap_err();
+        assert!(
+            matches!(why, FilterChainError::Unfiltered(Unfiltered::Chain { .. })),
+            "{why:?}"
+        );
+        // The resolver's own failure is its own.
+        let failing = |_: ObjectId| Err::<Option<&Object>, _>("gone");
+        let dict = crate::dict! { "Filter" => Object::reference(1) };
+        let why = parse_filter_chain_with(&dict, Some(&failing)).unwrap_err();
+        assert_eq!(why, FilterChainError::Resolve("gone"));
     }
 
     #[cfg(feature = "filters")]

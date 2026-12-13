@@ -10,7 +10,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use pdf_objects::{Dict, Object, ObjectId, Value};
+use pdf_objects::access;
+use pdf_objects::limits::HOPS;
+use pdf_objects::{Object, Resolve, Value};
 
 use crate::grammar::{Grammar, WrapFn};
 
@@ -64,9 +66,11 @@ impl fmt::Debug for Len<'_> {
 
 /// The extensions a file declares, as the model names them, from `root`,
 /// its trailer's `/Root` as written, and `claims`, what its catalog's
-/// metadata stream claims (ISO 32000-2, 14.3.2); `resolve` gives the
-/// object a reference names, as its own, so a reader needn't keep what
-/// it reads:
+/// metadata stream claims (ISO 32000-2, 14.3.2), each value read through
+/// `objects`, its chain of references followed as ISO 32000-2 reads a value
+/// (7.3.10), through [`HOPS`] of them at most
+/// ([`access::follow_non_null`]): none for one that doesn't read, whatever
+/// the reason, as the predicates read one:
 ///
 /// - `ADBE_Extn3`, from an `/ADBE` entry at `/BaseVersion /1.7` and an
 ///   `/ExtensionLevel` of 3 or more, Adobe's levels each having those
@@ -79,41 +83,27 @@ impl fmt::Debug for Len<'_> {
 /// An entry may be one developer extensions dictionary or, from PDF 2.0,
 /// an array of them. Metadata a reader doesn't have in plain view has
 /// no claims, and declares nothing.
-///
-/// `resolve` gives an object of its own, not a borrow, as a
-/// [`Resolve`](pdf_objects::Resolve) does for a
-/// [`FileCx`](crate::predicate::FileCx): what's declared is read once,
-/// before a check, from a few objects, which a reader on demand then
-/// needn't keep, where a check reads every object, many more than once. A
-/// `Resolve` gives one by a clone, none for one that doesn't read, as the
-/// predicates read one:
-/// `&|id| resolver.resolve(id).ok().flatten().cloned()`.
 #[must_use]
-pub fn declared(
-    root: Option<&Object>,
+pub fn declared<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    root: Option<&'o Object>,
     claims: Claims,
-    resolve: &dyn Fn(ObjectId) -> Option<Object>,
 ) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let get = |o: &Object| -> Option<Object> {
-        let mut o = o.clone();
-        for _ in 0..8 {
-            match *o.value() {
-                Value::Ref(id) => o = resolve(id)?,
-                _ => return Some(o),
-            }
-        }
-        None
+    let get = |o: &'o Object| -> Option<&'o Object> {
+        let reached = access::follow_non_null(objects, o, HOPS).ok().flatten();
+        reached.map(|reached| reached.object)
     };
-    let catalog = root.and_then(get).and_then(|o| o.as_dict().cloned());
-    let extensions = (catalog.as_ref())
-        .and_then(|c| c.get(b"Extensions"))
+    let catalog = root.and_then(get).and_then(Object::as_dict);
+    let extensions = (catalog.and_then(|c| c.get(b"Extensions")))
         .and_then(get)
-        .and_then(|o| o.as_dict().cloned());
-    for (prefix, entry) in extensions.iter().flat_map(Dict::iter) {
-        let entries = match get(entry).map(|o| o.into_value()) {
-            Some(Value::Array(entries)) => entries.iter().filter_map(get).collect(),
-            Some(value) => vec![Object::new(value)],
+        .and_then(Object::as_dict);
+    for (prefix, entry) in extensions.iter().flat_map(|e| e.iter()) {
+        let entries = match get(entry) {
+            Some(o) => match o.value() {
+                Value::Array(entries) => entries.iter().filter_map(get).collect(),
+                _ => vec![o],
+            },
             None => Vec::new(),
         };
         for entry in entries {
@@ -122,9 +112,10 @@ pub fn declared(
             };
             let level = (entry.get(b"ExtensionLevel"))
                 .and_then(get)
-                .and_then(|o| o.as_integer());
-            let base = (entry.get(b"BaseVersion")).and_then(get);
-            let base = base.as_ref().and_then(|o| o.as_name());
+                .and_then(Object::as_integer);
+            let base = (entry.get(b"BaseVersion"))
+                .and_then(get)
+                .and_then(Object::as_name);
             match prefix {
                 b"ADBE" if base == Some(b"1.7") && level.is_some_and(|l| l >= 3) => {
                     names.insert("ADBE_Extn3".to_string());
@@ -192,7 +183,7 @@ fn called(text: &str) -> impl Iterator<Item = String> + '_ {
 mod tests {
     use std::collections::BTreeMap;
 
-    use pdf_objects::dict;
+    use pdf_objects::{Dict, ObjectId, dict};
 
     use super::*;
 
@@ -218,8 +209,7 @@ mod tests {
     }
 
     fn names(file: &File) -> Vec<String> {
-        let resolve = |id: ObjectId| file.objects.get(&id).cloned();
-        (declared(Some(&file.root), file.claims, &resolve).into_iter()).collect()
+        (declared(&file.objects, Some(&file.root), file.claims).into_iter()).collect()
     }
 
     fn developer(base: &str, level: i64) -> Object {
@@ -275,6 +265,55 @@ mod tests {
         for claims in others {
             assert_eq!(names(&declaring(None, claims)), Vec::<String>::new());
         }
+    }
+
+    /// Each value is read through its chain of references, as many as
+    /// [`HOPS`] of them, as ISO 32000-2 reads a value: the catalog, its
+    /// `/Extensions`, an entry, an array's element and a developer
+    /// extensions dictionary's values. A chain of one more is past the
+    /// cap, and declares nothing.
+    #[test]
+    fn what_s_declared_is_read_through_a_chain_of_hops_references() {
+        // Objects from `from` on, each a reference to the next, `n` of
+        // them, the last to `to`: a reference to `from` is a chain of `n`.
+        let chain = |objects: &mut BTreeMap<ObjectId, Object>, from: u32, n: usize, to: Object| {
+            let last = from + u32::try_from(n).unwrap() - 1;
+            for at in from..last {
+                objects.insert(ObjectId::new(at, 0), Object::reference(at + 1));
+            }
+            objects.insert(ObjectId::new(last, 0), to);
+        };
+        let extensions = |adbe: Object| {
+            let extensions = dict! { "ADBE" => adbe, "ISO_" => vec![Object::reference(500)] };
+            Some(extensions)
+        };
+        for (n, said) in [(HOPS, &["ADBE_Extn3", "ISO_TS_32001"][..]), (HOPS + 1, &[])] {
+            // Every value a chain of `n` references: the catalog's, then
+            // /Extensions', /ADBE's, the /ISO_ element's, and the
+            // developer dictionary's two.
+            let mut file = declaring(extensions(Object::reference(300)), Claims::default());
+            let mut catalog = file.objects.remove(&ObjectId::new(1, 0)).unwrap();
+            let held = catalog.as_dict_mut().unwrap();
+            let written = held.get(b"Extensions").unwrap().clone();
+            held.set("Extensions", Object::reference(200));
+            chain(&mut file.objects, 100, n, catalog);
+            chain(&mut file.objects, 200, n, written);
+            let adbe = dict! {
+                "BaseVersion" => Object::reference(400),
+                "ExtensionLevel" => Object::reference(450),
+            };
+            chain(&mut file.objects, 300, n, adbe.into());
+            chain(&mut file.objects, 400, n, Object::name("1.7"));
+            chain(&mut file.objects, 450, n, 8.into());
+            chain(&mut file.objects, 500, n, developer("2.0", 32001));
+            file.root = Object::reference(100);
+            assert_eq!(names(&file), said, "{n} references");
+        }
+        // A loop of references names no object, and declares nothing.
+        let mut file = declaring(None, Claims::default());
+        chain(&mut file.objects, 100, 2, Object::reference(100));
+        file.root = Object::reference(100);
+        assert_eq!(names(&file), Vec::<String>::new());
     }
 
     #[test]

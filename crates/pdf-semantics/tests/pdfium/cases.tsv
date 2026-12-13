@@ -10,6 +10,9 @@ pages-count-at-the-page-cap	pages	pages-count-at-the-page-cap.pdf
 pages-count-under-the-page-cap	pages	pages-count-under-the-page-cap.pdf
 pages-count-none	pages	pages-count-none.pdf
 pages-count-reference	pages	pages-count-reference.pdf
+pages-count-true	pages	pages-count-true.pdf
+pages-count-real-rounded-up	pages	pages-count-real-rounded-up.pdf
+pages-count-past-32-bits	pages	pages-count-past-32-bits.pdf
 pages-count-reference-chain	pages	pages-count-reference-chain.pdf
 pages-count-reference-to-nothing	pages	pages-count-reference-to-nothing.pdf
 pages-count-null	pages	pages-count-null.pdf

@@ -12,7 +12,7 @@ use pdf_filters::{Backend, Reading, decode_as};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::streams::{DecodedStream, FilterChainError, Unfiltered, parse_filter_chain};
-use pdf_objects::{Dict, Resolve};
+use pdf_objects::{Dict, Resolve, Unreadable, Why};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -32,6 +32,11 @@ pub(crate) const fn flate_backend() -> Backend {
 }
 
 fn map_unfiltered(why: Unfiltered) -> Error {
+    // A chain of references past those the reader follows is its cap, not
+    // a filter of the file's.
+    if let Unfiltered::Chain { id } = why {
+        return Error::Unreadable(Unreadable::new(id, Why::Capped, why.to_string()));
+    }
     let filter = match why {
         Unfiltered::Unsupported { filter }
         | Unfiltered::Unwanted { filter }

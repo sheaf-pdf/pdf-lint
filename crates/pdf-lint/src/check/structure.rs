@@ -110,8 +110,9 @@ use std::collections::HashSet;
 use std::mem;
 use std::rc::Rc;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::limits::{Bounds, Budget, HOPS};
 use pdf_objects::{Unreadable, Why};
 use pdf_semantics::pages::{self, Page, Pages, PdfBox, pages};
 use pdf_semantics::tree::{names, numbers};
@@ -122,7 +123,7 @@ use pdf_tokenizer::Rules;
 use super::content::times;
 use super::kept::{Each, Kept};
 use super::own::{ObjectRef, Own};
-use super::{Code, Finding, MODEL, REFERENCES, Rule, Trail, Visit, Walk, checksummed, entry_at};
+use super::{Code, Finding, MODEL, Rule, Trail, Visit, Walk, checksummed, entry_at};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span};
 use crate::source::Source;
@@ -526,19 +527,17 @@ fn parted<'a>(
     parted
 }
 
-/// The page tree's root, as `catalog`'s `/Pages` leads to it through any
-/// references: the number of the last, none where it's written in place,
-/// and the root.
+/// The page tree's root, as `catalog`'s `/Pages` leads to it through its
+/// chain of references, as ISO 32000-2 reads a value (7.3.10), through
+/// [`HOPS`] of them at most ([`access::follow`]): the number of the last,
+/// none where it's written in place, and the root. None where one names
+/// what the file hasn't or what doesn't read, a loop of them, or a chain
+/// past [`HOPS`].
 fn root<'a>(source: &'a dyn Source, catalog: &'a Dict) -> Option<(Option<ObjectId>, &'a Object)> {
-    let (mut id, mut at) = (None, catalog.get(b"Pages")?);
-    for _ in 0..REFERENCES {
-        let Some(to) = at.as_reference() else {
-            return Some((id, at));
-        };
-        at = source.get(to).ok()?;
-        id = Some(to);
-    }
-    None
+    let reached = access::follow(source, catalog.get(b"Pages")?, HOPS)
+        .ok()
+        .flatten()?;
+    Some((reached.owner, reached.object))
 }
 
 /// Whether `page` and `theirs`, each walk's at one place, are the same
@@ -1121,7 +1120,7 @@ impl<'a> Walk<'a> {
     fn catalog(&self) -> Option<ObjectId> {
         match self.trailer.get(b"Root").map(|root| self.resolve(root)) {
             Some(Ok((id, _))) => id.or(self.trailer_id),
-            Some(Err(id)) => Some(id),
+            Some(Err(gone)) => Some(gone.id()),
             None => self.trailer_id,
         }
     }
@@ -3713,13 +3712,13 @@ mod tests {
         file.out
     }
 
-    /// A packet's stream through more references than the reader follows
-    /// to keep one in plain view (7) is read beside the reading, which
-    /// follows as many as pdf-semantics does (32), where the document alone
-    /// has none; past those, it isn't read, which is counted as not
-    /// checked, where the catalog is held.
+    /// A packet's stream through a chain of as many references as a value
+    /// is followed through (32) is read, beside the reading and in the
+    /// document alone, which the reader keeps in plain view; past those, it
+    /// isn't read, which is counted as not checked, where the catalog is
+    /// held.
     #[test]
-    fn a_packet_through_more_references_than_the_reader_follows_is_read() {
+    fn a_packet_through_as_many_references_as_are_followed_is_read() {
         let (data, finding) = faulty();
         let default = bytes::Options::DEFAULT;
         let values = |found: Vec<Found>| -> Vec<(String, String)> {
@@ -3733,11 +3732,13 @@ mod tests {
             assert_eq!(values(xmp_of(&read, &data)), want, "{n}: {read}");
             assert!(a3(&read) && packet_rows(&read).is_empty(), "{n}: {read}");
             let doc = checked(&file, &ALL, &Options::default());
-            assert_eq!(a3(&doc), n < 7, "{n}: {doc}");
+            assert!(a3(&doc), "{n}: {doc}");
         }
         // Through 33 and 41.
         for n in [32, 40] {
             let file = chained(n, &data);
+            let doc = checked(&file, &ALL, &Options::default());
+            assert!(!a3(&doc), "{n}: {doc}");
             let read = beside(&file, &default, &ALL);
             assert_eq!(
                 (xmp_of(&read, &data), a3(&read)),

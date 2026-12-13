@@ -10,7 +10,10 @@
 //! 2, 4, 8 or 16 bits a sample.
 
 use pdf_filters::Filter;
+use pdf_objects::access;
+use pdf_objects::limits::HOPS;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
+use pdf_objects::resolve_fn;
 pub use pdf_objects::streams::{FILTERS, Unfiltered};
 use pdf_objects::streams::{FilterChainError, FilterTail, parse_filter_chain_with};
 
@@ -167,31 +170,27 @@ pub(crate) fn without_identity_crypt<'a>(dict: &'a Dict, resolve: Resolve<'_, 'a
     Some(out)
 }
 
-/// How many references a `/Filter` or `/DecodeParms` value, or one of
-/// their elements, is followed through, at the most: a number of ours, past
-/// which a chain reads as none (a limit of kind 4,
-/// [`pdf_objects::limits`]).
-const REFERENCES: usize = 8;
-
-/// `o`, or what it refers to: references followed, at most
-/// [`REFERENCES`]; none for a null, a reference to no object, or a longer
-/// chain.
-fn resolved<'a>(
-    mut o: &'a Object,
-    resolve: Resolve<'_, 'a>,
-) -> Result<Option<&'a Object>, Unfiltered> {
-    for _ in 0..REFERENCES {
-        match (o.value(), resolve) {
-            (Value::Ref(_), None) => return Err(Unfiltered::Reference),
-            (Value::Ref(id), Some(resolve)) => match resolve(*id) {
-                Some(to) => o = to,
-                None => return Ok(None),
-            },
-            (Value::Null, _) => return Ok(None),
-            _ => return Ok(Some(o)),
-        }
+/// `o`, or what its chain of references leads to, as ISO 32000-2 reads a
+/// value (7.3.10), through [`HOPS`] of them at most
+/// ([`access::follow_non_null_with`]): none for a null, a reference to no
+/// object, or a loop of them. A chain past [`HOPS`] is
+/// [`Unfiltered::Chain`], the reader's cap, as pdf-objects' reading of the
+/// filters has it; and where references aren't followed, one is
+/// [`Unfiltered::Reference`].
+fn resolved<'a>(o: &'a Object, resolve: Resolve<'_, 'a>) -> Result<Option<&'a Object>, Unfiltered> {
+    let Some(resolve) = resolve else {
+        return match o.value() {
+            Value::Ref(_) => Err(Unfiltered::Reference),
+            Value::Null => Ok(None),
+            _ => Ok(Some(o)),
+        };
+    };
+    // The resolver gives none for what doesn't read, so the one error is
+    // the following's own: a chain past the cap.
+    match access::follow_non_null_with(resolve_fn(resolve), o, None, HOPS, &mut ()) {
+        Ok(reached) => Ok(reached.map(|reached| reached.object)),
+        Err(past) => Err(Unfiltered::Chain { id: past.id }),
     }
-    Ok(None)
 }
 
 /// Each of `count` filters' parameters, none for a null: `/DecodeParms`'
@@ -520,10 +519,11 @@ mod tests {
     }
 
     /// A stream's own `/Crypt` filter, and the `/Name` its parameters give
-    /// it, are each found through a chain of fewer references than
-    /// [`REFERENCES`]; a chain of as many reads as none.
+    /// it, are each found through a chain of as many references as
+    /// [`HOPS`]; a chain of one more, past the reader's cap, reads as none,
+    /// as what it names isn't known.
     #[test]
-    fn a_crypt_filter_is_followed_through_fewer_references_than_references() {
+    fn a_crypt_filter_is_followed_through_a_chain_of_hops_references() {
         // Object 1 refers to 2, and so on, `references` in all from a
         // reference to object 1, the last ending at `end`.
         let chain = |references: u32, end: Object| {
@@ -534,14 +534,14 @@ mod tests {
             objects.insert(ObjectId::new(references, 0), end);
             objects
         };
-        let most = u32::try_from(REFERENCES).unwrap();
+        let most = u32::try_from(HOPS).unwrap();
         let named = |references: u32| {
             let objects = chain(references, Object::name("Crypt"));
             let resolve = |id| objects.get(&id);
             crypt_filter(&dict! { "Filter" => Object::reference(1) }, Some(&resolve))
         };
-        assert_eq!(named(most - 1), Some(b"Identity".to_vec()));
-        assert_eq!(named(most), None);
+        assert_eq!(named(most), Some(b"Identity".to_vec()));
+        assert_eq!(named(most + 1), None);
         let parameters = |references: u32| {
             let objects = chain(references, Object::name("Secret"));
             let resolve = |id| objects.get(&id);
@@ -551,8 +551,17 @@ mod tests {
             };
             crypt_filter(&dict, Some(&resolve))
         };
-        assert_eq!(parameters(most - 1), Some(b"Secret".to_vec()));
-        assert_eq!(parameters(most), Some(b"Identity".to_vec()));
+        assert_eq!(parameters(most), Some(b"Secret".to_vec()));
+        assert_eq!(parameters(most + 1), Some(b"Identity".to_vec()));
+        // The filters themselves: a chain past the cap is the reader's.
+        let filtered = |references: u32| {
+            let objects = chain(references, Object::name("FlateDecode"));
+            let resolve = |id| objects.get(&id);
+            filters(&dict! { "Filter" => Object::reference(1) }, Some(&resolve))
+        };
+        assert_eq!(filtered(most).map(|f| f.len()), Ok(1));
+        let past = ObjectId::new(most + 1, 0);
+        assert_eq!(filtered(most + 1), Err(Unfiltered::Chain { id: past }));
     }
 
     #[test]

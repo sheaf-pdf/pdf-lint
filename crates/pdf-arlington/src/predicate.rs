@@ -43,8 +43,12 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use pdf_color::Colorant;
+use pdf_objects::access::{self, Fault};
+use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Bounds, HOPS};
-use pdf_objects::{Dict, Form, Object, ObjectId, Resolve, SmallBytes, Span, Str, Value, Version};
+use pdf_objects::{
+    Dict, Form, Object, ObjectId, Resolve, SmallBytes, Span, Str, Unreadable, Value, Version,
+};
 use rustc_hash::FxBuildHasher;
 
 use crate::grammar::{At, Grammar, Table, Wrap, WrapFn, split, version};
@@ -345,7 +349,7 @@ pub enum Truth {
 /// reference on the way to its name tree and in it, the row's own value
 /// aside: where one doesn't read, by a cap, a password, damage or the
 /// source, or a chain of references runs past those a value is followed
-/// through, the tree isn't read whole, as pdf-semantics' `tree::names` has
+/// through ([`HOPS`]), or loops, the tree isn't read whole, as pdf-semantics' `tree::names` has
 /// it, and a key its readable part doesn't hold is unknown, not false. A
 /// tree is kept as it was read, not whole for a source's failure too, as
 /// what a `FileCx` reads once isn't read again for each row that asks: a
@@ -1727,10 +1731,11 @@ fn key_is_colorant(f: &str, cx: &Cx) -> Tri {
 /// object met on the way (`fn:NoCycle`: "no cycles (loops) when using the
 /// current key or array index to key into the linked list of objects").
 /// True where it ends: at an object without the key, or whose value isn't
-/// a reference, or names no object. False where it comes to one met
-/// already, the container among them, known by its number where
-/// [`Cx::id`] gives it, else by where it was written. Unknown past
-/// [`HOPS`] objects.
+/// a reference, or names no object, or one that doesn't read, whatever
+/// the reason, as [`FileCx`] says, and why (each reference by the triage,
+/// [`access::resolve_with`]). False where it comes to one met already, the
+/// container among them, known by its number where [`Cx::id`] gives it,
+/// else by where it was written. Unknown past [`HOPS`] objects.
 fn no_cycle(f: &str, cx: &Cx) -> Tri {
     let mut met: HashSet<ObjectId> = cx.id.into_iter().collect();
     let written = cx.container.at().filter(|_| cx.id.is_none());
@@ -1742,7 +1747,8 @@ fn no_cycle(f: &str, cx: &Cx) -> Tri {
         if !met.insert(id) {
             return Tri::Is(false);
         }
-        let Some(next) = quiet(id, cx) else {
+        let next = access::resolve_with(&objects(cx), id, None, None, &mut ());
+        let Some(next) = next.ok().flatten() else {
             return Tri::Is(true);
         };
         if written.is_some() && next.at() == written {
@@ -1933,49 +1939,69 @@ fn entry<'c>(o: &'c Object, at: At, cx: &Cx<'c, '_>) -> Option<&'c Object> {
     }
 }
 
-/// The object `id` names, as the predicates read one: none where the file
-/// hasn't it, or where it doesn't read, whatever the reason, as
-/// [`FileCx`] says, and why. [`deref_tried`] asks why.
-fn quiet<'c>(id: ObjectId, cx: &Cx<'c, '_>) -> Option<&'c Object> {
-    cx.file.resolve.resolve(id).ok().flatten()
+/// The file's resolver, what it gives read for as long as a predicate's
+/// context lends it: for [`access`]' following, whose value and resolver
+/// share a lifetime.
+#[derive(Clone, Copy)]
+struct Lent<'c, 'a>(&'c (dyn Resolve<'a> + 'c));
+
+impl<'c, 'a: 'c> Resolve<'c> for Lent<'c, 'a> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'c Object>, Unreadable> {
+        self.0.resolve(id)
+    }
 }
 
-/// `o` with its references followed, fewer than [`HOPS`]: none for null, or
-/// for a reference to an object the file hasn't, which is null (ISO
-/// 32000-2, 7.3.10), or that doesn't read ([`quiet`]).
-fn deref<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<&'c Object> {
-    for _ in 0..HOPS {
-        match o.value() {
-            Value::Ref(id) => o = quiet(*id, cx)?,
-            Value::Null => return None,
-            _ => return Some(o),
-        }
-    }
-    None
+/// The file's resolver, as [`access`] reads through it.
+fn objects<'c, 'a>(cx: &Cx<'c, 'a>) -> Lent<'c, 'a> {
+    Lent(&cx.file.resolve)
+}
+
+/// `o` with its chain of references followed, as ISO 32000-2 reads a value
+/// (7.3.10), through [`HOPS`] of them at most ([`access::follow_non_null`]):
+/// none for null, for a reference to an object the file hasn't, which is
+/// null, and for one that doesn't read, whatever the reason, as
+/// [`FileCx`] says, and why; and none for a loop of them, or a chain past
+/// [`HOPS`]. [`deref_tried`] asks why.
+fn deref<'c>(o: &'c Object, cx: &Cx<'c, '_>) -> Option<&'c Object> {
+    let reached = access::follow_non_null(objects(cx), o, HOPS).ok().flatten();
+    reached.map(|reached| reached.object)
 }
 
 /// A reference that doesn't read, for a reason its resolver gives, or a
-/// chain of them past [`HOPS`]: what [`deref_tried`] stops at.
+/// chain of them past [`HOPS`], or one that's damaged, or a loop of them:
+/// what [`deref_tried`] stops at.
 struct Unread;
 
-/// `o` with its references followed as [`deref()`] follows them, but each
-/// through [`Resolve::resolve`], which says why one doesn't read: none
-/// for null, or for a reference to an object the file hasn't; [`Unread`]
-/// for one that doesn't read, by a cap, a password, damage or the source,
-/// and for a chain of them past [`HOPS`], which [`deref()`] ends as null.
-fn deref_tried<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Result<Option<&'c Object>, Unread> {
-    for _ in 0..HOPS {
-        match o.value() {
-            Value::Ref(id) => match cx.file.resolve.resolve(*id) {
-                Ok(Some(to)) => o = to,
-                Ok(None) => return Ok(None),
-                Err(_) => return Err(Unread),
-            },
-            Value::Null => return Ok(None),
-            _ => return Ok(Some(o)),
+/// What [`deref_tried`]'s following tells it, kept: whether a reference on
+/// the way was damaged, or met again. `access` reads both as none, ISO
+/// 32000-2's null for a reference to no object (7.3.10); a predicate that
+/// asks why takes neither for null, as the object is there, its value not
+/// known, and a loop has none to know.
+#[derive(Default)]
+struct Unsure(bool);
+
+impl Sink<Fault> for Unsure {
+    fn fault(&mut self, _: Place, fault: Fault) {
+        if matches!(fault, Fault::Damaged { .. } | Fault::Loop { .. }) {
+            self.0 = true;
         }
     }
-    Err(Unread)
+}
+
+/// `o` with its references followed as [`deref()`] follows them
+/// ([`access::follow_with`]), each through [`Resolve::resolve`], which
+/// says why one doesn't read: none for null, or for a reference to an
+/// object the file hasn't; [`Unread`] for one that doesn't read, by a cap,
+/// a password, damage or the source, for a loop of them, and for a chain
+/// past [`HOPS`], which [`deref()`] ends as null.
+fn deref_tried<'c>(o: &'c Object, cx: &Cx<'c, '_>) -> Result<Option<&'c Object>, Unread> {
+    let mut unsure = Unsure::default();
+    let reached = access::follow_with(objects(cx), o, None, HOPS, &mut unsure);
+    match reached {
+        Ok(_) if unsure.0 => Err(Unread),
+        Ok(reached) => Ok(reached.map(|r| r.object).filter(|o| !o.is_null())),
+        Err(_) => Err(Unread),
+    }
 }
 
 /// What stops [`walk_tried`]: a step that can't be told, as [`walk`] stops
@@ -2035,19 +2061,15 @@ fn walk_tried<'c>(p: &Path, cx: &Cx<'c, '_>) -> Result<Option<&'c Object>, Stop>
 /// How the object `o` comes to, its references followed as [`deref()`]
 /// follows them, is [`Known`]: by where it was written, and the number of
 /// the last of them, none when `o` is written directly.
-fn deref_known<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<Known> {
-    let mut id = None;
-    for _ in 0..HOPS {
-        match o.value() {
-            Value::Ref(to) => {
-                id = Some(*to);
-                o = quiet(*to, cx)?;
-            }
-            Value::Null => return None,
-            _ => return Some(Known { at: o.at(), id }),
-        }
-    }
-    None
+fn deref_known(o: &Object, cx: &Cx) -> Option<Known> {
+    let reached = access::follow_non_null(objects(cx), o, HOPS)
+        .ok()
+        .flatten()?;
+    let id = (reached.hops > 0).then_some(reached.owner).flatten();
+    Some(Known {
+        at: reached.object.at(),
+        id,
+    })
 }
 
 /// Whether `o` is a dictionary or array with an entry that isn't null.
@@ -5013,7 +5035,8 @@ mod tests {
     fn a_chain_of_references_past_hops_leaves_a_name_tree_not_read_whole() {
         // Over a closure, which can't say why an object doesn't read: one
         // past the chain's cap isn't read, on the way to the tree or in it,
-        // and a key isn't said to be missing, where it was read as null.
+        // and a key isn't said to be missing, where it was read as null;
+        // nor where the references loop.
         let file = dests();
         let places: [(u32, &[u8], u32, &str, &str); 4] = [
             (1, b"Names", 2, "the catalog's /Names", "UUUU"),
@@ -5022,8 +5045,8 @@ mod tests {
             (7, b"Names", 8, "a leaf's /Names", "UUTU"),
         ];
         for (holder, key, to, what, said) in places {
-            // A chain of HOPS references, and one of a reference fewer.
-            for (n, said) in [(HOPS - 1, said), (HOPS - 2, "TTTF")] {
+            // A chain of one reference past HOPS, and one of HOPS.
+            for (n, said) in [(HOPS, said), (HOPS - 1, "TTTF")] {
                 let mut objects = file.objects.clone();
                 chain(&mut objects, n, to);
                 let id = ObjectId::new(holder, 0);
@@ -5037,6 +5060,60 @@ mod tests {
                     "{what}: {} references",
                     n + 1
                 );
+            }
+            // A loop of references, 100 to 101 and back, is read as a
+            // chain past the cap: it names no object, and what it would
+            // have named isn't known.
+            let mut objects = file.objects.clone();
+            chain(&mut objects, 2, 100);
+            let id = ObjectId::new(holder, 0);
+            let held = objects.get_mut(&id).unwrap().as_dict_mut().unwrap();
+            held.set(key, Object::reference(100));
+            let closure = resolve_fn(|id: ObjectId| objects.get(&id));
+            let file = FileCx::new(&file.trailer, v("1.7"), &closure);
+            assert_eq!(in_dests(&file), truths(said), "{what}: a loop");
+        }
+    }
+
+    /// A value is read through its chain of references as ISO 32000-2
+    /// reads one (7.3.10), through as many as [`HOPS`]: the row's own and
+    /// another key's alike; a chain of one more, and a loop, are null, which
+    /// can't be compared.
+    #[test]
+    fn a_value_is_read_through_a_chain_of_hops_references() {
+        let most = u32::try_from(HOPS).unwrap();
+        // The container's /X and /Y each a reference to 100, the start of
+        // a chain of `n` references ending at 7, or a loop.
+        let file = |n: u32, looped: bool| {
+            let mut objects: Vec<(u32, Object)> = (100..99 + n)
+                .map(|at| (at, Object::reference(at + 1)))
+                .collect();
+            let last = match looped {
+                true => Object::reference(100),
+                false => Object::from(7),
+            };
+            objects.push((99 + n, last));
+            File::new(dict! {}, objects)
+        };
+        let container = Object::from(dict! {
+            "X" => Object::reference(100),
+            "Y" => Object::reference(100),
+        });
+        // A null can't be compared: the key's value is unknown.
+        for (n, looped, read) in [
+            (1, false, true),
+            (most, false, true),
+            (most + 1, false, false),
+            (3, true, false),
+        ] {
+            let file = file(n, looped);
+            for key in ["X", "Y"] {
+                let said = holds_in(&file, &container, "1.7", &format!("fn:Eval(@{key}==7)"));
+                let want = match read {
+                    true => Truth::True,
+                    false => unknown(&format!("@{key}")),
+                };
+                assert_eq!(said, want, "{n} {looped}, /{key}");
             }
         }
     }

@@ -1163,10 +1163,12 @@ fn metadata<'f, 'o, F: Bytes<'f>>(
     encrypted: bool,
 ) -> Result<Option<Cow<'f, [u8]>>, F::Error> {
     let dict = |o| -> Result<_, F::Error> {
-        Ok(match follow(get, o)?.map(Object::value) {
-            Some(Value::Dict(d)) => Some(d),
-            _ => None,
-        })
+        Ok(
+            match follow(get, o)?.map(|reached| reached.object.value()) {
+                Some(Value::Dict(d)) => Some(d),
+                _ => None,
+            },
+        )
     };
     let trailer = trailer.dict();
     if encrypted {
@@ -1178,7 +1180,7 @@ fn metadata<'f, 'o, F: Bytes<'f>>(
     let Some(metadata) = catalog.get(b"Metadata") else {
         return Ok(None);
     };
-    let Some(Value::Stream(stream)) = follow(get, metadata)?.map(Object::value) else {
+    let Some(Value::Stream(stream)) = follow(get, metadata)?.map(|r| r.object.value()) else {
         return Ok(None);
     };
     let at = (stream.data.at()).filter(|at| at.stream().is_none() && !stream.dict.has(b"Filter"));

@@ -45,6 +45,7 @@
 - Raised MSRV from Rust 1.89 to 1.92 to match the workspace.
 - What a parser fault, a parse error and `Unfiltered` quote of a file (a name, a number, a string, a keyword, a filter's name, a key) goes through `fault::quote`: escaped as `{:?}` escapes a string (a control character, `"`, `\` and a character that turns the text's direction among them), read as UTF-8 with U+FFFD for what isn't, and cut at 40 bytes before a character, marked `…` where it's cut. They were written as read, or cut at 40 bytes unmarked. A word of ASCII letters, digits and punctuation under 40 bytes is said as it was; a fault that quotes a string with a CR in it says `\r`. The fields keep the bytes as read. A delimiter where a value should be (`ErrorKind::Token`) is quoted with its quotes, as it was.
 - `text::Text`'s and `text::pdfium::Text`'s `Debug` give the text, and each language tag, as a string's bytes print, escaped, their first 64 bytes, then their length; `Unfiltered`'s gives a filter's name and a key as a `Name` prints. They printed them whole.
+- A `/Filter` or `/DecodeParms`, an element of either and a parameter are each followed through their chain of references as ISO 32000-2 reads a value (7.3.10), through `limits::HOPS` (32) of them, where seven were followed and an eighth read as no filter (`parse_filter_chain`, `parse_filter_chain_with`): a loop of them is none, and a chain past `HOPS` is `Unfiltered::Chain`, new, the reader's cap, which pdf-structure's reader says as `Why::Capped`.
 
 ### Fixed
 

@@ -173,6 +173,11 @@ CASES = {
     "count-under-the-page-cap": tree(b"<< " + ALL + b" /Count 1048574 >>"),
     "count-none": tree(b"<< " + ALL + b" >>"),
     "count-reference": tree(b"<< " + ALL + b" /Count 9 0 R >>", o9=b"1"),
+    # As GetIntegerFor reads a /Count: true is 1, a real is cut through a
+    # float, and an integer past 32 bits is 0.
+    "count-true": tree(b"<< " + ALL + b" /Count true >>"),
+    "count-real-rounded-up": tree(b"<< " + ALL + b" /Count 1.9999999999 >>"),
+    "count-past-32-bits": tree(b"<< " + ALL + b" /Count 4294967298 >>"),
     "count-reference-chain": tree(b"<< " + ALL + b" /Count 9 0 R >>", o9=b"10 0 R", o10=b"1"),
     "count-reference-to-nothing": tree(b"<< " + ALL + b" /Count 88 0 R >>"),
     "count-null": tree(b"<< " + ALL + b" /Count null >>"),

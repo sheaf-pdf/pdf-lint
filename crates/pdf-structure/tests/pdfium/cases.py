@@ -458,6 +458,35 @@ def misnumbered():
     return f.bytes()
 
 
+def counted(count):
+    """The page tree's root, as its section lists it, with no kids and a
+    /Count of `count` as written; then, after the section, where only a scan
+    finds it, the root written again with page 3. PDFium counts a node's
+    pages by its /Count as `GetIntegerFor` reads it, where that's past 0,
+    before its kids, and scans a file whose root gives no page
+    (`CPDF_Document::TryInit`): so where it reads the count as past 0, it
+    gives that count and loads no page, and where it doesn't, it scans,
+    but keeps the root it has already read."""
+    f = File()
+    f.obj(1, catalog())
+    f.obj(2, b"<< /Type /Pages /Kids [] /Count %s >>" % count)
+    f.obj(3, page(3))
+    f.table(f.rows(4), b"/Size 4 /Root 1 0 R")
+    f.obj(2, pages([3]))
+    return f.bytes()
+
+
+def counted_with_a_kid(count):
+    """The page tree's root listing page 3, with a /Count of `count` as
+    written."""
+    f = File()
+    f.obj(1, catalog())
+    f.obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count %s >>" % count)
+    f.obj(3, page(3))
+    f.table(f.rows(4), b"/Size 4 /Root 1 0 R")
+    return f.bytes()
+
+
 CASES = {
     "plain": plain(),
     # Sections not where they're said.
@@ -496,6 +525,13 @@ CASES = {
     # A scan's object streams.
     "member-after-an-object": member_and_object(member_first=False),
     "object-after-a-member": member_and_object(member_first=True),
+    # A root's /Count, as GetIntegerFor reads it, where the root gives no
+    # page but by its count: true is 1, a real is cut through a float, and
+    # an integer past 32 bits is 0, so the kids are counted.
+    "count-true": counted(b"true"),
+    "count-real": counted(b"1.5"),
+    "count-real-rounded-up": counted(b"0.9999999999"),
+    "count-past-32-bits": counted_with_a_kid(b"4294967297"),
 }
 
 
