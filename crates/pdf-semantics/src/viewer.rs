@@ -3,8 +3,10 @@
 //!
 //! [`read`] inspects catalog `/PageLayout`, `/PageMode`, `/Lang`, and
 //! `/ViewerPreferences`, reporting malformed entries via [`Fault`] while
-//! preserving PDFium's `FPDF_VIEWERREF_*` and `FPDFCatalog_GetLanguage`
-//! defaults. [`write_prefs`] and [`apply_catalog`] serialize them back onto a
+//! preserving PDFium's `FPDF_VIEWERREF_*`, `FPDFDoc_GetPageMode` and
+//! `FPDFCatalog_GetLanguage` defaults. A key no getter of PDFium's reads,
+//! `/PageLayout` and the preferences' booleans, is read as ISO 32000-2
+//! reads it by either rules. [`write_prefs`] and [`apply_catalog`] serialize them back onto a
 //! catalog dictionary.
 
 use std::fmt;
@@ -416,14 +418,17 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         rules,
         sink,
     };
-    let page_layout = enum_entry(
+    // No getter of PDFium's reads `/PageLayout`: it's read as ISO 32000-2
+    // reads it by either rules, a name through its chain of references.
+    let page_layout = enum_entry_by(
         &mut read,
         catalog,
         None,
         "PageLayout",
+        Rules::Iso,
         PageLayout::from_name,
     )?;
-    let page_mode = enum_entry(&mut read, catalog, None, "PageMode", PageMode::from_name)?;
+    let page_mode = page_mode(&mut read, catalog)?;
     let lang = read.text(
         catalog,
         None,
@@ -543,8 +548,22 @@ fn enum_entry<'o, T, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     key: &'static str,
     parse: fn(&[u8]) -> Option<T>,
 ) -> Result<Option<T>, Unreadable> {
+    let rules = read.rules;
+    enum_entry_by(read, dict, within, key, rules, parse)
+}
+
+/// `key` as a name by `rules` ([`Entries::name_by`]) and what `parse` makes
+/// of it, as [`enum_entry`] reads one by the entries' rules.
+fn enum_entry_by<'o, T, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    read: &mut Entries<'_, R, S>,
+    dict: &'o Dict,
+    within: Option<ObjectId>,
+    key: &'static str,
+    rules: Rules,
+    parse: fn(&[u8]) -> Option<T>,
+) -> Result<Option<T>, Unreadable> {
     let wrong = Fault::ViewerPrefWrongType { key };
-    let Some(name) = read.name(dict, within, key, wrong)? else {
+    let Some(name) = read.name_by(dict, within, key, rules, wrong)? else {
         return Ok(None);
     };
     let parsed = parse(name);
@@ -553,6 +572,50 @@ fn enum_entry<'o, T, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         say(read.sink, within, at, wrong);
     }
     Ok(parsed)
+}
+
+/// The catalog's `/PageMode` as the rules read it: by ISO 32000-2's a name
+/// through its chain of references (Table 29); by PDFium's as
+/// `FPDFDoc_GetPageMode` reads it (as of chromium/8152), the entry's
+/// `GetString`, through one reference, a name's or a string's bytes or a
+/// number's text, compared without case ([`page_mode_word`]), what gives no
+/// word read as empty, `UseNone`. None where it's absent, or no mode, which
+/// is told.
+fn page_mode<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    read: &mut Entries<'_, R, S>,
+    catalog: &'o Dict,
+) -> Result<Option<PageMode>, Unreadable> {
+    let key = "PageMode";
+    if read.rules == Rules::Iso {
+        return enum_entry(read, catalog, None, key, PageMode::from_name);
+    }
+    let wrong = Fault::ViewerPrefWrongType { key };
+    let word = read.byte_string(catalog, None, key, wrong)?;
+    let Some(written) = catalog.get(key.as_bytes()) else {
+        return Ok(None);
+    };
+    let mode = page_mode_word(word.as_deref().unwrap_or_default());
+    if mode.is_none() {
+        say(read.sink, None, written.at(), wrong);
+    }
+    Ok(mode)
+}
+
+/// A `/PageMode` word as `FPDFDoc_GetPageMode` compares it (as of
+/// chromium/8152): a mode's name without case, and empty `UseNone`.
+fn page_mode_word(word: &[u8]) -> Option<PageMode> {
+    if word.is_empty() {
+        return Some(PageMode::UseNone);
+    }
+    let modes = [
+        PageMode::UseNone,
+        PageMode::UseOutlines,
+        PageMode::UseThumbs,
+        PageMode::FullScreen,
+        PageMode::UseOc,
+        PageMode::UseAttachments,
+    ];
+    (modes.into_iter()).find(|mode| word.eq_ignore_ascii_case(mode.as_name().as_bytes()))
 }
 
 /// `key` as a word, a name's by ISO's rules and a byte string's by PDFium's
@@ -742,6 +805,76 @@ mod tests {
             ..decoded
         };
         crate::hygiene::bounded("CatalogView", &format!("{long:?}"));
+    }
+
+    /// `/PageLayout`, which no getter of PDFium's reads, is read through its
+    /// references by either rules; `/PageMode` by PDFium's as
+    /// `FPDFDoc_GetPageMode` reads it, through one reference, a string or a
+    /// name without case, and by ISO's as a name through its chain.
+    #[test]
+    fn page_layout_and_mode_by_reference_are_read_as_their_rules_give_them() {
+        let id = |number| ObjectId::new(number, 0);
+        let objects = BTreeMap::from([
+            (id(5), Object::name("TwoPageLeft")),
+            (id(6), Object::reference(5)),
+            (id(7), Object::name("UseOutlines")),
+            (id(8), Object::reference(7)),
+        ]);
+        let view = |layout: Object, mode: Object, rules| {
+            let catalog = dict! { "PageLayout" => layout, "PageMode" => mode };
+            let mut faults = Vec::new();
+            let view = read(&objects, &catalog, rules, &mut faults).unwrap();
+            let told: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            (view.page_layout, view.page_mode, told)
+        };
+        let wrong = Fault::ViewerPrefWrongType { key: "PageMode" };
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let one = view(id(5).into(), id(7).into(), rules);
+            assert_eq!(
+                one,
+                (
+                    Some(PageLayout::TwoPageLeft),
+                    Some(PageMode::UseOutlines),
+                    vec![]
+                ),
+                "{rules:?}"
+            );
+        }
+        let two = |rules| view(id(6).into(), id(8).into(), rules);
+        assert_eq!(
+            two(Rules::Iso),
+            (
+                Some(PageLayout::TwoPageLeft),
+                Some(PageMode::UseOutlines),
+                vec![]
+            )
+        );
+        // Two references are none to `GetString`, read as empty, `UseNone`,
+        // the mode lost told.
+        assert_eq!(
+            two(Rules::Pdfium),
+            (
+                Some(PageLayout::TwoPageLeft),
+                Some(PageMode::UseNone),
+                vec![wrong]
+            )
+        );
+        let words = |mode: Object, rules| view(Object::name("OneColumn"), mode, rules).1;
+        for (mode, iso, pdfium) in [
+            (Object::text("UseThumbs"), None, Some(PageMode::UseThumbs)),
+            (Object::name("usethumbs"), None, Some(PageMode::UseThumbs)),
+            (Object::text(""), None, Some(PageMode::UseNone)),
+            (Object::name("UseSomething"), None, None),
+        ] {
+            assert_eq!(words(mode.clone(), Rules::Iso), iso, "{mode:?}");
+            assert_eq!(words(mode.clone(), Rules::Pdfium), pdfium, "{mode:?}");
+        }
+        let (.., told) = view(
+            Object::name("OneColumn"),
+            Object::name("UseSomething"),
+            Rules::Pdfium,
+        );
+        assert_eq!(told, [wrong]);
     }
 
     /// PDFium reads none of the booleans, so each is read through its

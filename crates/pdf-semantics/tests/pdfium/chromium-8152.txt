@@ -349,3 +349,18 @@ viewer-lang-by-reference	scaling 1 copies 1 duplex 0 range none lang de
 viewer-lang-chained	scaling 1 copies 1 duplex 0 range none lang %
 viewer-lang-name	scaling 1 copies 1 duplex 0 range none lang fr
 viewer-lang-true	scaling 1 copies 1 duplex 0 range none lang %
+pagemode-absent	mode 0
+pagemode-name	mode 1
+pagemode-by-reference	mode 1
+pagemode-chain-of-two	mode 0
+pagemode-string	mode 2
+pagemode-lower-case	mode 1
+pagemode-empty-string	mode 0
+pagemode-unknown	mode -1
+pagemode-number	mode -1
+pagemode-dictionary	mode 0
+pagemode-dangling	mode 0
+trapped-name	text False
+trapped-by-reference	text True
+trapped-chain-of-two	text %
+trapped-string	text Unknown

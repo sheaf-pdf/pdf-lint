@@ -5,9 +5,10 @@ pages it found. Every case's bytes are written here, from literals;
 oracle/pdfium.py's `cases` writes them into cases/ and cases.tsv."""
 
 
-def build(objects):
+def build(objects, info=None):
     """A file of `objects`, {number: its body}, with a cross-reference table,
-    its catalog object 1."""
+    its catalog object 1, and its trailer's /Info object `info` where there
+    is one."""
     out = bytearray(b"%PDF-1.7\n")
     offsets = {}
     for number in sorted(objects):
@@ -21,7 +22,8 @@ def build(objects):
             out += b"%010d 00000 n \n" % offsets[number]
         else:
             out += b"0000000000 00000 f \n"
-    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (top, xref)
+    extra = b"" if info is None else b" /Info %d 0 R" % info
+    out += b"trailer\n<< /Size %d /Root 1 0 R%s >>\nstartxref\n%d\n%%%%EOF\n" % (top, extra, xref)
     return bytes(out)
 
 
@@ -729,6 +731,42 @@ VIEWER_CASES = {
 }
 
 
+# The catalog's /PageMode, as FPDFDoc_GetPageMode reads it: GetObjectFor's
+# entry and its GetString, which a reference answers through one reference,
+# compared without case, empty UseNone.
+PAGEMODE_CASES = {
+    "absent": viewed(b""),
+    "name": viewed(b" /PageMode /UseOutlines"),
+    "by-reference": viewed(b" /PageMode 4 0 R", b"/UseOutlines"),
+    "chain-of-two": viewed(b" /PageMode 4 0 R", b"5 0 R", b"/UseOutlines"),
+    "string": viewed(b" /PageMode (UseThumbs)"),
+    "lower-case": viewed(b" /PageMode /useoutlines"),
+    "empty-string": viewed(b" /PageMode ()"),
+    "unknown": viewed(b" /PageMode /UseSomething"),
+    "number": viewed(b" /PageMode 3"),
+    "dictionary": viewed(b" /PageMode << >>"),
+    "dangling": viewed(b" /PageMode 9 0 R"),
+}
+
+
+def informed(trapped, *extra):
+    """A file whose trailer's /Info, object 4, has `/Trapped` `trapped`,
+    objects 5 on `extra`."""
+    objects = viewed(b"", b"<< /Trapped " + trapped + b" >>", *extra)
+    return build(objects, info=4)
+
+
+# The information dictionary's /Trapped, which PDFium itself never reads:
+# a caller's FPDF_GetMetaText gives its text, GetUnicodeTextFor's, through
+# one reference, a name's text too.
+TRAPPED_CASES = {
+    "name": informed(b"/False"),
+    "by-reference": informed(b"5 0 R", b"/True"),
+    "chain-of-two": informed(b"5 0 R", b"6 0 R", b"/True"),
+    "string": informed(b"(Unknown)"),
+}
+
+
 def cases():
     made = [("pages-" + name, "pages", {"pdf": build(objects)}) for name, objects in CASES.items()]
     made += [("pages-linearized-header", "pages", {"pdf": linearized()})]
@@ -736,4 +774,6 @@ def cases():
     made += [("labels-" + name, "labels", {"pdf": build(objects)}) for name, objects in LABELS_CASES.items()]
     made += [("attachments-" + name, "attachments", {"pdf": build(objects)}) for name, objects in ATTACHMENTS_CASES.items()]
     made += [("viewer-" + name, "viewer", {"pdf": build(objects)}) for name, objects in VIEWER_CASES.items()]
+    made += [("pagemode-" + name, "pagemode", {"pdf": build(objects)}) for name, objects in PAGEMODE_CASES.items()]
+    made += [("trapped-" + name, "meta", {"pdf": pdf, "tag": b"Trapped"}) for name, pdf in TRAPPED_CASES.items()]
     return made

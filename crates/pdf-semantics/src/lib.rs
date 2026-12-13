@@ -337,9 +337,22 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
         key: &str,
         wrong: Fault,
     ) -> Result<Option<&'o [u8]>, Unreadable> {
+        self.name_by(dict, within, key, self.rules, wrong)
+    }
+
+    /// `key` as a name by `rules`, whatever the entries are read by: ISO's
+    /// for a key PDFium has no getter for, which nothing of PDFium's reads.
+    pub(crate) fn name_by(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        rules: Rules,
+        wrong: Fault,
+    ) -> Result<Option<&'o [u8]>, Unreadable> {
         let mut sink = telling(&mut *self.sink, Some(wrong));
         let objects = ByRef(&self.objects);
-        access::name_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)
+        access::name_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
     }
 
     /// `key` as a byte string, or a name's bytes

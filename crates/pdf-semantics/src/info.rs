@@ -9,10 +9,10 @@
 //! (7.9.2.2) by the [`Rules`] given, as pdf-objects'
 //! [`decode_str`](pdf_objects::text::decode_str) decodes it, a date read
 //! from its text ([`Date::read`]), and `/Trapped` a name. By ISO's rules each
-//! is read through its chain of references; by PDFium's as its getters read
+//! is read through its chain of references; by PDFium's as its getter reads
 //! them (`FPDF_GetMetaText`'s `GetUnicodeTextFor`): text through one
-//! reference, a name taken for text, and a name where it's written, the
-//! dictionary itself through two. One that's absent or null is none. One of
+//! reference, a name taken for text, `/Trapped` among them, whose text is
+//! the name's, the dictionary itself through two. One that's absent or null is none. One of
 //! another type is told and read as none, and a date that doesn't read is
 //! told and kept as its text ([`Dated::Text`]).
 //! Entries other than Table 349's, which 14.3.3 has as text strings too,
@@ -48,6 +48,7 @@
 //! assert_eq!(faults[0].0.object, Some(ObjectId::new(7, 0)));
 //! ```
 
+use std::borrow::Cow;
 use std::fmt;
 
 use pdf_objects::access;
@@ -175,7 +176,15 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let (keywords, creator, producer) = (text("Keywords")?, text("Creator")?, text("Producer")?);
     let mut dated = |key: &'static str| dated(&mut read, dict, id, key);
     let (created, modified) = (dated("CreationDate")?, dated("ModDate")?);
-    let trapped = match read.name(dict, id, "Trapped", Fault::InfoTrapped)? {
+    // By PDFium's rules as `FPDF_GetMetaText` gives it, the entry's text.
+    let trapped = match read.rules {
+        Rules::Iso => read
+            .name(dict, id, "Trapped", Fault::InfoTrapped)?
+            .map(Cow::Borrowed),
+        _ => (read.text(dict, id, "Trapped", Fault::InfoTrapped)?)
+            .map(|text| Cow::Owned(text.into_bytes())),
+    };
+    let trapped = match trapped.as_deref() {
         Some(b"True") => Some(Trapped::True),
         Some(b"False") => Some(Trapped::False),
         Some(b"Unknown") => Some(Trapped::Unknown),

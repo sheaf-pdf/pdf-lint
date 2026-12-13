@@ -760,6 +760,7 @@ class Pdfium:
             ("FPDFPage_GetRotation", I, [P]),
             ("FPDF_PageToDevice", I, [P, I, I, I, I, I, ctypes.c_double, ctypes.c_double, pi, pi]),
             ("FPDF_GetMetaText", U, [P, ctypes.c_char_p, P, U]),
+            ("FPDFDoc_GetPageMode", I, [P]),
             ("FPDFPage_CountObjects", I, [P]),
             ("FPDFPage_GetObject", P, [P, I]),
             ("FPDFPageObj_GetType", I, [P]),
@@ -1908,6 +1909,17 @@ class Pdfium:
         lib.FPDF_CloseDocument(doc)
         return out.raw[:max(n - 2, 0)].decode("utf-16le", "replace").encode("utf-8")
 
+    def page_mode(self, data):
+        """The page mode FPDFDoc_GetPageMode gives, a number; None for a
+        file that doesn't open."""
+        lib = self.lib
+        buf, doc = self._doc(data)
+        if not doc:
+            return None
+        mode = lib.FPDFDoc_GetPageMode(doc)
+        lib.FPDF_CloseDocument(doc)
+        return mode
+
     def avail(self, data, password=None):
         """A file given PDFium only as its availability API asks, its first
         1,024 bytes to start with, opened by `password` if there is one: what each
@@ -2045,6 +2057,12 @@ def answer(pdfium, kind, files):
     if kind == "info":
         text = pdfium.meta(pdf(None, info=files["obj"], objects=files.get("objects")), files["tag"])
         return "no-document" if text is None else "text " + esc(text)
+    if kind == "meta":
+        text = pdfium.meta(files["pdf"], files["tag"])
+        return "no-document" if text is None else "text " + esc(text)
+    if kind == "pagemode":
+        mode = pdfium.page_mode(files["pdf"])
+        return "no-document" if mode is None else "mode %d" % mode
     if kind == "pages":
         return pages_answer(pdfium.pages(files["pdf"]))
     if kind == "avail":

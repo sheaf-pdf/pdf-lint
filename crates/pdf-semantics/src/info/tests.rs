@@ -163,6 +163,40 @@ fn a_reference_is_followed() {
     assert_eq!(place.object, Some(id(7)));
 }
 
+/// `/Trapped`, which PDFium itself never reads, is read by PDFium's rules as
+/// `FPDF_GetMetaText` gives it, its text through one reference, a string's
+/// or a name's; by ISO's, a name through its chain.
+#[test]
+fn trapped_is_read_as_its_rules_give_it() {
+    let trapped = |value: Object, rules: Rules| {
+        let objects = held([
+            (4, dict! { "Trapped" => value }.into()),
+            (5, Object::name("True")),
+            (6, Object::reference(5)),
+        ]);
+        let (read, told) = read_by(&objects, &Object::reference(4), rules);
+        let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
+        (read.unwrap().unwrap().trapped, told)
+    };
+    let untold = |read| (Some(read), vec![]);
+    let told = (None, vec![Fault::InfoTrapped]);
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        assert_eq!(trapped(Object::reference(5), rules), untold(Trapped::True));
+        assert_eq!(
+            trapped(Object::name("False"), rules),
+            untold(Trapped::False)
+        );
+    }
+    assert_eq!(
+        trapped(Object::reference(6), Rules::Iso),
+        untold(Trapped::True)
+    );
+    assert_eq!(trapped(Object::reference(6), Rules::Pdfium), told);
+    let unknown = Object::text("Unknown");
+    assert_eq!(trapped(unknown.clone(), Rules::Iso), told);
+    assert_eq!(trapped(unknown, Rules::Pdfium), untold(Trapped::Unknown));
+}
+
 /// A date that reads is a date, its quirks kept; one that doesn't is kept as
 /// its text and told, why with it.
 #[test]
