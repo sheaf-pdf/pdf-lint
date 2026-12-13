@@ -269,6 +269,52 @@ fn a_damaged_file_reads_as_pdfium_reads_it_or_as_verified() {
     assert_eq!(content.bytes(), b"0 0 m 9 9 l S");
 }
 
+/// A page's `/Contents` is read by the file's rules, as its render reads it,
+/// so what it's drawn from and what its text and content are read from are
+/// one: through a reference to a reference, a chain ISO 32000-2 follows
+/// (7.3.10) and PDFium's getter doesn't, the stream by ISO's rules and none
+/// by PDFium's.
+#[test]
+fn a_pages_content_is_read_by_the_files_rules_as_its_render_is() {
+    let drawn = "0 g 0 0 612 792 re f BT /F1 12 Tf (Hi) Tj ET";
+    let helvetica = dict! {
+        "Type" => Object::name("Font"), "Subtype" => Object::name("Type1"),
+        "BaseFont" => Object::name("Helvetica"),
+    };
+    let page = dict! {
+        "Contents" => r(10),
+        "Resources" => dict! { "Font" => dict! { "F1" => helvetica } },
+    };
+    let more = [(10, Body::from(r(11))), (11, content_stream(drawn))];
+    let file = file_of("1.7", &[page], &more, catalog());
+    for (rules, read) in [(Rules::Iso, true), (Rules::Pdfium, false)] {
+        let mut options = Options::DEFAULT;
+        options.rules = rules;
+        let pdf = options.from_bytes(&file[..]).unwrap();
+        let pages = pdf.pages().unwrap();
+        let page = pages.get(0).unwrap();
+        let content = page.content().unwrap();
+        let bytes: &[u8] = if read { drawn.as_bytes() } else { b"" };
+        assert_eq!(content.bytes(), bytes, "{rules:?}");
+        let text = page.text().unwrap().text();
+        assert_eq!(text, if read { "Hi" } else { "" }, "{rules:?}");
+        let mut events = 0;
+        page.interpret(Default::default(), |_| {
+            events += 1;
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(events > 0, read, "{rules:?}");
+        #[cfg(feature = "raster")]
+        {
+            let opts = pdfs::prelude::RenderOpts::dpi(9.0);
+            let pixmap = page.render_pixmap(&opts).unwrap();
+            let shown = if read { [0, 0, 0, 255] } else { [255; 4] };
+            assert_eq!(pixmap.pixel_rgba8(1, 1), Some(shown), "{rules:?}");
+        }
+    }
+}
+
 /// A stream past the reader's cap is capped, never damaged and never read
 /// as none; streams joined past the bounds they're joined within are too
 /// large; each `Why` kept. A page's content is joined within the file's
@@ -285,7 +331,7 @@ fn a_stream_past_a_cap_says_so() {
         let catalog = catalog.unwrap().unwrap();
         let table = pdfs::pdf_semantics::pages::pages(reading, catalog, Rules::Pdfium, &mut ());
         let table = table.unwrap();
-        pdfs::page::content(reading, table.get(0).unwrap(), bounds)
+        pdfs::page::content(reading, table.get(0).unwrap(), Rules::Pdfium, bounds)
     };
     let too_large = |refused: &Error| {
         assert!(

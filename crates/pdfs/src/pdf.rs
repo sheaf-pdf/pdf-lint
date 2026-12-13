@@ -1084,7 +1084,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// [`Why`](pdf_objects::Why) kept, never for the file's own damage; and
     /// [`Error::Unreadable`] where its resources don't read for it.
     pub fn content(&self) -> Result<Content, Error> {
-        page::content(&self.pdf.reading, self.page, self.pdf.reading.bounds())
+        let pdf = self.pdf;
+        page::content(&pdf.reading, self.page, pdf.rules, pdf.reading.bounds())
     }
 
     /// The fonts its resources name, each by its name, read once a file and
@@ -1132,7 +1133,13 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// As [`Page::content`] fails.
     pub fn text(&self) -> Result<Shown, Error> {
         let pdf = self.pdf;
-        page::text(&pdf.reading, pdf.fonts(), self.page, &mut pdf.budget())
+        page::text(
+            &pdf.reading,
+            pdf.fonts(),
+            self.page,
+            pdf.rules,
+            &mut pdf.budget(),
+        )
     }
 
     /// Interprets its content stream and drawn Form XObjects (`Do`) within a
@@ -1168,6 +1175,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
             &pdf.reading,
             pdf.fonts(),
             self.page,
+            pdf.rules,
             opts,
             &mut pdf.budget(),
             sink,
@@ -1201,6 +1209,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
             &pdf.reading,
             pdf.fonts(),
             self.page,
+            pdf.rules,
             &mut pdf.budget(),
             sink,
         )
@@ -1234,6 +1243,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
             &pdf.reading,
             pdf.fonts(),
             self.page,
+            pdf.rules,
             opts,
             &mut pdf.budget(),
             sink,
@@ -1287,6 +1297,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
             &pdf.reading,
             pdf.fonts(),
             self.page,
+            pdf.rules,
             &mut pdf.budget(),
             sink,
         )
