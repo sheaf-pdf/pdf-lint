@@ -955,6 +955,7 @@ where
         event.at.page_resources(),
         b"Shading",
         &name,
+        ctx.opts.rules,
     )?
     else {
         return Ok(());

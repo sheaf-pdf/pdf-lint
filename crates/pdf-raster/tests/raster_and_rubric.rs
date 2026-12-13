@@ -4462,3 +4462,232 @@ fn a_pixmap_past_what_can_be_allocated_is_refused() {
         [0; 24]
     );
 }
+
+// ---------------------------------------------------------------------------
+// A pattern's and a shading's entries, read by the render's rules
+// ---------------------------------------------------------------------------
+
+/// Renders page 0 of `pdf` 64 pixels wide by `rules`: the pixmap and the
+/// faults told.
+fn render_by(pdf: &[u8], rules: Rules) -> (Pixmap, Vec<pdf_raster::Fault>) {
+    let mut opts = RenderOpts::page_width(64);
+    opts.rules = rules;
+    let (pix, _, faults) = render_pdf_bytes(pdf, &opts);
+    (pix, faults)
+}
+
+/// A 20-point cell, red in its lower left quarter and blue in its upper
+/// right, with `more` among its entries, filling the page through `/P0`.
+fn tiled(more: Dict, objects: Vec<(u32, Object)>) -> Vec<u8> {
+    let mut entries = dict! {
+        "PatternType" => 1,
+        "PaintType" => 1,
+        "TilingType" => 1,
+        "BBox" => vec![Object::from(0), Object::from(0), Object::from(20), Object::from(20)],
+        "XStep" => 20,
+        "YStep" => 20,
+        "Resources" => dict! {},
+    };
+    for (key, value) in more.iter() {
+        entries.set(key, value.clone());
+    }
+    let cell = Stream::new(
+        entries,
+        b"1 0 0 rg 0 0 10 10 re f 0 0 1 rg 10 10 10 10 re f\n".to_vec(),
+    );
+    let resources = Object::from(dict! { "Pattern" => dict! { "P0" => Object::reference(5) } });
+    let mut more = vec![(5, Object::from(cell))];
+    more.extend(objects);
+    one_page(64, b"/Pattern cs /P0 scn 0 0 64 64 re f\n", resources, more)
+}
+
+/// A pattern's `/Matrix` is six numbers and its `/BBox` four, by either
+/// rules: a matrix of seven is the identity, as PDFium's `GetMatrixFor`
+/// reads one, and a box of five no box, so the pattern isn't drawn.
+#[test]
+fn a_patterns_matrix_and_box_are_exactly_six_and_four_numbers() {
+    let numbers =
+        |ns: &[i64]| Object::from(ns.iter().map(|&n| Object::from(n)).collect::<Vec<_>>());
+    let plain = tiled(dict! {}, Vec::new());
+    let six = tiled(
+        dict! { "Matrix" => numbers(&[2, 0, 0, 2, 0, 0]) },
+        Vec::new(),
+    );
+    let seven = tiled(
+        dict! { "Matrix" => numbers(&[2, 0, 0, 2, 0, 0, 5]) },
+        Vec::new(),
+    );
+    let five = tiled(dict! { "BBox" => numbers(&[0, 0, 20, 20, 1]) }, Vec::new());
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let (plain, _) = render_by(&plain, rules);
+        let (six, _) = render_by(&six, rules);
+        let (seven, _) = render_by(&seven, rules);
+        assert_ne!(plain.as_bytes(), six.as_bytes(), "{rules:?}");
+        assert_eq!(plain.as_bytes(), seven.as_bytes(), "{rules:?}");
+        // The cell's red quarter at the page's lower left, 5 points in.
+        assert_eq!(
+            plain.pixel_rgba8(5, 58),
+            Some([255, 0, 0, 255]),
+            "{rules:?}"
+        );
+        let (five, faults) = render_by(&five, rules);
+        assert_eq!(
+            five.pixel_rgba8(5, 58),
+            Some([255, 255, 255, 255]),
+            "{rules:?}"
+        );
+        assert!(
+            faults.contains(&pdf_raster::Fault::InvalidPattern),
+            "{rules:?}"
+        );
+    }
+}
+
+/// A tiling pattern is uncolored by PDFium's rules unless its `/PaintType` is
+/// 1, as PDFium holds it, and by ISO's only where it's 2: one with none is
+/// drawn in the color `scn` gives by PDFium's, and in its own by ISO's.
+#[test]
+fn a_patterns_paint_type_is_used_as_each_rules_use_it() {
+    let cell = Stream::new(
+        dict! {
+            "PatternType" => 1,
+            "TilingType" => 1,
+            "BBox" => vec![Object::from(0), Object::from(0), Object::from(20), Object::from(20)],
+            "XStep" => 20,
+            "YStep" => 20,
+            "Resources" => dict! {},
+        },
+        b"1 0 0 rg 0 0 10 10 re f 0 0 1 rg 10 10 10 10 re f\n".to_vec(),
+    );
+    let resources = Object::from(dict! {
+        "Pattern" => dict! { "P0" => Object::reference(5) },
+        "ColorSpace" => dict! {
+            "Cs0" => vec![Object::name("Pattern"), Object::name("DeviceRGB")],
+        },
+    });
+    let content = b"/Cs0 cs 0 1 0 /P0 scn 0 0 64 64 re f\n";
+    let pdf = one_page(64, content, resources, vec![(5, Object::from(cell))]);
+    let (pix, _) = render_by(&pdf, Rules::Pdfium);
+    assert_eq!(pix.pixel_rgba8(5, 58), Some([0, 255, 0, 255]));
+    let (pix, _) = render_by(&pdf, Rules::Iso);
+    assert_eq!(pix.pixel_rgba8(5, 58), Some([255, 0, 0, 255]));
+}
+
+/// An axial shading from red to blue, its `/Coords` and `more` among its
+/// entries.
+fn axial_shading(coords: &[i64], more: Dict) -> Dict {
+    let mut shading = dict! {
+        "ShadingType" => 2,
+        "ColorSpace" => Object::name("DeviceRGB"),
+        "Coords" => coords.iter().map(|&n| Object::from(n)).collect::<Vec<_>>(),
+        "Function" => dict! {
+            "FunctionType" => 2,
+            "Domain" => vec![Object::from(0), Object::from(1)],
+            "C0" => vec![Object::from(1), Object::from(0), Object::from(0)],
+            "C1" => vec![Object::from(0), Object::from(0), Object::from(1)],
+            "N" => 1,
+        },
+    };
+    for (key, value) in more.iter() {
+        shading.set(key, value.clone());
+    }
+    shading
+}
+
+/// [`axial_shading`] painted over the page by `sh`.
+fn axial(coords: &[i64], more: Dict, objects: Vec<(u32, Object)>) -> Vec<u8> {
+    let resources = Object::from(dict! { "Shading" => dict! { "Sh0" => Object::reference(5) } });
+    let mut more = vec![(5, Object::from(axial_shading(coords, more)))];
+    more.extend(objects);
+    one_page(64, b"/Sh0 sh\n", resources, more)
+}
+
+/// Whether the pixel at `x` on the page's middle row is white.
+fn white_at(pix: &Pixmap, x: u32) -> bool {
+    pix.pixel_rgba8(x, 32) == Some([255, 255, 255, 255])
+}
+
+/// By PDFium's rules an axial shading's `/Coords` is read element by element,
+/// `0` past the array's end, and `/Extend`'s booleans in place, a reference
+/// `false`; by ISO's `/Coords` is exactly four numbers and `/Extend` two
+/// booleans, each through its references.
+#[test]
+fn an_axial_shadings_coords_and_extend_are_read_as_each_rules_read_them() {
+    // Three numbers: PDFium's fourth is 0, an axis from (0, 0) to (64, 0).
+    let three = axial(&[0, 0, 64], dict! {}, Vec::new());
+    let (pix, _) = render_by(&three, Rules::Pdfium);
+    assert!(!white_at(&pix, 32));
+    let (pix, _) = render_by(&three, Rules::Iso);
+    assert!(white_at(&pix, 32));
+
+    // An axis from 16 to 48, its start extended through a reference.
+    let extend = vec![Object::reference(6), Object::from(true)];
+    let extended = axial(
+        &[16, 0, 48, 0],
+        dict! { "Extend" => extend },
+        vec![(6, Object::from(true))],
+    );
+    let (pix, _) = render_by(&extended, Rules::Pdfium);
+    assert!(white_at(&pix, 4) && !white_at(&pix, 32) && !white_at(&pix, 60));
+    let (pix, _) = render_by(&extended, Rules::Iso);
+    assert!(!white_at(&pix, 4) && !white_at(&pix, 32) && !white_at(&pix, 60));
+}
+
+/// By PDFium's rules a shading's `/BBox` there that isn't four numbers is an
+/// empty box it's clipped to, and nothing is drawn; by ISO's it's no box, and
+/// the shading is drawn unclipped. (Painted by `sh`, the shading is drawn in
+/// the bounds the interpreter gives, which read its `/BBox` as PDFium does
+/// by either rules; so it's painted as a pattern's here.)
+#[test]
+fn a_shadings_box_of_five_numbers_draws_nothing_by_pdfiums_rules() {
+    let five = (0..5).map(Object::from).collect::<Vec<_>>();
+    let shading = axial_shading(&[0, 0, 64, 0], dict! { "BBox" => five });
+    let pattern = dict! { "PatternType" => 2, "Shading" => shading };
+    let resources = Object::from(dict! { "Pattern" => dict! { "P0" => Object::reference(5) } });
+    let content = b"/Pattern cs /P0 scn 0 0 64 64 re f\n";
+    let boxed = one_page(64, content, resources, vec![(5, Object::from(pattern))]);
+    let (pix, _) = render_by(&boxed, Rules::Pdfium);
+    assert!(white_at(&pix, 32));
+    let (pix, _) = render_by(&boxed, Rules::Iso);
+    assert!(!white_at(&pix, 32));
+}
+
+/// A free-form mesh's `/Decode` is exactly the numbers its coordinates and
+/// components take, by either rules: one longer draws nothing, as PDFium's
+/// mesh stream reads none.
+#[test]
+fn a_meshs_decode_of_another_length_draws_nothing() {
+    // One triangle over the page's lower left half, 8-bit flags,
+    // coordinates and components: red, green and blue at its corners.
+    let data = vec![
+        0, 0, 0, 255, 0, 0, //
+        0, 255, 0, 0, 255, 0, //
+        0, 0, 255, 0, 0, 255,
+    ];
+    let mesh = |decode: &[i64]| {
+        let shading = Stream::new(
+            dict! {
+                "ShadingType" => 4,
+                "ColorSpace" => Object::name("DeviceRGB"),
+                "BitsPerCoordinate" => 8,
+                "BitsPerComponent" => 8,
+                "BitsPerFlag" => 8,
+                "Decode" => decode.iter().map(|&n| Object::from(n)).collect::<Vec<_>>(),
+            },
+            data.clone(),
+        );
+        let resources =
+            Object::from(dict! { "Shading" => dict! { "Sh0" => Object::reference(5) } });
+        let content = b"q 64 0 0 64 0 0 cm /Sh0 sh Q\n";
+        one_page(64, content, resources, vec![(5, Object::from(shading))])
+    };
+    let exact = mesh(&[0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    let longer = mesh(&[0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let (pix, _) = render_by(&exact, rules);
+        assert!(!white_at(&pix, 8), "{rules:?}");
+        assert!(white_at(&pix, 56), "{rules:?}");
+        let (pix, _) = render_by(&longer, rules);
+        assert!(white_at(&pix, 8), "{rules:?}");
+    }
+}

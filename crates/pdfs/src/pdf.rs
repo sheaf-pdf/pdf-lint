@@ -1012,11 +1012,11 @@ impl<'a, S: ByteSource> Page<'a, S> {
 
     /// Its 2D page geometry ([`pdf_gfx::PageGeom`]): normalized `/MediaBox`,
     /// visible `/CropBox`, `/Rotate`, `/UserUnit`, optional `/BleedBox` /
-    /// `/TrimBox` / `/ArtBox`, and closed-form transforms between PageSpace and
-    /// ViewSpace.
+    /// `/TrimBox` / `/ArtBox` read by the file's rules ([`Pdf::rules`]), and
+    /// closed-form transforms between PageSpace and ViewSpace.
     #[must_use]
     pub fn geom(&self) -> pdf_gfx::PageGeom {
-        page::geom(&self.pdf.reading, self.page)
+        page::geom(&self.pdf.reading, self.page, self.pdf.rules)
     }
 
     /// Reads the page's `/Annots` array under the file's rules, within a
@@ -1532,7 +1532,7 @@ impl<S: ByteSource> crate::RenderedDoc for Pdf<S> {
                 page_count: tbl.len(),
             });
         };
-        Ok(page::geom(&self.reading, &p))
+        Ok(page::geom(&self.reading, &p, self.rules))
     }
 
     fn render_page(

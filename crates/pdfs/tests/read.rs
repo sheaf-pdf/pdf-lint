@@ -725,6 +725,31 @@ fn the_version_is_the_later_by_number() {
     assert_eq!(version("1.7", Some("2")), Some(Version::new(1, 7)));
 }
 
+/// A catalog's `/Version` is read by the file's rules: by PDFium's where it's
+/// written, as `FPDF_GetFileVersion` reads it, so one by reference is none and
+/// the header's version is the file's; by ISO 32000-2's through its chain of
+/// references.
+#[test]
+fn the_catalogs_version_is_read_by_the_files_rules() {
+    let mut root = catalog();
+    root.set("Version", r(10));
+    let more = [
+        (10, Body::from(r(11))),
+        (11, Body::from(Object::name("2.0"))),
+    ];
+    let file = file_of("1.4", &[dict! {}], &more, root);
+    let read = [
+        (Rules::Pdfium, Version::new(1, 4)),
+        (Rules::Iso, Version::new(2, 0)),
+    ];
+    for (rules, version) in read {
+        let mut options = Options::DEFAULT;
+        options.rules = rules;
+        let pdf = options.from_bytes(file.clone()).unwrap();
+        assert_eq!(pdf.version().unwrap(), Some(version), "{rules:?}");
+    }
+}
+
 /// What a file says of itself and claims, read typed; a date that doesn't
 /// read is told where it's written, and kept as its text.
 #[test]

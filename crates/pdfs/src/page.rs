@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use pdf_content_streams::{Concat, Join, Operations, ResCx};
 use pdf_fonts::{Font, Fonts, Shown};
+use pdf_objects::access;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Bounds, Budget};
-use pdf_objects::object::Value;
+use pdf_objects::limits::{Bounds, Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, Resolve, Streams, Triage, Unreadable};
+use pdf_objects::{Dict, Object, Resolve, Streams, Unreadable};
 use pdf_semantics::pages::{self, Inheritable};
 
 use crate::error::Error;
@@ -256,13 +256,27 @@ where
     O: Resolve<'o> + Streams + Copy,
 {
     phase!(DEBUG, "fonts");
+    // The resources and their `/Font` as PDFium reaches each (`GetDict` and
+    // `GetDictFor`: through two references, a stream's dictionary among them),
+    // quietly: the page names no font where one isn't there.
     let resources = page.attribute(Inheritable::Resources);
     let resources = match resources {
         Some(resources) => dictionary(objects, resources.written)?,
         None => None,
     };
-    let named = match resources.and_then(|resources| resources.get(b"Font")) {
-        Some(named) => dictionary(objects, named)?,
+    let named = match resources {
+        Some(resources) => {
+            let font = access::dict_for_with(
+                objects,
+                resources,
+                None,
+                b"Font",
+                Rules::Pdfium,
+                HOPS,
+                &mut (),
+            );
+            font?.map(|(named, _)| named)
+        }
         None => None,
     };
     let read = |(name, font): (&[u8], &'o Object)| NamedFont {
@@ -340,14 +354,18 @@ where
 
 /// Computes `page`'s 2D geometry ([`pdf_gfx::PageGeom`]): normalized
 /// `/MediaBox` and visible `/CropBox`, `/Rotate` quarter-turn, `/UserUnit`,
-/// optional `/BleedBox`, `/TrimBox`, and `/ArtBox` (resolving indirect array
-/// references via `objects`), and closed-form transforms between PageSpace and
-/// ViewSpace.
+/// optional `/BleedBox`, `/TrimBox`, and `/ArtBox` (read through `objects` by
+/// `rules`, [`PageGeom::with_page_boxes`](pdf_gfx::PageGeom::with_page_boxes)),
+/// and closed-form transforms between PageSpace and ViewSpace.
 #[must_use]
-pub fn geom<'o, O: Resolve<'o>>(objects: O, page: &pages::Page<'o>) -> pdf_gfx::PageGeom {
+pub fn geom<'o, O: Resolve<'o> + Copy>(
+    objects: O,
+    page: &pages::Page<'o>,
+    rules: Rules,
+) -> pdf_gfx::PageGeom {
     let base = pdf_gfx::PageGeom::from_page(page);
     match page.dict {
-        Some(dict) => base.with_page_boxes(objects, dict),
+        Some(dict) => base.with_page_boxes(objects, dict, rules),
         None => base,
     }
 }
@@ -898,22 +916,6 @@ fn dictionary<'o, O: Resolve<'o>>(
     objects: O,
     value: &'o Object,
 ) -> Result<Option<&'o Dict>, Unreadable> {
-    let mut value = value;
-    for _ in 0..2 {
-        let Value::Ref(id) = *value.value() else {
-            break;
-        };
-        value = match objects.resolve(id).map_err(Unreadable::triage) {
-            Ok(Some(object)) => object,
-            Ok(None) | Err(Triage::Damaged(_)) => return Ok(None),
-            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
-                return Err(unreadable);
-            }
-        };
-    }
-    Ok(match value.value() {
-        Value::Dict(dict) => Some(dict),
-        Value::Stream(stream) => Some(&stream.dict),
-        _ => None,
-    })
+    let read = access::dict_of_with(objects, value, None, Rules::Pdfium, HOPS, &mut ())?;
+    Ok(read.map(|(dict, _)| dict))
 }

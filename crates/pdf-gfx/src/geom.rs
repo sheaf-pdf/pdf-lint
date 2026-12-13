@@ -7,7 +7,9 @@
 //! `/Rotate`). [`PageGeom`] bridges both spaces without trigonometric rounding
 //! drift.
 
-use pdf_objects::{Dict, Object, Resolve};
+use pdf_objects::access;
+use pdf_objects::limits::HOPS;
+use pdf_objects::{Dict, Object, Resolve, Rules};
 use pdf_semantics::pages;
 
 /// A 2D point in PDF coordinates.
@@ -753,22 +755,52 @@ impl PageGeom {
     }
 
     /// Populates optional `/BleedBox`, `/TrimBox`, and `/ArtBox` (ISO 32000-2,
-    /// §14.11.2) from the page dictionary `page_dict`, resolving indirect
-    /// array references via `objects`.
+    /// §14.11.2) from the page dictionary `page_dict`'s own entries, read by
+    /// `rules`, each normalized:
+    ///
+    /// - [`Rules::Pdfium`]: as `FPDFPage_GetTrimBox` and its kin read one
+    ///   (`as of chromium/8152`): the array through one reference
+    ///   (`GetArrayFor`), and its first four elements as `GetFloatAt` reads
+    ///   each, `0` for what's no number and past the array's end.
+    /// - [`Rules::Iso`]: a rectangle, an array of exactly four numbers, each
+    ///   through its chain of references (7.3.10, 7.9.5).
     ///
     /// A box whose object doesn't read, for any reason, is none, as PDFium's
     /// `GetBox` reads one that doesn't load: none of the three is drawn by,
     /// and a page's geometry is had whatever they are.
     #[must_use]
-    pub fn with_page_boxes<'o>(mut self, objects: impl Resolve<'o>, page_dict: &'o Dict) -> Self {
+    pub fn with_page_boxes<'o>(
+        mut self,
+        objects: impl Resolve<'o> + Copy,
+        page_dict: &'o Dict,
+        rules: Rules,
+    ) -> Self {
         let box_for = |key: &[u8]| -> Option<Rect> {
-            let val = page_dict.get(key)?;
-            let resolved = match val.as_reference() {
-                // Quiet on purpose, as the doc says: none of these is drawn by.
-                Some(id) => objects.resolve(id).ok().flatten()?,
-                None => val,
+            // Quiet on purpose, as the doc says: none of these is drawn by.
+            let [a, b, c, d] = if rules == Rules::Iso {
+                let read = access::numbers_for_with::<4, _, _>(
+                    objects,
+                    page_dict,
+                    None,
+                    key,
+                    rules,
+                    HOPS,
+                    &mut (),
+                );
+                read.ok().flatten()?.map(|n| n as f32)
+            } else {
+                let read =
+                    access::array_for_with(objects, page_dict, None, key, rules, HOPS, &mut ());
+                let (items, owner, _) = read.ok().flatten()?;
+                let mut out = [0.0_f32; 4];
+                for (slot, item) in out.iter_mut().zip(items) {
+                    let read = access::f32_of_with(objects, item, owner, rules, HOPS, &mut ());
+                    *slot = read.ok().flatten().unwrap_or(0.0);
+                }
+                out
             };
-            Rect::from_pdf_array(resolved.as_array()?)
+            let rect = Rect::new(a, b, c, d);
+            rect.is_finite().then_some(rect)
         };
         self.bleed_box = box_for(b"BleedBox");
         self.trim_box = box_for(b"TrimBox");
@@ -871,5 +903,38 @@ mod tests {
             assert!((back.x - 35.0).abs() < 1e-3 && (back.y - 42.0).abs() < 1e-3);
         }
         assert!(Matrix::onto(Rect::new(5.0, 5.0, 5.0, 10.0), dst, Rotation::R0).is_none());
+    }
+
+    /// A page's `/TrimBox` and its kin read by PDFium's rules as
+    /// `FPDFPage_GetTrimBox` reads one, an array through one reference and
+    /// its first four elements, `0` for what's no number or isn't there; by
+    /// ISO's, a rectangle of exactly four numbers through their chains.
+    #[test]
+    fn a_pages_boxes_are_read_as_each_rules_read_them() {
+        use pdf_objects::{ObjectId, dict, resolve_fn};
+
+        let numbers = |ns: &[i64]| ns.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
+        let held: std::collections::BTreeMap<u32, Object> = [
+            (1, Object::from(numbers(&[0, 0, 50, 60]))),
+            (2, Object::reference(1)),
+            (3, Object::from(7)),
+        ]
+        .into_iter()
+        .collect();
+        let objects = resolve_fn(|id: ObjectId| held.get(&id.number));
+        let page = dict! {
+            "BleedBox" => numbers(&[0, 0, 50, 60, 70]),
+            "TrimBox" => vec![Object::from(10), Object::reference(3), Object::name("x")],
+            "ArtBox" => Object::reference(2),
+        };
+        let base = PageGeom::new(Rect::new(0.0, 0.0, 100.0, 100.0), None, Rotation::R0);
+        let pdfium = base.with_page_boxes(objects, &page, Rules::Pdfium);
+        assert_eq!(pdfium.bleed_box, Some(Rect::new(0.0, 0.0, 50.0, 60.0)));
+        assert_eq!(pdfium.trim_box, Some(Rect::new(0.0, 0.0, 10.0, 7.0)));
+        assert_eq!(pdfium.art_box, None);
+        let iso = base.with_page_boxes(objects, &page, Rules::Iso);
+        assert_eq!(iso.bleed_box, None);
+        assert_eq!(iso.trim_box, None);
+        assert_eq!(iso.art_box, Some(Rect::new(0.0, 0.0, 50.0, 60.0)));
     }
 }
