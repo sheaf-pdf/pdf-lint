@@ -311,7 +311,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
 
     /// The dictionary `value` is ([`access::dict_of_with`]): under PDFium's rules as
     /// its `GetDict` of a value's direct object reads it, a stream's among them, its
-    /// reference followed, and one more where that's to a reference, told
+    /// reference followed, and one more where that's to a reference, a third told
     /// [`Fault::Chained`]; under ISO 32000-2's a dictionary, through its chain of
     /// references.
     pub(crate) fn dict_of_value(&self, value: &'o Object) -> Option<&'o Dict> {

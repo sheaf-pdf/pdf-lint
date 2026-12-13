@@ -128,8 +128,8 @@ pub enum Fault {
     ProgramCapped,
     /// A reference to a reference (7.3.10), which ISO 32000-2 allows and PDFium
     /// follows only to a dictionary, or a number or a string in a value it has already
-    /// followed one to. Where it doesn't, what it leads to reads as none. Told under
-    /// PDFium's rules alone: ISO 32000-2's follow the chain.
+    /// followed one to. Told where it doesn't, what it leads to read as none: never of
+    /// one it follows. Told under PDFium's rules alone: ISO 32000-2's follow the chain.
     #[error("a reference to a reference")]
     Chained,
     /// A chain of references that meets `id` again (7.3.10): a loop, which names no

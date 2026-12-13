@@ -3905,13 +3905,11 @@ fn faults_are_told_where_they_are() {
         [Fault::ToUnicode]
     );
 
+    // A descriptor through two references is read, as `GetDictFor` reads one, and a
+    // reference followed is told nowhere.
     let once = pdf.add_object(Object::from(descriptor));
     let chained = with("FontDescriptor", once.into());
-    let placed = told(&pdf, &chained);
-    assert_eq!(
-        placed,
-        [(Place::new(Some(descriptor), None), Fault::Chained)]
-    );
+    assert_eq!(told(&pdf, &chained), []);
 
     let bad = pdf.add_object(dict! { "Ascent" => Object::text("a") });
     let mut font =

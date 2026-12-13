@@ -143,25 +143,6 @@ fn telling<S: Sink<Fault> + ?Sized>(
     })
 }
 
-/// `sink`, told `access`' faults as [`telling`] tells them, but for a
-/// reference to a reference, which a dictionary's read by PDFium's rules
-/// (`access::dict_for_with`, as `GetDictFor` reads it) follows once more and
-/// reads on from: where it's met, its place is kept in `chained`, for the
-/// reader to tell as its own wrong type only where no dictionary was read.
-fn telling_unchained<'s, S: Sink<Fault> + ?Sized>(
-    sink: &'s mut S,
-    wrong: Fault,
-    chained: &'s mut Option<Place>,
-) -> impl Sink<access::Fault> + 's {
-    map_sink(sink, move |at, fault| match fault {
-        access::Fault::Chained { .. } => {
-            *chained = Some(at);
-            None
-        }
-        fault => told(fault, Some(&wrong)).map(|fault| (at, fault)),
-    })
-}
-
 pub(crate) struct Reader<'s, R, S: ?Sized> {
     pub(crate) objects: R,
     pub(crate) rules: Rules,
@@ -309,8 +290,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
 
     /// `key`'s entry as a dictionary (`access::dict_for_with`): under
     /// [`Rules::Pdfium`] as `GetDictFor` reads it, through two references
-    /// and a stream's dictionary among them, the second reference told only
-    /// where no dictionary is read ([`telling_unchained`]).
+    /// and a stream's dictionary among them, a third told as the entry's
+    /// wrong type.
     pub(crate) fn dict_entry(
         &mut self,
         dict: &'o Dict,
@@ -318,18 +299,15 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         key: &'static str,
     ) -> Result<Option<access::DictAt<'o>>, Error> {
         let objects: &dyn Resolve<'o> = &self.objects;
-        let mut chained = None;
-        let found = {
-            let wrong = Fault::WrongType { key };
-            let mut sink = telling_unchained(&mut *self.sink, wrong, &mut chained);
-            access::dict_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)?
-        };
-        if found.is_none()
-            && let Some(at) = chained
-        {
-            self.sink.fault(at, Fault::WrongType { key });
-        }
-        Ok(found)
+        let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
+        Ok(access::dict_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            self.rules,
+            &mut sink,
+        )?)
     }
 
     /// `key`'s entry as an array (`access::array_for_with`), what isn't one

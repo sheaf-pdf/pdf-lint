@@ -802,9 +802,10 @@ fn a_widgets_own_max_len_is_read_under_pdfiums_rules_alone() {
         ]
     );
     // The widgets' entries read are told as any field's are: the real, the
-    // text, the field's own text, and each `null` read as 0 (a field's own,
-    // a parent's, one by reference, and the first widget's).
-    assert_eq!(faults, vec![Fault::WrongType { key: "MaxLen" }; 7]);
+    // text and the field's own text. A `null` read as 0 (a field's own, a
+    // parent's, one by reference, and the first widget's) is no value, as a
+    // reference to nothing is, and is told nowhere.
+    assert_eq!(faults, vec![Fault::WrongType { key: "MaxLen" }; 3]);
 
     // Under ISO 32000-2's rules, the field's own or an ancestor's alone.
     let (iso, faults) = read(Rules::Iso);

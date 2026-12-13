@@ -13,7 +13,8 @@
 //! - **Bounded reference following:** [`follow`]/[`follow_with`], [`follow_non_null`], and
 //!   [`follow_id`] follow a chain of references, as ISO 32000-2 reads a value (7.3.10), through
 //!   [`HOPS`] of them at most: a reference met again on the chain is a loop, the file's damage,
-//!   none and told ([`Fault::Loop`]); a chain of more is past the cap ([`Why::Capped`]). [`direct`]
+//!   none and told ([`Fault::Loop`]), however long, as far as [`LOOP_HOPS`] references; a chain of
+//!   more than [`HOPS`] that isn't one is past the cap ([`Why::Capped`]). [`direct`]
 //!   follows one (`CPDF_Object::GetDirect`), and [`entry_for_with`] gives a dictionary's entry as
 //!   the rules reach it, a `null` kept, for a reader that tells an entry held from one absent.
 //! - **Dual-mode typed extraction,** of a dictionary's entry by its key (`*_for`) and of a value
@@ -33,11 +34,12 @@
 //! `GetDictFor` follows two; a reader of those reads the element through [`direct_with`].
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use pdf_tokenizer::Rules;
 
 use crate::fault::{Place, Sink, quote};
-use crate::limits::HOPS;
+use crate::limits::{HOPS, LOOP_HOPS};
 use crate::object::{Dict, Object, ObjectId, Span, Str, Stream, Value};
 use crate::{Resolve, Triage, Unreadable, Why};
 
@@ -74,8 +76,9 @@ pub enum Fault {
         /// Identifier of the damaged indirect object.
         id: ObjectId,
     },
-    /// An indirect reference pointed to another indirect reference (`id`), which PDFium's
-    /// getters don't follow.
+    /// An indirect reference pointed to another indirect reference (`id`), which the reading by
+    /// PDFium's rules doesn't follow: its getters follow one reference, `GetDict` two
+    /// ([`dict_of_with`]). Never told of a reference that is followed.
     #[error("chained indirect reference through {id} R")]
     Chained {
         /// Identifier of the chained indirect reference target.
@@ -270,12 +273,10 @@ where
     resolve_triaged(objects, id, within, at, sink)
 }
 
-/// The references a chain has passed: as many as a caller lets it pass, on the stack up to
-/// [`HOPS`].
+/// The references a chain has passed, [`HOPS`] at most, on the stack.
 struct Passed {
     first: [ObjectId; HOPS],
     len: usize,
-    more: Vec<ObjectId>,
 }
 
 impl Passed {
@@ -283,19 +284,15 @@ impl Passed {
         Passed {
             first: [ObjectId::new(0, 0); HOPS],
             len: 0,
-            more: Vec::new(),
         }
     }
 
     fn holds(&self, id: ObjectId) -> bool {
-        self.first[..self.len.min(HOPS)].contains(&id) || self.more.contains(&id)
+        self.first[..self.len].contains(&id)
     }
 
     fn push(&mut self, id: ObjectId) {
-        match self.first.get_mut(self.len) {
-            Some(slot) => *slot = id,
-            None => self.more.push(id),
-        }
+        self.first[self.len] = id;
         self.len += 1;
     }
 }
@@ -306,8 +303,36 @@ fn past(id: ObjectId) -> Unreadable {
     Unreadable::new(id, Why::Capped, message)
 }
 
+/// Where a chain that has passed [`HOPS`] references, `passed`, and goes on to `id`, which it
+/// hasn't met, meets a reference again: the reference, and the object and span it's written at,
+/// or none where the chain ends, or reads no further, first. Read on
+/// quietly, a reference at a time, through [`LOOP_HOPS`] references in all, so that a loop is
+/// told apart from a chain past the cap however long it is; one that does neither within them is
+/// taken for a chain past the cap.
+fn looped<'o, R>(
+    objects: &R,
+    passed: &Passed,
+    mut id: ObjectId,
+) -> Option<(ObjectId, Option<ObjectId>, Option<Span>)>
+where
+    R: Resolve<'o> + ?Sized,
+{
+    let mut more = HashSet::new();
+    for _ in HOPS..LOOP_HOPS {
+        more.insert(id);
+        let next = objects.resolve(id).ok().flatten()?;
+        let (owner, at) = (Some(id), next.at());
+        id = next.as_reference()?;
+        if passed.holds(id) || more.contains(&id) {
+            return Some((id, owner, at));
+        }
+    }
+    None
+}
+
 /// Follows reference `id`, written at `at` in `owner`, and what it names on through its
-/// references: a chain, as ISO 32000-2 reads one (7.3.10), through [`HOPS`] references at most.
+/// references: a chain, as ISO 32000-2 reads one (7.3.10), through [`HOPS`] references at most;
+/// a reference met again a loop, however far past them it's met ([`looped`]).
 fn chase<'d, 'o: 'd, R, S>(
     objects: &R,
     mut id: ObjectId,
@@ -326,7 +351,11 @@ where
             return Ok(None);
         }
         if passed.len >= HOPS {
-            return Err(past(id));
+            let Some((met, owner, at)) = looped(objects, &passed, id) else {
+                return Err(past(id));
+            };
+            tell(sink, owner, at, Fault::Loop { id: met });
+            return Ok(None);
         }
         passed.push(id);
         let Some(next) = resolve_triaged(objects, id, owner, at, sink)? else {
@@ -452,14 +481,17 @@ pub fn follow<'o, R: Resolve<'o>>(
 ///
 /// Returns `Ok(None)` for a reference to no object, a damaged one, or a loop: a reference met
 /// again on the chain, which names no object, told at the reference met again in the object
-/// that holds it. A resolved [`Value::Null`] is returned as `Ok(Some(_))`; use
-/// [`follow_non_null_with`] to treat `null` as absent.
+/// that holds it. A loop of more than [`HOPS`] references is told so too, as far as
+/// [`LOOP_HOPS`]: past [`HOPS`] the chain is read on, quietly, only to tell which it is. A
+/// resolved [`Value::Null`] is returned as `Ok(Some(_))`; use [`follow_non_null_with`] to treat
+/// `null` as absent.
 ///
 /// # Errors
 ///
 /// Propagates non-recoverable [`Unreadable`] failures via [`Unreadable::triage`], and gives
 /// [`Why::Capped`] for a chain of more than [`HOPS`] distinct references, which ISO 32000-2
-/// allows and the cap doesn't read, naming the first reference past it.
+/// allows and the cap doesn't read, naming the first reference past it: one that ends, or
+/// doesn't read, past [`HOPS`], or that meets no reference again within [`LOOP_HOPS`].
 pub fn follow_with<'o, R, S>(
     objects: R,
     value: &'o Object,
@@ -652,10 +684,11 @@ where
 /// access faults to `sink`.
 ///
 /// - [`Rules::Pdfium`]: PDFium's `GetInteger` of an entry's value (`as of chromium/8152`), which
-///   is always some number: follows one reference, a dangling, damaged or chained one `0`;
-///   integers convert via [`pdfium_i32`] ([`Fault::OutOfRange`] outside `i32`); reals truncate
-///   toward zero via `f32` ([`Fault::WrongType`]); `true` is `1` and `false` and every other type
-///   `0` ([`Fault::WrongType`]).
+///   is always some number: follows one reference, a dangling, damaged or chained one `0`, and
+///   `null`, held or reached, `0` and untold, as a reference to nothing is; integers convert via
+///   [`pdfium_i32`] ([`Fault::OutOfRange`] outside `i32`); reals truncate toward zero via `f32`
+///   ([`Fault::WrongType`]); `true` is `1` and `false` and every other type `0`
+///   ([`Fault::WrongType`]).
 /// - [`Rules::Iso`]: follows the chain through up to [`HOPS`] references; `null`, a reference to no
 ///   object, a damaged one and a non-integer are none ([`Fault::WrongType`] or
 ///   [`Fault::OutOfRange`] where a value is there that isn't one).
@@ -710,6 +743,8 @@ where
     };
     let at = (reached.owner, reached.object.at());
     Ok(Some(match reached.object.value() {
+        // A `null` is no value, as a reference to nothing is (ISO 32000-2, 7.3.9).
+        Value::Null => 0,
         Value::Integer(n) => {
             if i32::try_from(*n).is_err() {
                 tell(sink, at.0, at.1, Fault::OutOfRange);
@@ -905,9 +940,10 @@ where
 ///
 /// Under [`Rules::Pdfium`], PDFium's `GetNumber` of an entry's value, as `GetFloatFor` and
 /// `GetFloatAt` read it (`as of chromium/8152`), which is always some number: one reference
-/// followed, and `0.0` for a dangling, damaged or chained one, and for a value that's no number
-/// ([`Fault::WrongType`]). Under [`Rules::Iso`], the chain through up to [`HOPS`] references, and
-/// none for `null`, a reference to nothing, or a non-number.
+/// followed, and `0.0` for a dangling, damaged or chained one and for `null`, held or reached,
+/// untold, and for a value that's no number ([`Fault::WrongType`]). Under [`Rules::Iso`], the
+/// chain through up to [`HOPS`] references, and none for `null`, a reference to nothing, or a
+/// non-number.
 ///
 /// # Errors
 ///
@@ -952,6 +988,8 @@ where
         return Ok(Some(0.0));
     };
     Ok(Some(match reached.object.value() {
+        // A `null` is no value, as a reference to nothing is (ISO 32000-2, 7.3.9).
+        Value::Null => 0.0,
         Value::Integer(n) => pdfium_f32(*n),
         Value::Real(r) => *r as f32,
         _ => {
@@ -1044,6 +1082,13 @@ where
 /// Resolves `value` (inside `within`) as a dictionary under `rules`, reporting access faults and
 /// stream-as-dict coercions to `sink`.
 ///
+/// - [`Rules::Iso`]: the chain through up to [`HOPS`] references to a dictionary; a stream is no
+///   dictionary ([`Fault::WrongType`]).
+/// - [`Rules::Pdfium`]: PDFium's `GetDict` of an entry's value, as `GetDictFor` reads it (`as of
+///   chromium/8152`): through two references, a third refused ([`Fault::Chained`]), and a stream's
+///   dictionary ([`Fault::StreamAsDict`]); a `null` none and untold. A reader of an array's
+///   element as `GetDictAt` reads it, one reference, reads it through [`direct_with`].
+///
 /// # Errors
 ///
 /// Propagates non-recoverable [`Unreadable`] failures.
@@ -1069,8 +1114,8 @@ where
     }
 
     // PDFium `GetDict` on a value's direct object (`as of chromium/8152`): follow 1 hop, and if
-    // that resolves to a second reference, follow 1 more hop (emitting `Fault::Chained`) while
-    // refusing a 3rd reference.
+    // that resolves to a second reference, follow 1 more hop, refusing a 3rd reference
+    // (`Fault::Chained`).
     let (target, owner) = match value.as_reference() {
         None => (value, within),
         Some(id1) => {
@@ -1080,7 +1125,6 @@ where
             match o1.as_reference() {
                 None => (o1, Some(id1)),
                 Some(id2) => {
-                    tell(sink, Some(id1), o1.at(), Fault::Chained { id: id2 });
                     let Some(o2) = resolve_triaged(&objects, id2, Some(id1), o1.at(), sink)? else {
                         return Ok(None);
                     };
@@ -1108,8 +1152,9 @@ where
     }
 }
 
-/// Reads `dict`'s `key` as a dictionary under `rules` (`GetDictFor`), reporting access faults to
-/// `sink`.
+/// Reads `dict`'s `key` as a dictionary under `rules`, reporting access faults to `sink`:
+/// [`dict_of_with`] of the entry (under [`Rules::Pdfium`] `GetDictFor`'s reading, through two
+/// references and a stream's dictionary), none where it's missing.
 ///
 /// # Errors
 ///
@@ -1355,33 +1400,22 @@ where
 }
 
 /// The error of a string a reader can't read without its password: `key`'s, where it's one, in
-/// the object `owner`, as the family's readers say it.
+/// the object `owner`, as the family's readers say it. Where the caller named no object (a
+/// dictionary read with no `within`, its string written in it), the message names none, and
+/// [`Unreadable::id`] is `0 0 R`, which no file's object is.
 fn locked(owner: Option<ObjectId>, key: Option<&[u8]>) -> Unreadable {
-    let id = owner.unwrap_or(ObjectId::new(0, 0));
+    let holder = match owner {
+        Some(id) => format!("{id} R"),
+        None => String::from("an object not named"),
+    };
     let message = match key {
         Some(key) => format!(
-            "{id} R holds /{} as ciphertext: it takes a password",
+            "{holder} holds /{} as ciphertext: it takes a password",
             quote(key)
         ),
-        None => format!("{id} R holds a string as ciphertext: it takes a password"),
+        None => format!("{holder} holds a string as ciphertext: it takes a password"),
     };
-    Unreadable::new(id, Why::Locked, message)
-}
-
-/// Reads `dict`'s `key` as a byte string (either [`Value::Name`] or unencrypted [`Value::String`])
-/// under `rules`, without collecting faults.
-///
-/// # Errors
-///
-/// Returns [`Unreadable`] with [`Why::Locked`] if the resolved value is an encrypted string
-/// ([`Str::Encrypted`]), or propagates non-recoverable resolver failures.
-pub fn byte_string_for<'o, R: Resolve<'o>>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-    rules: Rules,
-) -> Result<Option<Cow<'o, [u8]>>, Unreadable> {
-    byte_string_for_with(objects, dict, None, key, rules, &mut ())
+    Unreadable::new(owner.unwrap_or(ObjectId::new(0, 0)), Why::Locked, message)
 }
 
 /// Reads `dict`'s `key` as a byte string under `rules`, reporting access faults to `sink`:
@@ -1390,8 +1424,8 @@ pub fn byte_string_for<'o, R: Resolve<'o>>(
 /// # Errors
 ///
 /// Returns [`Unreadable`] with [`Why::Locked`] if the resolved value is an encrypted string
-/// ([`Str::Encrypted`]), saying the object that holds it and `key`, or propagates
-/// non-recoverable resolver failures.
+/// ([`Str::Encrypted`]), saying the object that holds it (`within`, where it's written in
+/// `dict`) and `key`, or propagates non-recoverable resolver failures.
 pub fn byte_string_for_with<'o, R, S>(
     objects: R,
     dict: &'o Dict,
@@ -1474,8 +1508,8 @@ where
 /// # Errors
 ///
 /// Returns [`Unreadable`] with [`Why::Locked`] if the resolved value is an encrypted string
-/// ([`Str::Encrypted`]), saying the object that holds it and `key`, or propagates
-/// non-recoverable resolver failures.
+/// ([`Str::Encrypted`]), saying the object that holds it (`within`, where it's written in
+/// `dict`) and `key`, or propagates non-recoverable resolver failures.
 pub fn string_for_with<'o, R, S>(
     objects: R,
     dict: &'o Dict,

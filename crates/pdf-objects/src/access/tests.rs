@@ -196,8 +196,9 @@ fn integer_for_reads_each_class_by_each_rules() {
         ("True", Ok(1), &[WrongType]),
         ("TrueRef", Ok(1), &[WrongType]),
         ("False", Ok(0), &[WrongType]),
-        ("Null", Ok(0), &[WrongType]),
-        ("NullRef", Ok(0), &[WrongType]),
+        // A `null`, held or reached, is no value, as a reference to nothing is: untold.
+        ("Null", Ok(0), &[]),
+        ("NullRef", Ok(0), &[]),
         ("Wrap32", Ok(-1), &[OutOfRange]),
         ("Past32", Ok(0), &[OutOfRange]),
         ("PastI32Real", Ok(i32::MAX), &[WrongType]),
@@ -244,7 +245,7 @@ fn the_other_numbers_read_each_class_by_each_rules() {
             ("Wrap32", Ok(Some(-1)), &[OutOfRange]),
             ("Chained", Ok(Some(0)), &[Chained]),
             ("Real", Ok(Some(3)), &[WrongType]),
-            ("Null", Ok(Some(0)), &[WrongType]),
+            ("Null", Ok(Some(0)), &[]),
             ("Missing", Ok(None), &[]),
         ],
         i64s(Rules::Pdfium),
@@ -311,7 +312,7 @@ fn the_other_numbers_read_each_class_by_each_rules() {
         &[
             ("Real", Ok(3.9), &[]),
             ("Chained", Ok(0.0), &[Chained]),
-            ("Null", Ok(0.0), &[WrongType]),
+            ("Null", Ok(0.0), &[]),
             ("Name", Ok(0.0), &[WrongType]),
             ("True", Ok(0.0), &[WrongType]),
             ("Dangling", Ok(0.0), &[]),
@@ -445,9 +446,9 @@ fn a_byte_string_is_a_numbers_text_by_pdfiums_rules() {
         strings(Rules::Pdfium),
     );
     // What's written is borrowed; what's made is owned.
-    let name = byte_string_for(store, d, b"Name", Rules::Pdfium).unwrap();
+    let name = byte_string_for_with(store, d, None, b"Name", Rules::Pdfium, &mut ()).unwrap();
     assert!(matches!(name, Some(Cow::Borrowed(b"Hi"))));
-    let real = byte_string_for(store, d, b"Real", Rules::Pdfium).unwrap();
+    let real = byte_string_for_with(store, d, None, b"Real", Rules::Pdfium, &mut ()).unwrap();
     assert!(matches!(real, Some(Cow::Owned(_))));
 }
 
@@ -526,6 +527,17 @@ fn an_encrypted_string_is_locked_and_its_error_names_its_key() {
                 "18 0 R holds /SecretRef as ciphertext: it takes a password"
             );
         }
+        // A string written in a dictionary whose object isn't named names no object.
+        let unnamed = byte_string_for_with(store, &entries, None, b"Secret", rules, &mut ());
+        let unnamed = unnamed.unwrap_err();
+        assert_eq!(
+            (unnamed.why, unnamed.id),
+            (Why::Locked, ObjectId::new(0, 0))
+        );
+        assert_eq!(
+            &*unnamed.message,
+            "an object not named holds /Secret as ciphertext: it takes a password"
+        );
         let value = Object::reference(18);
         let of = string_of_with(store, &value, None, rules, &mut ()).unwrap_err();
         assert_eq!(
@@ -567,8 +579,8 @@ fn dictionaries_arrays_and_streams_read_each_class_by_each_rules() {
         Rules::Pdfium,
         &[
             ("Dict", Ok(Some((k42.clone(), Some(id(16))))), &[]),
-            // Two references, as `GetDictFor` follows them; a third is refused.
-            ("DictChained", Ok(None), &[Chained, Chained]),
+            // Two references, as `GetDictFor` follows them, untold; a third is refused, told.
+            ("DictChained", Ok(None), &[Chained]),
             (
                 "Stream",
                 Ok(Some((k42.clone(), Some(id(15))))),
@@ -576,7 +588,7 @@ fn dictionaries_arrays_and_streams_read_each_class_by_each_rules() {
             ),
             ("Int", Ok(None), &[WrongType]),
             ("Null", Ok(None), &[]),
-            ("Loop", Ok(None), &[Chained, Chained]),
+            ("Loop", Ok(None), &[Chained]),
         ],
         dicts(Rules::Pdfium),
     );
@@ -685,7 +697,7 @@ fn an_array_of_n_numbers_is_exactly_n_by_each_rules() {
             ("BoxRef", Ok(Some([1.0, 2.0, 3.0, 4.0])), &[]),
             ("BoxF32", Ok(Some([0.0, 0.0, 16_777_216.0, 1.0])), &[]),
             ("BoxName", Ok(Some([0.0, 0.0, 0.0, 100.0])), &[WrongType]),
-            ("BoxNull", Ok(Some([0.0, 0.0, 0.0, 100.0])), &[WrongType]),
+            ("BoxNull", Ok(Some([0.0, 0.0, 0.0, 100.0])), &[]),
             ("BoxDangling", Ok(Some([0.0, 0.0, 0.0, 100.0])), &[]),
             ("BoxShort", Ok(None), &[WrongType]),
             ("BoxLong", Ok(None), &[WrongType]),
@@ -824,21 +836,49 @@ fn a_loop_is_told_apart_from_a_chain_past_the_cap() {
         faults,
         [(Place::new(Some(id(40)), None), Fault::Loop { id: id(40) })]
     );
-    // A loop longer than the cap is past it before it's met again.
-    let mut objects = BTreeMap::new();
-    for n in 0..40 {
-        objects.insert(id(500 + n), Object::reference(500 + (n + 1) % 40));
-    }
+    // A loop within the cap is met again, and is a loop.
     let start = Object::reference(500);
-    assert_eq!(follow(&objects, &start).unwrap_err().why, Why::Capped);
-    // One within it is met again, and is a loop.
-    let mut objects = BTreeMap::new();
-    for n in 0..20 {
-        objects.insert(id(500 + n), Object::reference(500 + (n + 1) % 20));
-    }
-    let (got, faults) = both(|sink| follow_with(&objects, &start, None, sink));
+    let ring = |len: u32, into: u32| -> BTreeMap<ObjectId, Object> {
+        let mut objects = BTreeMap::new();
+        for n in 0..len {
+            let next = if n + 1 < len { n + 1 } else { into };
+            objects.insert(id(500 + n), Object::reference(500 + next));
+        }
+        objects
+    };
+    let objects = ring(20, 0);
+    let (got, faults) = both(|sink| follow_with(&objects, &start, Some(D), sink));
     assert_eq!(got, Ok(None));
-    assert_eq!(kinds(&faults), [Loop]);
+    assert_eq!(
+        faults,
+        [(Place::new(Some(id(519)), None), Fault::Loop { id: id(500) })]
+    );
+    // So is one longer than the cap, read on past it only to tell which it is, as far as
+    // `LOOP_HOPS`, wherever on the chain it closes: the reference met again is told.
+    for (len, into) in [(HOPS as u32 + 1, 0), (40, 0), (40, 5), (200, 150)] {
+        let objects = ring(len, into);
+        let (got, faults) = both(|sink| follow_with(&objects, &start, Some(D), sink));
+        assert_eq!(got, Ok(None), "{len} into {into}");
+        let met = (
+            Place::new(Some(id(500 + len - 1)), None),
+            Fault::Loop { id: id(500 + into) },
+        );
+        assert_eq!(faults, [met], "{len} into {into}");
+    }
+    let last = LOOP_HOPS as u32;
+    let objects = ring(last, 0);
+    let (got, _) = both(|sink| follow_with(&objects, &start, None, sink));
+    assert_eq!(got, Ok(None));
+    // A chain past the cap that ends, doesn't read, or meets nothing again within `LOOP_HOPS`
+    // is the cap's, named at the first reference past it.
+    let mut ends = ring(40, 0);
+    ends.insert(id(539), Object::from(1));
+    let mut dangles = ring(40, 0);
+    dangles.insert(id(539), Object::reference(999));
+    for objects in [ends, dangles, ring(last + 1, 0)] {
+        let error = follow_with(&objects, &start, None, &mut ()).unwrap_err();
+        assert_eq!((error.why, error.id), (Why::Capped, id(532)));
+    }
 }
 
 #[test]
@@ -1172,7 +1212,8 @@ fn dict_of_implements_iso_vs_pdfium_get_dict() {
         (ObjectId::new(4, 0), Object::from(stream)),
     ]);
 
-    // Plain dict at 2 hops: both ISO and PDFium GetDict accept it; PDFium reports Chained.
+    // Plain dict at 2 hops: both ISO and PDFium GetDict accept it, and nothing is told: a
+    // reference followed is no fault.
     let mut faults = Vec::new();
     let ref2 = Object::reference(2);
     let got = dict_of_with(&store, &ref2, None, Rules::Pdfium, &mut faults)
@@ -1180,15 +1221,7 @@ fn dict_of_implements_iso_vs_pdfium_get_dict() {
         .unwrap();
     assert_eq!(got.0, &inner);
     assert_eq!(got.1, Some(ObjectId::new(1, 0)));
-    assert_eq!(
-        faults,
-        vec![(
-            Place::new(Some(ObjectId::new(2, 0)), None),
-            Fault::Chained {
-                id: ObjectId::new(1, 0)
-            }
-        )]
-    );
+    assert_eq!(faults, vec![]);
 
     // 3 hops: ISO follows it, PDFium GetDict stops at 2 hops.
     let ref3 = Object::reference(3);

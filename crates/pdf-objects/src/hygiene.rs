@@ -40,7 +40,7 @@ fn locked_under(key: &[u8]) -> Unreadable {
         Object::new(crate::object::Value::String(encrypted, None)),
     );
     let nothing = std::collections::BTreeMap::<ObjectId, Object>::new();
-    let read = access::byte_string_for(&nothing, &dict, key, Rules::Iso);
+    let read = access::byte_string_for_with(&nothing, &dict, None, key, Rules::Iso, &mut ());
     read.expect_err("an encrypted string is locked")
 }
 

@@ -317,25 +317,6 @@ pub(crate) fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok(reached.map(|reached| (reached.object, reached.owner)))
 }
 
-/// `sink`, told `access`' faults as [`telling`] tells them, but for a
-/// reference to a reference, which a dictionary's read by PDFium's rules
-/// (`access::dict_for_with`, as `GetDictFor` reads it) follows once more and
-/// reads on from: where it's met, its place is kept in `chained`, for the
-/// reader to tell as `wrong` only where no dictionary was read.
-fn telling_unchained<'s, S: Sink<Fault> + ?Sized>(
-    sink: &'s mut S,
-    wrong: Fault,
-    chained: &'s mut Option<Place>,
-) -> impl Sink<access::Fault> + 's {
-    map_sink(sink, move |at, fault| match fault {
-        access::Fault::Chained { .. } => {
-            *chained = Some(at);
-            None
-        }
-        fault => told(fault, Some(&wrong)).map(|fault| (at, fault)),
-    })
-}
-
 /// The entries of a dictionary in object `within`, each read through
 /// `access`' accessor for its type under `rules`, through [`HOPS`]
 /// references: by ISO's rules its chain, by PDFium's as PDFium's getter for
@@ -452,7 +433,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
 
     /// `key` as a dictionary (`access::dict_for_with`; `GetDictFor`, two
     /// references and a stream's dictionary), and the object it's in; a
-    /// second reference told as `wrong` only where no dictionary is read.
+    /// third reference told as `wrong`.
     pub(crate) fn dict(
         &mut self,
         dict: &'o Dict,
@@ -460,19 +441,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
         key: &str,
         wrong: Fault,
     ) -> Result<Option<access::DictAt<'o>>, Unreadable> {
-        let (mut chained, rules) = (None, self.rules);
-        let read = {
-            let mut sink = telling_unchained(&mut *self.sink, wrong, &mut chained);
-            let objects = ByRef(&self.objects);
-            access::dict_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)?
-        };
-        if read.is_none()
-            && let Some(at) = chained
-            && self.sink.wants()
-        {
-            self.sink.fault(at, wrong);
-        }
-        Ok(read)
+        let rules = self.rules;
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        access::dict_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
     }
 
     /// `value`, written in `within`, as a dictionary
@@ -483,18 +455,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
         within: Option<ObjectId>,
         wrong: Fault,
     ) -> Result<Option<access::DictAt<'o>>, Unreadable> {
-        let (mut chained, rules) = (None, self.rules);
-        let read = {
-            let mut sink = telling_unchained(&mut *self.sink, wrong, &mut chained);
-            access::dict_of_with(ByRef(&self.objects), value, within, rules, &mut sink)?
-        };
-        if read.is_none()
-            && let Some(at) = chained
-            && self.sink.wants()
-        {
-            self.sink.fault(at, wrong);
-        }
-        Ok(read)
+        let rules = self.rules;
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        access::dict_of_with(ByRef(&self.objects), value, within, rules, &mut sink)
     }
 
     /// `key` as an array (`access::array_for_with`; `GetArrayFor`, one
