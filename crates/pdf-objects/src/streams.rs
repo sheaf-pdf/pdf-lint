@@ -401,7 +401,9 @@ pub fn expand_filter_name(name: &[u8]) -> &[u8] {
 /// # Errors
 ///
 /// Returns [`FilterChainError::Resolve`] if [`Resolve::resolve`] fails, or
-/// [`FilterChainError::Unfiltered`] if `/Filter` or `/DecodeParms` is malformed.
+/// [`FilterChainError::Unfiltered`] if `/Filter` or `/DecodeParms` is malformed, or reached
+/// through a chain of more references than [`HOPS`] ([`Unfiltered::Chain`]: the reader's cap,
+/// not the file's damage, which a caller says as [`Why::Capped`]).
 pub fn parse_filter_chain<'o, R: Resolve<'o> + Copy>(
     objects: R,
     dict: &'o Dict,
@@ -434,7 +436,9 @@ pub fn parse_filter_chain<'o, R: Resolve<'o> + Copy>(
 /// # Errors
 ///
 /// Returns [`FilterChainError::Resolve`] if `resolve` returns `Err`, or
-/// [`FilterChainError::Unfiltered`] if `/Filter` or `/DecodeParms` is malformed.
+/// [`FilterChainError::Unfiltered`] if `/Filter` or `/DecodeParms` is malformed, or reached
+/// through a chain of more references than [`HOPS`] ([`Unfiltered::Chain`]: the reader's cap,
+/// not the file's damage, which a caller says as [`Why::Capped`]).
 pub fn parse_filter_chain_with<'a, E>(
     dict: &'a Dict,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,

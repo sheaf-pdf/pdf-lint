@@ -565,7 +565,11 @@ pub fn document(file: &[u8], options: &Options<'_>) -> Document {
 /// What the reader doesn't take of them ([`Unfiltered`]): a `/Filter`
 /// that isn't a name or an array of names, more than 25 of them
 /// ([`FILTERS`]), a filter it doesn't decode, `/DecodeParms` it can't
-/// take, or a reference where no `resolve` follows one.
+/// take, or a reference where no `resolve` follows one; or one reached
+/// through a chain of more references than
+/// [`HOPS`](pdf_objects::limits::HOPS) ([`Unfiltered::Chain`]), the
+/// reader's cap and not the file's damage, which a reading says as
+/// [`Why::Capped`](pdf_objects::Why::Capped).
 pub fn filters<'o>(
     dict: &'o Dict,
     resolve: Option<&dyn Resolve<'o>>,
@@ -634,7 +638,10 @@ pub(crate) fn quiet<'o, R: Resolve<'o> + ?Sized>(resolve: &R, id: ObjectId) -> O
 ///
 /// Returns [`Unfiltered`] if `/Filter` is not a name or array of names, lists more than
 /// [`FILTERS`] entries, pairs with a mismatched `/DecodeParms` array length, supplies invalid
-/// parameters to a leading standard filter, or holds a reference when `resolve` is `None`.
+/// parameters to a leading standard filter, or holds a reference when `resolve` is `None`; or
+/// reaches one through a chain of more references than [`HOPS`](pdf_objects::limits::HOPS)
+/// ([`Unfiltered::Chain`]), the reader's cap and not the file's damage, which a reading says
+/// as [`Why::Capped`](pdf_objects::Why::Capped).
 pub fn filter_chain<'o>(
     dict: &'o Dict,
     resolve: Option<&dyn Resolve<'o>>,

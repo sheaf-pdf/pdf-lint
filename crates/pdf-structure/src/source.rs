@@ -3785,8 +3785,8 @@ pub(crate) mod tests {
         assert_eq!(doc.new_id(), ObjectId::new(3, 0));
     }
 
-    /// A chain of [`HOPS`](pdf_objects::limits::HOPS) references is followed to the object it ends at;
-    /// one more reference is past the cap, and none.
+    /// A chain of [`HOPS`](pdf_objects::limits::HOPS) references is followed to the object it ends
+    /// at; one more reference is past the cap, and none.
     #[test]
     fn a_chain_of_hops_references_ends_and_one_more_is_none() {
         let most = u32::try_from(HOPS).unwrap();
@@ -3809,9 +3809,10 @@ pub(crate) mod tests {
     }
 
     /// A reference followed to the object its chain ends at, as many as
-    /// [`HOPS`](pdf_objects::limits::HOPS) of them, and none where one names an object that isn't there or
-    /// doesn't read, or the chain loops; a dictionary through references,
-    /// a stream's too, to read and to change; and the catalog.
+    /// [`HOPS`](pdf_objects::limits::HOPS) of them, and none where one
+    /// names an object that isn't there or doesn't read, or the chain
+    /// loops; a dictionary through references, a stream's too, to read
+    /// and to change; and the catalog.
     #[test]
     fn references_are_followed_to_the_object_a_chain_ends_at() {
         let file = pdf_fixtures::fixture::assembled(

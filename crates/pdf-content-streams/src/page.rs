@@ -703,10 +703,10 @@ impl Join {
 /// a reference once ([`access::direct`]), so a reference to another
 /// reference names none; ISO 32000-2 follows a chain of them to its end
 /// (7.3.10; [`access::follow_with`]), so one on a loop names none, and one
-/// past [`HOPS`](pdf_objects::limits::HOPS) is the `Err`. A reference to nothing, or to an object that
-/// doesn't read for the file's own damage, names none under either. What
-/// names none is no stream, as what names something else is. Nothing is
-/// told: the lister tells no fault.
+/// past [`HOPS`](pdf_objects::limits::HOPS) is the `Err`. A reference to
+/// nothing, or to an object that doesn't read for the file's own damage,
+/// names none under either. What names none is no stream, as what names
+/// something else is. Nothing is told: the lister tells no fault.
 fn named<'o, O: Resolve<'o>>(
     objects: &O,
     value: &'o Object,

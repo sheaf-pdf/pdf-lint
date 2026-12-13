@@ -526,8 +526,8 @@ mod tests {
 
     /// A stream's own `/Crypt` filter, and the `/Name` its parameters give
     /// it, are each found through a chain of as many references as
-    /// [`HOPS`](pdf_objects::limits::HOPS); a chain of one more, past the reader's cap, reads as none,
-    /// as what it names isn't known.
+    /// [`HOPS`](pdf_objects::limits::HOPS); a chain of one more, past the
+    /// reader's cap, reads as none, as what it names isn't known.
     #[test]
     fn a_crypt_filter_is_followed_through_a_chain_of_hops_references() {
         // Object 1 refers to 2, and so on, `references` in all from a

@@ -1110,10 +1110,11 @@ const CHAINED: u32 = u32::MAX - 4096;
 /// its first [`ACCESSED`] keys and one it doesn't hold), read through objects that hold it at a
 /// number `seed` gives, each reference in it given an object of a kind `seed` picks (the object,
 /// a reference to the reference, a chain to the object as long as `seed` makes it, one past
-/// [`HOPS`] among them, an object the file damaged, one behind a password, none, a number), under
-/// both rules: no panic; the same answer told to a sink as to `&mut ()`; each fault and error one
-/// line; what's reached no reference, through no more than [`HOPS`] references, and through one
-/// at most by PDFium's rules where its getters follow one;
+/// [`HOPS`] among them, a loop of references as long as `seed` makes it, an object the file
+/// damaged, one behind a password, none, a number), under both rules: no panic; the same answer
+/// told to a sink as to `&mut ()`; each fault and error one line; what's reached no reference,
+/// through no more than [`HOPS`] references, and through one at most by PDFium's rules where its
+/// getters follow one; a loop, however long, none and a loop told, never the cap;
 /// an integer and a number always some by PDFium's rules; and an array of numbers exactly as long
 /// as asked.
 pub fn accessed(object: &Object, seed: u16) {
@@ -1125,11 +1126,12 @@ pub fn accessed(object: &Object, seed: u16) {
     let mut found = Vec::new();
     references(object, &mut found);
     let mut next = CHAINED;
+    let mut looped = Vec::new();
     for (i, &id) in found.iter().enumerate().take(64) {
         if id == at || reads.objects.contains_key(&id) || reads.unread.contains_key(&id) {
             continue;
         }
-        let pick = (usize::from(seed) + i) % 7;
+        let pick = (usize::from(seed) + i) % 8;
         let made = match pick {
             0 => Some(Object::from(at)),
             1 => Some(Object::from(id)),
@@ -1156,6 +1158,22 @@ pub fn accessed(object: &Object, seed: u16) {
                 None
             }
             5 => Some(Object::from(i64::from(seed) - 7)),
+            6 => {
+                // A loop of references back to the reference, as long as the seed makes it:
+                // past `HOPS` from 32 on.
+                let long = (usize::from(seed) % 80) as u32;
+                let mut from = id;
+                for _ in 0..long {
+                    reads
+                        .objects
+                        .insert(from, Object::from(ObjectId::new(next, 0)));
+                    from = ObjectId::new(next, 0);
+                    next = next.wrapping_add(1);
+                }
+                reads.objects.insert(from, Object::from(id));
+                looped.push(id);
+                None
+            }
             _ => None,
         };
         if let Some(made) = made {
@@ -1200,6 +1218,18 @@ pub fn accessed(object: &Object, seed: u16) {
         alike(|sink| access::resolve_with(&reads, id, Some(at), None, sink));
         let reached = told_alike(|sink| access::follow_id_with(reads, id, sink));
         reached_within(reached, HOPS);
+    }
+    // A loop, however far past `HOPS` it's met again, names no object: none, and a loop told,
+    // never the cap.
+    for &id in looped.iter().take(ACCESSED) {
+        let mut faults: Vec<(crate::fault::Place, access::Fault)> = Vec::new();
+        let reached = access::follow_id_with(reads, id, &mut faults);
+        assert!(matches!(reached, Ok(None)), "{id} on a loop: {reached:?}");
+        let told = faults.iter().map(|(_, fault)| fault.kind());
+        assert!(
+            told.eq([access::FaultKind::Loop]),
+            "{id} on a loop: {faults:?}"
+        );
     }
 }
 

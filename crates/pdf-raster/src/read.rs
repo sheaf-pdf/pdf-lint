@@ -9,9 +9,9 @@
 //! Each read is quiet: what one doesn't find is drawn without, and the fault
 //! the render tells is the one that says what wasn't drawn
 //! ([`Fault::InvalidPattern`](crate::Fault::InvalidPattern),
-//! [`Fault::InvalidShading`](crate::Fault::InvalidShading)), as it was; a
-//! reference to an object the file damaged reads as none, by the read triage,
-//! and any other reason an object doesn't read is the `Err`.
+//! [`Fault::InvalidShading`](crate::Fault::InvalidShading)); a reference to
+//! an object the file damaged reads as none, by the read triage, and any
+//! other reason an object doesn't read is the `Err`.
 
 use pdf_objects::access;
 use pdf_objects::{Dict, Object, Resolve, Rules, Unreadable};

@@ -99,11 +99,12 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 ///
 /// Each of the form, its default resources and their font dictionary is
 /// changed where it is: in the object a chain of references to it names
-/// ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), that object changed and put back whole, so
-/// whatever else holds it sees the font too; else in its entry, put back in
-/// the one above it, the catalog last. One that's missing, no dictionary,
-/// one the file damaged, or a loop of references is a new one where it was,
-/// a new form with no fields. Nothing is changed where the font is there under the name
+/// ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), that object
+/// changed and put back whole, so whatever else holds it sees the font
+/// too; else in its entry, put back in the one above it, the catalog
+/// last. One that's missing, no dictionary, one the file damaged, or a
+/// loop of references is a new one where it was, a new form with no
+/// fields. Nothing is changed where the font is there under the name
 /// already. Everything is read before the first put.
 ///
 /// ```
@@ -149,9 +150,9 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 /// [`Error::Unreadable`] where it, or an object on the chain of the form, its
 /// default resources or their font dictionary, doesn't read for the caller's
 /// reason ([`Unreadable::triage`]): past a limit or a cap (a chain of more
-/// than [`HOPS`](pdf_objects::limits::HOPS) references among them), behind a password, through a filter
-/// not taken, or whose source didn't give its bytes, which is never read as
-/// none.
+/// than [`HOPS`](pdf_objects::limits::HOPS) references among them), behind a
+/// password, through a filter not taken, or whose source didn't give its
+/// bytes, which is never read as none.
 pub fn register<S: ObjectStore + ?Sized>(
     store: &mut S,
     catalog: ObjectId,

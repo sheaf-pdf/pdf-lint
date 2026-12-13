@@ -530,10 +530,11 @@ fn parted<'a>(
 
 /// The page tree's root, as `catalog`'s `/Pages` leads to it through its
 /// chain of references, as ISO 32000-2 reads a value (7.3.10), through
-/// [`HOPS`](pdf_objects::limits::HOPS) of them at most ([`access::follow`]): the number of the last,
-/// none where it's written in place, and the root. None where one names
-/// what the file hasn't or what doesn't read, a loop of them, or a chain
-/// past [`HOPS`](pdf_objects::limits::HOPS).
+/// [`HOPS`](pdf_objects::limits::HOPS) of them at most
+/// ([`access::follow`]): the number of the last, none where it's written
+/// in place, and the root. None where one names what the file hasn't or
+/// what doesn't read, a loop of them, or a chain past
+/// [`HOPS`](pdf_objects::limits::HOPS).
 fn root<'a>(source: &'a dyn Source, catalog: &'a Dict) -> Option<(Option<ObjectId>, &'a Object)> {
     let reached = access::follow(source, catalog.get(b"Pages")?)
         .ok()

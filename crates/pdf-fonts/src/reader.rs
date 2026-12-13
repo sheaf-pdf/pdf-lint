@@ -49,8 +49,8 @@ pub(crate) fn told(at: Place, fault: access::Fault) -> Option<(Place, Fault)> {
 ///
 /// What it reads of the file it reads through `pdf_objects::access`, by its rules:
 /// under ISO 32000-2's, each value through its chain of references (7.3.10), as far
-/// as [`HOPS`](pdf_objects::limits::HOPS), and of the type ISO 32000-2 gives it; under PDFium's, as the getter
-/// PDFium reads it with reads it.
+/// as [`HOPS`](pdf_objects::limits::HOPS), and of the type ISO 32000-2 gives it;
+/// under PDFium's, as the getter PDFium reads it with reads it.
 pub(crate) struct Reader<'c, O, S: ?Sized> {
     objects: O,
     pub(crate) rules: Rules,

@@ -84,12 +84,13 @@ impl FormKind {
     ///   counts only as the boolean `true` written in the catalog itself,
     ///   not one reached by reference.
     /// - [`Rules::Iso`]: `/AcroForm` is read through its chain of
-    ///   references, a dictionary and not a stream's. `/XFA` counts where it is, or refers to, a stream or an
-    ///   array, the two types the entry has (ISO 32000-2 §12.7.3, Table
-    ///   224). One that is `null`, or a reference to `null` or to no object,
-    ///   is no entry (§7.3.9, §7.3.10); one of another type is none either,
-    ///   and a [`Fault::WrongType`]. `/NeedsRendering` is read through a
-    ///   reference as any entry is, and is true only as a boolean.
+    ///   references, a dictionary and not a stream's. `/XFA` counts where it
+    ///   is, or refers to, a stream or an array, the two types the entry has
+    ///   (ISO 32000-2 §12.7.3, Table 224). One that is `null`, or a
+    ///   reference to `null` or to no object, is no entry (§7.3.9, §7.3.10);
+    ///   one of another type is none either, and a [`Fault::WrongType`].
+    ///   `/NeedsRendering` is read through a reference as any entry is, and
+    ///   is true only as a boolean.
     ///
     /// By either, the last of an entry written twice is the one read.
     ///

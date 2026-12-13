@@ -123,11 +123,11 @@ impl ResourceNeeds {
     /// written: its resource written into `store` once through `written` ([`Res::object_in`]),
     /// and bound under its name in its category. `resources` and each category a need goes in
     /// are copied first where they're given by reference, the dictionary a chain of references
-    /// names read through `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), so that a dictionary other pages
-    /// share is never changed: `resources` becomes a dictionary of its own. A value that's no
-    /// dictionary, or a reference to none, is a new one, as is a chain that ends at an object the
-    /// file damaged ([`Unreadable::triage`]) or a loop of references. With no needs, `resources` is left as it is and
-    /// nothing is read.
+    /// names read through `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), so
+    /// that a dictionary other pages share is never changed: `resources` becomes a dictionary
+    /// of its own. A value that's no dictionary, or a reference to none, is a new one, as is a
+    /// chain that ends at an object the file damaged ([`Unreadable::triage`]) or a loop of
+    /// references. With no needs, `resources` is left as it is and nothing is read.
     ///
     /// Everything is read before anything is put, so a call that fails has changed nothing.
     ///
@@ -161,9 +161,9 @@ impl ResourceNeeds {
     ///
     /// [`Unreadable`], with nothing changed, where `resources` or a category a need goes in is a
     /// reference whose chain reaches an object that doesn't read for the caller's reason: past a
-    /// limit or a cap (a chain of more than [`HOPS`](pdf_objects::limits::HOPS) references among them), behind a password,
-    /// through a filter not taken, or whose source didn't give its bytes, which is never read as
-    /// none.
+    /// limit or a cap (a chain of more than [`HOPS`](pdf_objects::limits::HOPS) references among
+    /// them), behind a password, through a filter not taken, or whose source didn't give its
+    /// bytes, which is never read as none.
     pub fn bind<S: ObjectStore + ?Sized>(
         &self,
         store: &mut S,
@@ -217,10 +217,11 @@ impl ResourceNeeds {
 }
 
 /// A copy of the dictionary `value` is, or of the one a chain of references from it names in
-/// `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), to change; a new one for anything else: a value that's
-/// no dictionary, a reference to none, a loop of references, or one that ends at an object the
-/// file damaged. Where the chain reaches an object that doesn't read for the caller's reason,
-/// or runs past [`HOPS`](pdf_objects::limits::HOPS) (`Why::Capped`), why ([`Unreadable::triage`]).
+/// `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), to change; a new one for
+/// anything else: a value that's no dictionary, a reference to none, a loop of references,
+/// or one that ends at an object the file damaged. Where the chain reaches an object that
+/// doesn't read for the caller's reason, or runs past [`HOPS`](pdf_objects::limits::HOPS)
+/// (`Why::Capped`), why ([`Unreadable::triage`]).
 fn owned<S: ObjectStore + ?Sized>(store: &S, value: &Object) -> Result<Dict, Unreadable> {
     let reached = access::follow(Stored::new(store), value)?;
     let dict = reached.and_then(|reached| reached.object.as_dict());

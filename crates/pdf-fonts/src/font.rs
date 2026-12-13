@@ -9,15 +9,19 @@
 //! as `/Widths` gives them; a Type 3 font's are its glyph space through its
 //! `/FontMatrix`.
 //!
-//! Each value of a dictionary is read by what PDFium's accessor for it does, as of
-//! chromium/8152, however far that is from ISO 32000-2. A whole number is `true` as
-//! 1, what's no number 0, a real cut from its 32-bit float, and past 32 bits 0, and
-//! it's held as PDFium holds it: a simple font's widths in 16 bits, a CID font's in
-//! 32 and its `/DW` and vertical metrics in 16. A reference is followed once, for a
-//! number, an array or a stream, and one to a reference is then none; a dictionary
-//! has a reference more, and a stream's will do. So what no real writer writes reads
-//! as what PDFium lays out, and the font's reading doesn't part from it for what's
-//! hostile.
+//! Under [`Rules::Pdfium`](pdf_objects::Rules::Pdfium), as a viewer and a
+//! render read a font, each value of a dictionary is read by what PDFium's accessor
+//! for it does, as of chromium/8152, however far that is from ISO 32000-2. A whole
+//! number is `true` as 1, what's no number 0, a real cut from its 32-bit float, and
+//! past 32 bits 0, and it's held as PDFium holds it: a simple font's widths in 16
+//! bits, a CID font's in 32 and its `/DW` and vertical metrics in 16. A reference is
+//! followed once, for a number, an array or a stream, and one to a reference is then
+//! none; a dictionary has a reference more, and a stream's will do. So what no real
+//! writer writes reads as what PDFium lays out, and the font's reading doesn't part
+//! from it for what's hostile. Under [`Rules::Iso`](pdf_objects::Rules::Iso), as a
+//! checker reads one ([`Font::read`]), each value is read through its chain of
+//! references (7.3.10), as far as [`HOPS`](pdf_objects::limits::HOPS), and as the
+//! type ISO 32000-2 gives it.
 //!
 //! Text is where it parts on purpose, where PDFium's is the worse: a name of joined
 //! parts is the Adobe Glyph List's text, a Dingbats name is text only in a ZapfDingbats

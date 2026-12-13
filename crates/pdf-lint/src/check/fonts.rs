@@ -453,10 +453,12 @@ fn asked<'a>(
 }
 
 /// `value` through its chain of references, as ISO 32000-2 reads a value
-/// (7.3.10), through [`HOPS`](pdf_objects::limits::HOPS) of them at most ([`access::follow_non_null`]):
-/// the number of the last, none where it's written in place, and what it
-/// comes to; none for null, a reference to what the file hasn't, which is
-/// null, or to what doesn't read, a loop of them, or a chain past [`HOPS`](pdf_objects::limits::HOPS).
+/// (7.3.10), through [`HOPS`](pdf_objects::limits::HOPS) of them at most
+/// ([`access::follow_non_null`]): the number of the last, none where
+/// it's written in place, and what it comes to; none for null, a
+/// reference to what the file hasn't, which is null, or to what doesn't
+/// read, a loop of them, or a chain past
+/// [`HOPS`](pdf_objects::limits::HOPS).
 fn through<'a>(
     source: &'a dyn Source,
     value: &'a Object,

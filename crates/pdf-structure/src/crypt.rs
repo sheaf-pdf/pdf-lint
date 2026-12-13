@@ -449,10 +449,10 @@ mod tests {
     }
 
     /// The catalog, and its metadata stream from it, are followed through a
-    /// chain of as many references as [`HOPS`](pdf_objects::limits::HOPS) by ISO's rules; a chain of one
-    /// more, and a loop of them, read as none. By PDFium's, each through the
-    /// one reference PDFium takes it by, a chain of two none. The reader's
-    /// failure is its own.
+    /// chain of as many references as [`HOPS`](pdf_objects::limits::HOPS)
+    /// by ISO's rules; a chain of one more, and a loop of them, read as
+    /// none. By PDFium's, each through the one reference PDFium takes it
+    /// by, a chain of two none. The reader's failure is its own.
     #[test]
     fn the_catalog_and_its_metadata_are_followed_through_a_chain_of_hops_references() {
         use std::collections::BTreeMap;

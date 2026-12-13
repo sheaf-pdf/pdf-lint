@@ -5033,8 +5033,8 @@ mod tests {
     fn a_chain_of_references_past_hops_leaves_a_name_tree_not_read_whole() {
         // Over a closure, which can't say why an object doesn't read: one
         // past the chain's cap isn't read, on the way to the tree or in it,
-        // and a key isn't said to be missing, where it was read as null;
-        // nor where the references loop.
+        // and a key isn't said to be missing; nor where the references
+        // loop.
         let file = dests();
         let places: [(u32, &[u8], u32, &str, &str); 4] = [
             (1, b"Names", 2, "the catalog's /Names", "UUUU"),
