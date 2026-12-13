@@ -201,7 +201,7 @@ fn each_debug_and_message_is_bounded() {
     let mut doc = read::document(&file, &Options::DEFAULT);
     doc.set_metadata(Some(data.clone()));
     let (_, record) = doc.records().next().unwrap();
-    let chain = read::filter_chain(&filtered, None);
+    let chain = read::filter_chain(&filtered, None, pdf_objects::Rules::Iso);
     let other = read::document(&handled_by(&long), &Options::DEFAULT);
     let refused: &Unsupported = match other.encryption() {
         Encryption::Unsupported(refused) => refused,

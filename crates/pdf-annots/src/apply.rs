@@ -22,7 +22,6 @@
 use std::collections::HashMap;
 
 use pdf_content_streams::Res;
-use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::{ObjectStore, Stored};
 use pdf_objects::{Dict, Object, ObjectId, Stream, Triage, Unreadable, access};
@@ -100,7 +99,7 @@ impl BuiltAnnot {
     /// redaction's overlay bound as `/AP /R` beside `/N`, so a viewer shows
     /// what applying the mark leaves while the pointer is over it; then the
     /// annotation; then the page, its `/Annots` the array it had, followed
-    /// through a chain of references ([`HOPS`] in a row at most) and copied
+    /// through a chain of references ([`HOPS`](pdf_objects::limits::HOPS) in a row at most) and copied
     /// in, so an array other pages share is never changed, with the
     /// annotation's number after its own. An `/Annots` that's no array, or
     /// names none, or is one the file damaged, or a loop of references, is
@@ -142,7 +141,7 @@ impl BuiltAnnot {
     /// dictionary, or one the file damaged; [`Error::Unreadable`] where it, or
     /// an object on its `/Annots`' chain, doesn't read for the caller's
     /// reason ([`Unreadable::triage`]): past a limit or a cap (a chain of more
-    /// than [`HOPS`] references among them), behind a password, through a
+    /// than [`HOPS`](pdf_objects::limits::HOPS) references among them), behind a password, through a
     /// filter not taken, or whose source didn't give its bytes, which is never
     /// read as none. The annotation is given up either
     /// way, as its appearances are moved into the store whole: a caller that
@@ -156,7 +155,7 @@ impl BuiltAnnot {
         let (mut object, mut annots) = {
             let (object, dict) = page_dict(&*store, page)?;
             let annots = match dict.get(b"Annots") {
-                Some(value) => access::follow(Stored::new(&*store), value, HOPS)?
+                Some(value) => access::follow(Stored::new(&*store), value)?
                     .and_then(|reached| reached.object.as_array())
                     .map(<[Object]>::to_vec),
                 None => None,
@@ -199,7 +198,7 @@ impl FlattenPlan {
     ///   inherits up its `/Parent`s, as the page tree's walk by `rules` gives
     ///   it the page (pdf-semantics' [`pages::inherited`]), and its `/XObject`
     ///   from the one that has: each copied in, through a chain of references
-    ///   ([`HOPS`] in a row at most), so a dictionary other pages share is
+    ///   ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), so a dictionary other pages share is
     ///   never changed, and a new one where there's none, or none that's a
     ///   dictionary, or one the file damaged, or a loop of references. It's
     ///   read and written only
@@ -221,7 +220,7 @@ impl FlattenPlan {
     /// an object on the chain of its `/Resources`, its `/XObject` or its
     /// `/Contents`, or a node up its `/Parent`s, doesn't read for the
     /// caller's reason ([`Unreadable::triage`]), or one of those chains runs
-    /// past [`HOPS`] references (`Why::Capped`), which is never read as none;
+    /// past [`HOPS`](pdf_objects::limits::HOPS) references (`Why::Capped`), which is never read as none;
     /// and where its `/Parent`s fail the walk, [`Error::Limit`] with
     /// [`Cap::PageDepth`](crate::Cap::PageDepth) for a chain deeper than
     /// pdf-semantics' `PAGE_DEPTH`, and [`Error::Semantics`] for one that
@@ -316,11 +315,11 @@ fn page_dict<S: ObjectStore + ?Sized>(
 }
 
 /// A copy of the dictionary `value` is, or of the one a chain of references
-/// from it names in `store` ([`HOPS`] in a row at most), to change; a new one
+/// from it names in `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), to change; a new one
 /// for anything else: none, a value that's no dictionary, a reference to
 /// none, a loop of references, or one that ends at an object the file
 /// damaged. Where the chain reaches an object that doesn't read for the
-/// caller's reason, or runs past [`HOPS`] (`Why::Capped`), why
+/// caller's reason, or runs past [`HOPS`](pdf_objects::limits::HOPS) (`Why::Capped`), why
 /// ([`Unreadable::triage`]).
 fn owned<'s, S: ObjectStore + ?Sized>(
     store: Stored<'s, S>,
@@ -329,18 +328,18 @@ fn owned<'s, S: ObjectStore + ?Sized>(
     let Some(value) = value else {
         return Ok(Dict::new());
     };
-    let reached = access::follow(store, value, HOPS)?;
+    let reached = access::follow(store, value)?;
     let dict = reached.and_then(|reached| reached.object.as_dict());
     Ok(dict.cloned().unwrap_or_default())
 }
 
 /// A page's content as written, `contents` its `/Contents`: the elements of
 /// the array it is, or that a chain of references from it names in `store`
-/// ([`HOPS`] in a row at most), each as written; it alone where it is or
+/// ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), each as written; it alone where it is or
 /// names a stream, a reference staying one; and none for anything else, a
 /// loop of references or one that ends at an object the file damaged among
 /// them. Where the chain reaches an object that doesn't read for the caller's
-/// reason, or runs past [`HOPS`] (`Why::Capped`), why
+/// reason, or runs past [`HOPS`](pdf_objects::limits::HOPS) (`Why::Capped`), why
 /// ([`Unreadable::triage`]). Nothing is decoded.
 fn as_written<'s, S: ObjectStore + ?Sized>(
     store: Stored<'s, S>,
@@ -349,7 +348,7 @@ fn as_written<'s, S: ObjectStore + ?Sized>(
     let Some(contents) = contents else {
         return Ok(Vec::new());
     };
-    let Some(reached) = access::follow(store, contents, HOPS)? else {
+    let Some(reached) = access::follow(store, contents)? else {
         return Ok(Vec::new());
     };
     Ok(match reached.object.as_array() {

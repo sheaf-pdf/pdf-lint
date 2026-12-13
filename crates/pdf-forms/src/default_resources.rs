@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use pdf_annots::{AnnotMut, BuiltAnnot};
 use pdf_content_streams::Res;
 use pdf_gfx::DefaultAppearance;
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::store::{ObjectStore, Stored};
 use pdf_objects::{Dict, Object, ObjectId, Triage, Unreadable, access, dict};
 
@@ -99,7 +99,7 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 ///
 /// Each of the form, its default resources and their font dictionary is
 /// changed where it is: in the object a chain of references to it names
-/// ([`HOPS`] in a row at most), that object changed and put back whole, so
+/// ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), that object changed and put back whole, so
 /// whatever else holds it sees the font too; else in its entry, put back in
 /// the one above it, the catalog last. One that's missing, no dictionary,
 /// one the file damaged, or a loop of references is a new one where it was,
@@ -149,7 +149,7 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 /// [`Error::Unreadable`] where it, or an object on the chain of the form, its
 /// default resources or their font dictionary, doesn't read for the caller's
 /// reason ([`Unreadable::triage`]): past a limit or a cap (a chain of more
-/// than [`HOPS`] references among them), behind a password, through a filter
+/// than [`HOPS`](pdf_objects::limits::HOPS) references among them), behind a password, through a filter
 /// not taken, or whose source didn't give its bytes, which is never read as
 /// none.
 pub fn register<S: ObjectStore + ?Sized>(
@@ -266,17 +266,17 @@ struct Held {
 }
 
 /// The dictionary `value` is, or that a chain of references from it names in
-/// `store` ([`HOPS`] in a row at most), as [`Held`]; for anything but a
+/// `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), as [`Held`]; for anything but a
 /// dictionary, for none, for a loop of references or one that ends at an
 /// object the file damaged, neither. Where the chain reaches an object that
-/// doesn't read for the caller's reason, or runs past [`HOPS`]
+/// doesn't read for the caller's reason, or runs past [`HOPS`](pdf_objects::limits::HOPS)
 /// (`Why::Capped`), why ([`Unreadable::triage`]).
 fn held<'s, S: ObjectStore + ?Sized>(
     store: Stored<'s, S>,
     value: Option<&'s Object>,
 ) -> Result<Held, Unreadable> {
     let reached = match value {
-        Some(value) => access::follow(store, value, HOPS)?,
+        Some(value) => access::follow(store, value)?,
         None => None,
     };
     Ok(

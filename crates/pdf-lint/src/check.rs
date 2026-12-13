@@ -2155,11 +2155,11 @@ pub(crate) fn file_version_of(source: &dyn Source) -> Version {
     let header = source.header_version().unwrap_or(Version::new(1, 4));
     let catalog = (source.trailer().dict().get(b"Root"))
         .filter(|root| root.as_reference().is_some())
-        .and_then(|root| access::follow_non_null(source, root, HOPS).ok().flatten())
+        .and_then(|root| access::follow_non_null(source, root).ok().flatten())
         .and_then(|catalog| catalog.object.as_dict())
         .and_then(|catalog| {
             let version = b"Version";
-            access::name_for_with(source, catalog, None, version, Rules::Iso, HOPS, &mut ())
+            access::name_for_with(source, catalog, None, version, Rules::Iso, &mut ())
                 .ok()
                 .flatten()
         })
@@ -12523,7 +12523,7 @@ mod tests {
             let Some(names) = catalog.get(b"Names") else {
                 continue;
             };
-            let Ok(Some(names)) = access::follow_non_null(objects, names, HOPS) else {
+            let Ok(Some(names)) = access::follow_non_null(objects, names) else {
                 continue;
             };
             let Some(names) = names.object.as_dict() else {
@@ -12538,9 +12538,7 @@ mod tests {
             let trailer = document.trailer().dict();
             let names = document.catalog().and_then(|catalog| catalog.get(b"Names"));
             let names = names.and_then(|names| {
-                let names = access::follow_non_null(objects, names, HOPS)
-                    .ok()
-                    .flatten()?;
+                let names = access::follow_non_null(objects, names).ok().flatten()?;
                 Some(names.object)
             });
             for (key, root) in names

@@ -5,7 +5,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 
 use pdf_objects::access;
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::object::LastEntries;
 use pdf_objects::{Dict, Entry, Object, Resolve, Rules, Span, Unreadable};
 
@@ -69,7 +69,7 @@ fn dictionary<'o>(
     objects: &dyn Resolve<'o>,
     value: &'o Object,
 ) -> Result<Option<&'o Dict>, Unreadable> {
-    let read = access::dict_of_with(objects, value, None, Rules::Pdfium, HOPS, &mut ())?;
+    let read = access::dict_of_with(objects, value, None, Rules::Pdfium, &mut ())?;
     Ok(read.map(|(dict, _)| dict))
 }
 

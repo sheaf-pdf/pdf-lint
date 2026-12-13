@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Budget, BudgetExhausted, HOPS};
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, access, resolve_fn};
 
@@ -69,19 +69,16 @@ impl<'o> TransparencyGroup<'o> {
         // Nothing is told of a group: a caller reads it only to draw by it.
         let quiet = &mut ();
         let pdfium = Rules::Pdfium;
-        let Some((group, _)) =
-            access::dict_for_with(objects, dict, None, b"Group", pdfium, HOPS, quiet)?
+        let Some((group, _)) = access::dict_for_with(objects, dict, None, b"Group", pdfium, quiet)?
         else {
             return Ok(None);
         };
-        let subtype =
-            access::byte_string_for_with(objects, group, None, b"S", pdfium, HOPS, quiet)?;
+        let subtype = access::byte_string_for_with(objects, group, None, b"S", pdfium, quiet)?;
         if subtype.as_deref() != Some(b"Transparency") {
             return Ok(None);
         }
-        let isolated =
-            access::integer_for_with(objects, group, None, b"I", 0, pdfium, HOPS, quiet)?;
-        let knockout = access::bool_for_with(objects, group, None, b"K", Rules::Iso, HOPS, quiet)?;
+        let isolated = access::integer_for_with(objects, group, None, b"I", 0, pdfium, quiet)?;
+        let knockout = access::bool_for_with(objects, group, None, b"K", Rules::Iso, quiet)?;
         Ok(Some(TransparencyGroup {
             isolated: isolated != 0,
             knockout: knockout.unwrap_or(false),
@@ -305,7 +302,7 @@ fn form_header<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     // dictionary through its chain of references.
     let resources = dict.get(b"Resources").filter(|written| {
         reader
-            .read(|objects, sink| access::dict_of_with(objects, written, None, rules, HOPS, sink))
+            .read(|objects, sink| access::dict_of_with(objects, written, None, rules, sink))
             .is_some()
     });
     FormHeader {
@@ -351,7 +348,7 @@ fn numbers<'o, const N: usize, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
 ) -> Option<[f32; N]> {
     let read = reader.read(|objects, sink| {
-        access::numbers_for_with::<N, _, _>(objects, dict, None, key, rules, HOPS, sink)
+        access::numbers_for_with::<N, _, _>(objects, dict, None, key, rules, sink)
     })?;
     let mut numbers = [0.0; N];
     for (number, read) in numbers.iter_mut().zip(read) {

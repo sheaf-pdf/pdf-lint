@@ -8,7 +8,7 @@
 use pdf_linearize::check::{self, Verdict};
 use pdf_objects::access;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::version::Version;
 use pdf_objects::{Triage, Unreadable};
@@ -66,7 +66,7 @@ pub fn version<S: ByteSource>(reading: &Reading<S>) -> Result<Option<Version>, U
     };
     let rules = reading.rules();
     let named = match root {
-        Some(root) => access::name_for_with(reading, root, None, b"Version", rules, HOPS, &mut ())?,
+        Some(root) => access::name_for_with(reading, root, None, b"Version", rules, &mut ())?,
         None => None,
     };
     Ok(header.max(named.and_then(Version::parse)))

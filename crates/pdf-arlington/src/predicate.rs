@@ -1963,7 +1963,7 @@ fn objects<'c, 'a>(cx: &Cx<'c, 'a>) -> Lent<'c, 'a> {
 /// [`FileCx`] says, and why; and none for a loop of them, or a chain past
 /// [`HOPS`]. [`deref_tried`] asks why.
 fn deref<'c>(o: &'c Object, cx: &Cx<'c, '_>) -> Option<&'c Object> {
-    let reached = access::follow_non_null(objects(cx), o, HOPS).ok().flatten();
+    let reached = access::follow_non_null(objects(cx), o).ok().flatten();
     reached.map(|reached| reached.object)
 }
 
@@ -1996,7 +1996,7 @@ impl Sink<Fault> for Unsure {
 /// past [`HOPS`], which [`deref()`] ends as null.
 fn deref_tried<'c>(o: &'c Object, cx: &Cx<'c, '_>) -> Result<Option<&'c Object>, Unread> {
     let mut unsure = Unsure::default();
-    let reached = access::follow_with(objects(cx), o, None, HOPS, &mut unsure);
+    let reached = access::follow_with(objects(cx), o, None, &mut unsure);
     match reached {
         Ok(_) if unsure.0 => Err(Unread),
         Ok(reached) => Ok(reached.map(|r| r.object).filter(|o| !o.is_null())),
@@ -2062,9 +2062,7 @@ fn walk_tried<'c>(p: &Path, cx: &Cx<'c, '_>) -> Result<Option<&'c Object>, Stop>
 /// follows them, is [`Known`]: by where it was written, and the number of
 /// the last of them, none when `o` is written directly.
 fn deref_known(o: &Object, cx: &Cx) -> Option<Known> {
-    let reached = access::follow_non_null(objects(cx), o, HOPS)
-        .ok()
-        .flatten()?;
+    let reached = access::follow_non_null(objects(cx), o).ok().flatten()?;
     let id = (reached.hops > 0).then_some(reached.owner).flatten();
     Some(Known {
         at: reached.object.at(),

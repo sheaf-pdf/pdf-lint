@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, ObjectId, Resolve, Rules, Streams, Unreadable, Why, access};
 
 use crate::limits::OUTPUT_INTENTS;
@@ -59,7 +59,7 @@ impl fmt::Debug for OutputIntent<'_> {
 /// [`EvalOptions::rules`](crate::EvalOptions::rules) says.
 ///
 /// The array, each entry and each profile are followed through their chains of
-/// references (ISO 32000-2, 7.3.10), as far as [`HOPS`]
+/// references (ISO 32000-2, 7.3.10), as far as [`HOPS`](pdf_objects::limits::HOPS)
 /// ([`access::array_for_with`], [`access::dict_of_with`]): one that names
 /// nothing, isn't an array or a dictionary, is on a loop, or doesn't read for
 /// the file's own damage ([`Why::Damaged`]) is none, and the next entry is
@@ -104,7 +104,7 @@ impl fmt::Debug for OutputIntent<'_> {
 /// [`Unreadable`] where the array or an entry doesn't read for any reason
 /// but [`Why::Damaged`], and where a profile's data doesn't for any but
 /// [`Why::Damaged`], [`Why::Filter`] and [`Why::Limit`]: past the reading's
-/// bounds or a constant cap, a chain of references past [`HOPS`]
+/// bounds or a constant cap, a chain of references past [`HOPS`](pdf_objects::limits::HOPS)
 /// ([`Why::Capped`]), behind a password, or bytes the source didn't give.
 /// Nothing is charged then, as no profile was taken.
 pub fn output_intent<'o, 's, O>(
@@ -128,14 +128,13 @@ where
         None,
         b"OutputIntents",
         Rules::Iso,
-        HOPS,
         &mut (),
     )?;
     let Some((intents, _, _)) = read else {
         return Ok(found);
     };
     for intent in intents.iter().take(OUTPUT_INTENTS) {
-        let read = access::dict_of_with(resolver, intent, None, Rules::Iso, HOPS, &mut ())?;
+        let read = access::dict_of_with(resolver, intent, None, Rules::Iso, &mut ())?;
         let Some((intent, _)) = read else {
             continue;
         };
@@ -143,7 +142,7 @@ where
         let Some(written) = profile.filter(|profile| profile.as_reference().is_some()) else {
             continue;
         };
-        let id = match access::follow_with(resolver, written, None, HOPS, &mut ())? {
+        let id = match access::follow_with(resolver, written, None, &mut ())? {
             Some(reached) if reached.hops > 0 => reached.owner,
             _ => written.as_reference(),
         };

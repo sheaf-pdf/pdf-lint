@@ -33,7 +33,7 @@ use std::fmt::Write as _;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, quote, quote_max};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, ObjectId, Resolve, Streams, Unreadable, Why};
 use quick_xml::NsReader;
@@ -793,7 +793,7 @@ pub(crate) fn stream_of<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         return Ok(None);
     };
     let mut sink = telling(sink, None);
-    let found = access::stream_of_with(ByRef(objects), written, None, Rules::Iso, HOPS, &mut sink)?;
+    let found = access::stream_of_with(ByRef(objects), written, None, Rules::Iso, &mut sink)?;
     Ok(found.map(|(id, _)| id))
 }
 

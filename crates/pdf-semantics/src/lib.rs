@@ -312,13 +312,8 @@ pub(crate) fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     sink: &mut S,
 ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-    let reached = access::follow_non_null_with(
-        ByRef(objects),
-        value,
-        within,
-        HOPS,
-        &mut telling(sink, None),
-    )?;
+    let reached =
+        access::follow_non_null_with(ByRef(objects), value, within, &mut telling(sink, None))?;
     Ok(reached.map(|reached| (reached.object, reached.owner)))
 }
 
@@ -363,15 +358,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
     ) -> Result<Option<&'o [u8]>, Unreadable> {
         let mut sink = telling(&mut *self.sink, Some(wrong));
         let objects = ByRef(&self.objects);
-        access::name_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            self.rules,
-            HOPS,
-            &mut sink,
-        )
+        access::name_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)
     }
 
     /// `key` as a byte string, or a name's bytes
@@ -387,15 +374,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
         let mut sink = telling(&mut *self.sink, Some(wrong));
         let objects = ByRef(&self.objects);
         let rules = self.rules;
-        access::byte_string_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            rules,
-            HOPS,
-            &mut sink,
-        )
+        access::byte_string_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
     }
 
     /// `key` as a text string, decoded (`access::string_for_with`;
@@ -410,15 +389,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
         let mut sink = telling(&mut *self.sink, Some(wrong));
         let objects = ByRef(&self.objects);
         let rules = self.rules;
-        let read = access::string_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            rules,
-            HOPS,
-            &mut sink,
-        )?;
+        let read =
+            access::string_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)?;
         Ok(read.map(|bytes| text::decode_str(bytes, rules)))
     }
 
@@ -446,15 +418,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
     ) -> Result<Option<bool>, Unreadable> {
         let mut sink = telling(&mut *self.sink, Some(wrong));
         let objects = ByRef(&self.objects);
-        access::bool_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            rules,
-            HOPS,
-            &mut sink,
-        )
+        access::bool_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
     }
 
     /// `value`, written in `within`, as an integer (`access::integer_of_with`;
@@ -468,7 +432,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
     ) -> Result<Option<i32>, Unreadable> {
         let mut sink = telling(&mut *self.sink, Some(wrong));
         let objects = ByRef(&self.objects);
-        access::integer_of_with(objects, value, within, self.rules, HOPS, &mut sink)
+        access::integer_of_with(objects, value, within, self.rules, &mut sink)
     }
 
     /// `key` as an integer ([`integer_of`](Self::integer_of)), none where
@@ -500,15 +464,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
         let read = {
             let mut sink = telling_unchained(&mut *self.sink, wrong, &mut chained);
             let objects = ByRef(&self.objects);
-            access::dict_for_with(
-                objects,
-                dict,
-                within,
-                key.as_bytes(),
-                rules,
-                HOPS,
-                &mut sink,
-            )?
+            access::dict_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)?
         };
         if read.is_none()
             && let Some(at) = chained
@@ -530,7 +486,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
         let (mut chained, rules) = (None, self.rules);
         let read = {
             let mut sink = telling_unchained(&mut *self.sink, wrong, &mut chained);
-            access::dict_of_with(ByRef(&self.objects), value, within, rules, HOPS, &mut sink)?
+            access::dict_of_with(ByRef(&self.objects), value, within, rules, &mut sink)?
         };
         if read.is_none()
             && let Some(at) = chained
@@ -552,15 +508,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
     ) -> Result<Option<access::ArrayAt<'o>>, Unreadable> {
         let mut sink = telling(&mut *self.sink, Some(wrong));
         let objects = ByRef(&self.objects);
-        access::array_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            self.rules,
-            HOPS,
-            &mut sink,
-        )
+        access::array_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)
     }
 
     /// `key` as written and as it reads (`access::entry_for_with`; PDFium's
@@ -574,15 +522,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
     ) -> Result<Option<access::Reached<'o>>, Unreadable> {
         let mut sink = telling(&mut *self.sink, None);
         let objects = ByRef(&self.objects);
-        access::entry_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            self.rules,
-            HOPS,
-            &mut sink,
-        )
+        access::entry_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)
     }
 }
 
@@ -632,7 +572,7 @@ pub fn catalog<'o, R: Resolve<'o>>(
     let Some(root) = trailer.get(b"Root") else {
         return Ok(None);
     };
-    let root = access::follow_non_null(objects, root, HOPS)?;
+    let root = access::follow_non_null(objects, root)?;
     Ok(root.and_then(|root| root.object.as_dict()))
 }
 

@@ -5,7 +5,6 @@ use pdf_color::{Family, PreparedSpace, Spaces};
 use std::borrow::Cow;
 
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, access};
 
@@ -197,7 +196,7 @@ pub(crate) fn told(place: Place, fault: access::Fault) -> Option<(Place, Fault)>
 /// `CPDF_DIB`, its fax and DCT decoders'): through one reference, an integer as
 /// `GetIntegerFor` reads it, a number as `GetFloatAt`, a boolean written in place. Under
 /// [`Rules::Iso`] each is read as ISO 32000-2 has it, through its chain of references (7.3.10)
-/// as far as [`HOPS`], and of the type it gives the key.
+/// as far as [`HOPS`](pdf_objects::limits::HOPS), and of the type it gives the key.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Reading<R> {
     pub(crate) objects: R,
@@ -226,7 +225,7 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
         sink: &mut S,
     ) -> Result<Option<(ObjectId, &'o Object)>, Error> {
         self.read(sink, |objects, sink| match self.rules {
-            Rules::Iso => Ok(access::follow_id_with(objects, id, HOPS, sink)?
+            Rules::Iso => Ok(access::follow_id_with(objects, id, sink)?
                 .map(|reached| (reached.owner.unwrap_or(id), reached.object))),
             _ => Ok(
                 access::resolve_with(&objects, id, None, None, sink)?.map(|object| (id, object))
@@ -243,7 +242,7 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
         sink: &mut S,
     ) -> Result<Option<access::Reached<'o>>, Error> {
         self.read(sink, |objects, sink| match self.rules {
-            Rules::Iso => access::follow_non_null_with(objects, value, None, HOPS, sink),
+            Rules::Iso => access::follow_non_null_with(objects, value, None, sink),
             _ => access::direct_with(objects, value, None, sink),
         })
     }
@@ -270,7 +269,7 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
             return Ok(None);
         };
         self.read(sink, |objects, sink| {
-            access::i64_of_with(objects, value, None, self.rules, HOPS, sink)
+            access::i64_of_with(objects, value, None, self.rules, sink)
         })
     }
 
@@ -287,7 +286,7 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
             return Ok(None);
         };
         self.read(sink, |objects, sink| {
-            access::bool_of_with(objects, value, None, self.rules, HOPS, sink)
+            access::bool_of_with(objects, value, None, self.rules, sink)
         })
     }
 
@@ -300,10 +299,8 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
         sink: &mut S,
     ) -> Result<Option<f64>, Error> {
         self.read(sink, |objects, sink| match self.rules {
-            Rules::Iso => access::number_of_with(objects, value, None, Rules::Iso, HOPS, sink),
-            rules => {
-                Ok(access::f32_of_with(objects, value, None, rules, HOPS, sink)?.map(f64::from))
-            }
+            Rules::Iso => access::number_of_with(objects, value, None, Rules::Iso, sink),
+            rules => Ok(access::f32_of_with(objects, value, None, rules, sink)?.map(f64::from)),
         })
     }
 
@@ -316,7 +313,7 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
         sink: &mut S,
     ) -> Result<Option<i64>, Error> {
         self.read(sink, |objects, sink| {
-            access::i64_of_with(objects, value, None, self.rules, HOPS, sink)
+            access::i64_of_with(objects, value, None, self.rules, sink)
         })
     }
 
@@ -330,13 +327,11 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
         self.read(sink, |objects, sink| match self.rules {
             Rules::Iso => {
                 Ok(
-                    access::name_for_with(objects, dict, None, b"Subtype", Rules::Iso, HOPS, sink)?
+                    access::name_for_with(objects, dict, None, b"Subtype", Rules::Iso, sink)?
                         .map(Cow::Borrowed),
                 )
             }
-            rules => {
-                access::byte_string_for_with(objects, dict, None, b"Subtype", rules, HOPS, sink)
-            }
+            rules => access::byte_string_for_with(objects, dict, None, b"Subtype", rules, sink),
         })
     }
 
@@ -349,7 +344,7 @@ impl<'o, R: Resolve<'o> + Copy> Reading<R> {
         sink: &mut S,
     ) -> Result<Option<&'o [u8]>, Error> {
         self.read(sink, |objects, sink| {
-            access::name_for_with(objects, dict, None, key, Rules::Iso, HOPS, sink)
+            access::name_for_with(objects, dict, None, key, Rules::Iso, sink)
         })
     }
 }

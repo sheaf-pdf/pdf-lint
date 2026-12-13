@@ -1150,7 +1150,8 @@ impl<S: ByteSource> Reading<S> {
     fn metadata_in<'f, F: Bytes<'f>>(&'f self, file: F) -> Result<Option<Cow<'f, [u8]>>, F::Error> {
         let reader = &self.reader;
         let get = |id| Ok(reader.get(file, id)?.ok());
-        super::metadata(file, &reader.trailer, &get, !reader.list.plain_metadata())
+        let encrypted = !reader.list.plain_metadata();
+        super::metadata(file, &reader.trailer, &get, encrypted, reader.rules)
     }
 
     /// The bytes at `span`: in the file, or in the decoded data of the
@@ -1531,8 +1532,8 @@ impl<S: ByteSource> Reading<S> {
         // A cross-reference stream's values are direct (ISO 32000-2,
         // 7.5.8.2), so its references aren't followed, as the file is read.
         let filters = match is_xref(&stream.dict) {
-            true => super::filters(&stream.dict, None),
-            false => super::filters(&stream.dict, Some(&resolve)),
+            true => super::filters(&stream.dict, None, reader.rules),
+            false => super::filters(&stream.dict, Some(&resolve), reader.rules),
         };
         if let Some(error) = failed.into_inner() {
             return Err(error);
@@ -1579,8 +1580,8 @@ impl<S: ByteSource> Reading<S> {
         // A cross-reference stream's values are direct (ISO 32000-2,
         // 7.5.8.2), so its references aren't followed, as the file is read.
         let chain = match is_xref(&stream.dict) {
-            true => super::filter_chain(&stream.dict, None),
-            false => super::filter_chain(&stream.dict, Some(&resolve)),
+            true => super::filter_chain(&stream.dict, None, reader.rules),
+            false => super::filter_chain(&stream.dict, Some(&resolve), reader.rules),
         };
         if let Some(error) = failed.into_inner() {
             return Err(error);

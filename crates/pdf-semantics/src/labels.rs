@@ -12,7 +12,7 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, dict};
 
@@ -345,7 +345,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     }
                     fault => told(fault, None).map(|fault| (at, fault)),
                 });
-                access::dict_of_with(ByRef(&objects), val, root_id, rules, HOPS, &mut quiet)?
+                access::dict_of_with(ByRef(&objects), val, root_id, rules, &mut quiet)?
             };
             let Some((dict, val_id)) = range else {
                 if sink.wants() {

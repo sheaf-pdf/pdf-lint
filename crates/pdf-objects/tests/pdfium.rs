@@ -34,7 +34,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pdf_objects::access::{self, own_dict};
-use pdf_objects::limits::HOPS;
 use pdf_objects::parse::{Body, Parser};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value, Why, text};
@@ -233,7 +232,6 @@ fn mediabox(bytes: &[u8], objects: Option<&[u8]>) -> String {
         &written,
         Some(ObjectId::new(3, 0)),
         Rules::Pdfium,
-        HOPS,
         &mut (),
     );
     let corners = corners
@@ -258,7 +256,7 @@ fn mediabox(bytes: &[u8], objects: Option<&[u8]>) -> String {
 /// `GetUnicodeTextFor`: decoded by PDFium's rules, empty where it's none.
 fn text_for(objects: &Objects, dict: &Dict, at: u32, key: &[u8]) -> String {
     let within = Some(ObjectId::new(at, 0));
-    let bytes = access::string_for_with(objects, dict, within, key, Rules::Pdfium, HOPS, &mut ());
+    let bytes = access::string_for_with(objects, dict, within, key, Rules::Pdfium, &mut ());
     let bytes = bytes.expect("the case's objects read");
     bytes.map_or_else(String::new, |bytes| text::pdfium::decode(bytes).text)
 }
@@ -314,20 +312,17 @@ fn viewer(data: &[u8]) -> String {
         Some(root),
         b"ViewerPreferences",
         pdfium,
-        HOPS,
         &mut (),
     );
     let preferences = preferences.expect(read);
     let bytes = |key: &[u8]| {
         preferences.and_then(|(dict, at)| {
-            access::byte_string_for_with(&objects, dict, at, key, pdfium, HOPS, &mut ())
-                .expect(read)
+            access::byte_string_for_with(&objects, dict, at, key, pdfium, &mut ()).expect(read)
         })
     };
     let scaling = preferences.is_none() || bytes(b"PrintScaling").as_deref() != Some(b"None");
     let copies = preferences.map_or(1, |(dict, at)| {
-        let copies =
-            access::integer_for_with(&objects, dict, at, b"NumCopies", 0, pdfium, HOPS, &mut ());
+        let copies = access::integer_for_with(&objects, dict, at, b"NumCopies", 0, pdfium, &mut ());
         copies.expect(read)
     });
     let duplex = match preferences
@@ -340,13 +335,12 @@ fn viewer(data: &[u8]) -> String {
         _ => 0,
     };
     let range = preferences.and_then(|(dict, at)| {
-        access::array_for_with(&objects, dict, at, b"PrintPageRange", pdfium, HOPS, &mut ())
-            .expect(read)
+        access::array_for_with(&objects, dict, at, b"PrintPageRange", pdfium, &mut ()).expect(read)
     });
     let range: Vec<String> = range.map_or_else(Vec::new, |(items, at, _)| {
         (items.iter())
             .map(|item| {
-                let n = access::integer_of_with(&objects, item, at, pdfium, HOPS, &mut ());
+                let n = access::integer_of_with(&objects, item, at, pdfium, &mut ());
                 n.expect(read).unwrap_or(0).to_string()
             })
             .collect()
@@ -371,7 +365,7 @@ fn viewer(data: &[u8]) -> String {
         b"PrintArea",
     ] {
         let name = preferences.and_then(|(dict, at)| {
-            access::name_for_with(&objects, dict, at, key, pdfium, HOPS, &mut ()).expect(read)
+            access::name_for_with(&objects, dict, at, key, pdfium, &mut ()).expect(read)
         });
         if let Some(name) = name.filter(|name| !name.is_empty()) {
             words.push(format!("{} {}", String::from_utf8_lossy(key), esc(name)));
@@ -399,7 +393,6 @@ fn annots(data: &[u8]) -> String {
         Some(page),
         b"Annots",
         pdfium,
-        HOPS,
         &mut (),
     );
     let Some((items, at, _)) = annots.expect(read) else {
@@ -412,23 +405,16 @@ fn annots(data: &[u8]) -> String {
         let Some((Value::Dict(annot), at)) = reached.map(|r| (r.object.value(), r.owner)) else {
             continue;
         };
-        let subtype = access::name_for_with(&objects, annot, at, b"Subtype", pdfium, HOPS, &mut ());
+        let subtype = access::name_for_with(&objects, annot, at, b"Subtype", pdfium, &mut ());
         let subtype = match subtype.expect(read) {
             Some(b"Text") => 1,
             Some(b"Square") => 5,
             _ => 0,
         };
-        let flags = access::integer_for_with(&objects, annot, at, b"F", 0, pdfium, HOPS, &mut ());
+        let flags = access::integer_for_with(&objects, annot, at, b"F", 0, pdfium, &mut ());
         let flags = flags.expect(read) as u32;
-        let rect = access::numbers_for_with::<4, _, _>(
-            &objects,
-            annot,
-            at,
-            b"Rect",
-            pdfium,
-            HOPS,
-            &mut (),
-        );
+        let rect =
+            access::numbers_for_with::<4, _, _>(&objects, annot, at, b"Rect", pdfium, &mut ());
         let rect = rect
             .expect(read)
             .unwrap_or_default()
@@ -437,11 +423,11 @@ fn annots(data: &[u8]) -> String {
             "idx {i} sub {subtype} flags {flags} rect {}",
             rect.join(" ")
         )];
-        let border = access::array_for_with(&objects, annot, at, b"Border", pdfium, HOPS, &mut ());
+        let border = access::array_for_with(&objects, annot, at, b"Border", pdfium, &mut ());
         if let Some((border, at, _)) = border.expect(read).filter(|(items, ..)| items.len() >= 3) {
             let widths: Vec<String> = (border[..3].iter())
                 .map(|item| {
-                    let width = access::f32_of_with(&objects, item, at, pdfium, HOPS, &mut ());
+                    let width = access::f32_of_with(&objects, item, at, pdfium, &mut ());
                     width.expect(read).unwrap_or(0.0).to_string()
                 })
                 .collect();

@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use pdf_objects::access;
-use pdf_objects::limits::HOPS;
 use pdf_objects::{Object, Resolve, Value};
 
 use crate::grammar::{Grammar, WrapFn};
@@ -68,7 +67,7 @@ impl fmt::Debug for Len<'_> {
 /// its trailer's `/Root` as written, and `claims`, what its catalog's
 /// metadata stream claims (ISO 32000-2, 14.3.2), each value read through
 /// `objects`, its chain of references followed as ISO 32000-2 reads a value
-/// (7.3.10), through [`HOPS`] of them at most
+/// (7.3.10), through [`HOPS`](pdf_objects::limits::HOPS) of them at most
 /// ([`access::follow_non_null`]): none for one that doesn't read, whatever
 /// the reason, as the predicates read one:
 ///
@@ -91,7 +90,7 @@ pub fn declared<'o, R: Resolve<'o> + Copy>(
 ) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let get = |o: &'o Object| -> Option<&'o Object> {
-        let reached = access::follow_non_null(objects, o, HOPS).ok().flatten();
+        let reached = access::follow_non_null(objects, o).ok().flatten();
         reached.map(|reached| reached.object)
     };
     let catalog = root.and_then(get).and_then(Object::as_dict);
@@ -183,6 +182,7 @@ fn called(text: &str) -> impl Iterator<Item = String> + '_ {
 mod tests {
     use std::collections::BTreeMap;
 
+    use pdf_objects::limits::HOPS;
     use pdf_objects::{Dict, ObjectId, dict};
 
     use super::*;
@@ -268,7 +268,7 @@ mod tests {
     }
 
     /// Each value is read through its chain of references, as many as
-    /// [`HOPS`] of them, as ISO 32000-2 reads a value: the catalog, its
+    /// [`HOPS`](pdf_objects::limits::HOPS) of them, as ISO 32000-2 reads a value: the catalog, its
     /// `/Extensions`, an entry, an array's element and a developer
     /// extensions dictionary's values. A chain of one more is past the
     /// cap, and declares nothing.

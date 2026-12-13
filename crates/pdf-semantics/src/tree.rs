@@ -453,7 +453,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
             let held = |o| {
                 let mut quiet = ();
                 let mut lost = Lost::new(&mut quiet);
-                let read = access::follow_non_null_with(ByRef(objects), o, None, HOPS, &mut lost);
+                let read = access::follow_non_null_with(ByRef(objects), o, None, &mut lost);
                 !matches!(read, Ok(None)) || lost.lost
             };
             node.get(key.as_bytes()).is_some_and(held)
@@ -503,7 +503,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
     /// error where an object on the way is past a cap or takes a password,
     /// said as not checked.
     fn for_check(&mut self, written: &'o Object) -> Result<Option<&'o Object>, ()> {
-        match access::follow_non_null(ByRef(&self.objects), written, HOPS) {
+        match access::follow_non_null(ByRef(&self.objects), written) {
             Ok(object) => Ok(object.map(|object| object.object)),
             Err(unreadable) => {
                 let (id, why) = (unreadable.id, unreadable.why);
@@ -574,7 +574,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
     fn key(&mut self, written: &'o Object) -> Result<Option<K>, Unreadable> {
         let mut sink = Lost::new(&mut self.sink);
         let objects = ByRef(&self.objects);
-        let key = access::follow_non_null_with(objects, written, self.object, HOPS, &mut sink)?;
+        let key = access::follow_non_null_with(objects, written, self.object, &mut sink)?;
         if sink.lost {
             self.whole = false;
             return Ok(None);

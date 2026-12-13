@@ -13,7 +13,6 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, text};
 
@@ -324,7 +323,7 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let dict = match rules {
         Rules::Pdfium => {
             let mut sink = telling(&mut *w.sink, None);
-            access::dict_of_with(ByRef(&w.objects), raw, None, rules, HOPS, &mut sink)?
+            access::dict_of_with(ByRef(&w.objects), raw, None, rules, &mut sink)?
         }
         _ => None,
     };
@@ -769,15 +768,7 @@ fn flags_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     if w.rules == Rules::Iso {
         let mut sink = telling(&mut *w.sink, Some(wrong));
         let objects = ByRef(&w.objects);
-        let read = access::i64_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            w.rules,
-            HOPS,
-            &mut sink,
-        )?;
+        let read = access::i64_for_with(objects, dict, within, key.as_bytes(), w.rules, &mut sink)?;
         return Ok(read.unwrap_or(0) as i32 as u32);
     }
     Ok(w.entries().integer(dict, within, key, wrong)?.unwrap_or(0) as u32)
@@ -823,15 +814,8 @@ fn byte_string_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     if w.rules == Rules::Iso {
         let mut sink = telling(&mut *w.sink, Some(wrong));
         let objects = ByRef(&w.objects);
-        let read = access::string_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            w.rules,
-            HOPS,
-            &mut sink,
-        )?;
+        let read =
+            access::string_for_with(objects, dict, within, key.as_bytes(), w.rules, &mut sink)?;
         return Ok(read.map(Cow::Borrowed));
     }
     w.entries().byte_string(dict, within, key, wrong)

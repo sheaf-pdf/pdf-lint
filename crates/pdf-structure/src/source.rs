@@ -12,7 +12,6 @@ use std::sync::LazyLock;
 use pdf_crypt::{Encoding, Method, Permissions, Protection, Refused};
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::HOPS;
 use pdf_objects::object::{Data, Dict, Entry, Object, ObjectId, Span, Str, Value};
 use pdf_objects::parse;
 use pdf_objects::store::ObjectStore;
@@ -1706,14 +1705,14 @@ impl Document {
     /// The object a chain of references ends at, from `object`, and the
     /// last id on the way: `object` itself, and none, when it isn't a
     /// reference. The chain is followed as ISO 32000-2 reads a value
-    /// (7.3.10), through [`HOPS`] references at most
+    /// (7.3.10), through [`HOPS`](pdf_objects::limits::HOPS) references at most
     /// ([`access::follow`]). None where one names an object it hasn't, or
     /// one that doesn't read, whatever the reason, or the references loop,
-    /// or the chain runs past [`HOPS`] of them: an editor's reach, which
+    /// or the chain runs past [`HOPS`](pdf_objects::limits::HOPS) of them: an editor's reach, which
     /// gives no reason.
     #[must_use]
     pub fn dereference<'a>(&'a self, object: &'a Object) -> Option<(Option<ObjectId>, &'a Object)> {
-        let reached = access::follow(self, object, HOPS).ok().flatten()?;
+        let reached = access::follow(self, object).ok().flatten()?;
         let last = (reached.hops > 0).then_some(reached.owner).flatten();
         Some((last, reached.object))
     }
@@ -1907,10 +1906,10 @@ impl Document {
     }
 
     /// Which object the catalog's metadata stream is, through the objects
-    /// it holds.
+    /// it holds, as the rules it was read by find it.
     fn metadata_stream(&self) -> Option<ObjectId> {
         let get: crate::crypt::Get<'_, '_, std::convert::Infallible> = &|id| Ok(self.object(id));
-        let Ok(stream) = crate::crypt::metadata_stream(self.trailer.dict(), get);
+        let Ok(stream) = crate::crypt::metadata_stream(self.trailer.dict(), get, self.rules);
         stream
     }
 
@@ -2219,7 +2218,7 @@ impl Document {
         let cap = crate::read::Bounds::DEFAULT.stream_bytes;
         let within = limit.min(cap);
         let capped = cap < limit;
-        let decoded = match crate::read::filters(dict, Some(&resolve)) {
+        let decoded = match crate::read::filters(dict, Some(&resolve), self.rules) {
             Err(why) => Err(Error::Filters(why)),
             Ok(filters) => {
                 let flate = crate::read::Options::DEFAULT.flate;
@@ -2259,7 +2258,7 @@ impl Document {
         let cap = crate::read::Bounds::DEFAULT.stream_bytes;
         let within = limit.min(cap);
         let capped = cap < limit;
-        let (decoded, tail) = match crate::read::filter_chain(dict, Some(&resolve)) {
+        let (decoded, tail) = match crate::read::filter_chain(dict, Some(&resolve), self.rules) {
             Err(why) => (Err(Error::Filters(why)), None),
             Ok(chain) => {
                 let flate = crate::read::Options::DEFAULT.flate;
@@ -2385,6 +2384,7 @@ pub(crate) mod tests {
 
     use pdf_crypt::Password;
     use pdf_objects::dict;
+    use pdf_objects::limits::HOPS;
     use pdf_objects::object::Stream;
 
     use super::*;
@@ -3785,7 +3785,7 @@ pub(crate) mod tests {
         assert_eq!(doc.new_id(), ObjectId::new(3, 0));
     }
 
-    /// A chain of [`HOPS`] references is followed to the object it ends at;
+    /// A chain of [`HOPS`](pdf_objects::limits::HOPS) references is followed to the object it ends at;
     /// one more reference is past the cap, and none.
     #[test]
     fn a_chain_of_hops_references_ends_and_one_more_is_none() {
@@ -3809,7 +3809,7 @@ pub(crate) mod tests {
     }
 
     /// A reference followed to the object its chain ends at, as many as
-    /// [`HOPS`] of them, and none where one names an object that isn't there or
+    /// [`HOPS`](pdf_objects::limits::HOPS) of them, and none where one names an object that isn't there or
     /// doesn't read, or the chain loops; a dictionary through references,
     /// a stream's too, to read and to change; and the catalog.
     #[test]

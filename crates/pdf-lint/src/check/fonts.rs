@@ -71,7 +71,7 @@ use std::ptr;
 
 use pdf_arlington::Latin;
 use pdf_fonts::{Error, Fault, FaultKind, Font};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Rules, Streams, Unreadable, Why, WithStreams, access};
 use unicode_script::{Script, UnicodeScript};
 
@@ -260,9 +260,9 @@ pub(super) fn found(kind: FaultKind) -> Option<Code> {
 /// string among them, or on a loop of references; `Err` where a reference
 /// leads to an object that doesn't read for what isn't the file's fault, as
 /// the read triage has it ([`Unreadable::triage`]), or the chain is longer
-/// than [`HOPS`]: a damaged object is none, as pdf-fonts reads it.
+/// than [`HOPS`](pdf_objects::limits::HOPS): a damaged object is none, as pdf-fonts reads it.
 fn subtype<'a>(source: &'a dyn Source, font: &'a Dict) -> Result<Option<&'a [u8]>, Unreadable> {
-    access::name_for_with(source, font, None, b"Subtype", Rules::Iso, HOPS, &mut ())
+    access::name_for_with(source, font, None, b"Subtype", Rules::Iso, &mut ())
 }
 
 /// Whether `font` is read: where its `/Subtype` names a kind of font
@@ -453,17 +453,15 @@ fn asked<'a>(
 }
 
 /// `value` through its chain of references, as ISO 32000-2 reads a value
-/// (7.3.10), through [`HOPS`] of them at most ([`access::follow_non_null`]):
+/// (7.3.10), through [`HOPS`](pdf_objects::limits::HOPS) of them at most ([`access::follow_non_null`]):
 /// the number of the last, none where it's written in place, and what it
 /// comes to; none for null, a reference to what the file hasn't, which is
-/// null, or to what doesn't read, a loop of them, or a chain past [`HOPS`].
+/// null, or to what doesn't read, a loop of them, or a chain past [`HOPS`](pdf_objects::limits::HOPS).
 fn through<'a>(
     source: &'a dyn Source,
     value: &'a Object,
 ) -> Option<(Option<ObjectId>, &'a Object)> {
-    let reached = access::follow_non_null(source, value, HOPS)
-        .ok()
-        .flatten()?;
+    let reached = access::follow_non_null(source, value).ok().flatten()?;
     Some((reached.owner, reached.object))
 }
 
@@ -508,10 +506,10 @@ fn latin_in(source: &dyn Source, font: &Dict, read: &Font, composite: bool) -> O
 /// array.
 fn given_widths(source: &dyn Source, font: &Dict) -> Option<RangeInclusive<u32>> {
     let integer = |key: &[u8]| {
-        let read = access::i64_for_with(source, font, None, key, Rules::Iso, HOPS, &mut ());
+        let read = access::i64_for_with(source, font, None, key, Rules::Iso, &mut ());
         read.ok().flatten()
     };
-    let widths = access::array_for_with(source, font, None, b"Widths", Rules::Iso, HOPS, &mut ());
+    let widths = access::array_for_with(source, font, None, b"Widths", Rules::Iso, &mut ());
     let (widths, ..) = widths.ok().flatten()?;
     let first = integer(b"FirstChar").unwrap_or(0);
     let end = first.saturating_add(widths.len() as i64);

@@ -52,7 +52,6 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, dict};
 
@@ -218,15 +217,8 @@ fn dated<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             // Told in the object that holds the string, where it's by
             // reference: found again, quietly, as the read found it.
             let objects = ByRef(&read.objects);
-            let found = access::entry_for_with(
-                objects,
-                dict,
-                within,
-                key.as_bytes(),
-                read.rules,
-                HOPS,
-                &mut (),
-            );
+            let found =
+                access::entry_for_with(objects, dict, within, key.as_bytes(), read.rules, &mut ());
             let (owner, at) = match found {
                 Ok(Some(found)) => (found.owner, found.object.at()),
                 _ => (within, dict.get(key.as_bytes()).and_then(Object::at)),

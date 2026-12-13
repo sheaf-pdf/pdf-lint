@@ -6,7 +6,6 @@ use std::cell::RefCell;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::HOPS;
 use pdf_objects::object::{Stream, Value};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable};
@@ -142,7 +141,7 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// ([`access::entry_for_with`]). A `null` is kept as what it is.
     pub(crate) fn entry(&self, dict: &'o Dict, key: &[u8]) -> Option<&'o Object> {
         self.read(|objects, sink| {
-            access::entry_for_with(objects, dict, None, key, Rules::Pdfium, HOPS, sink)
+            access::entry_for_with(objects, dict, None, key, Rules::Pdfium, sink)
         })
         .map(|reached| reached.object)
     }
@@ -159,10 +158,8 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// at most, as PDFium's `GetDict` reads a value's direct object
     /// ([`access::dict_of_with`]).
     pub(crate) fn dict_of(&self, value: &'o Object) -> Option<&'o Dict> {
-        self.read(|objects, sink| {
-            access::dict_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
-        })
-        .map(|(dict, _)| dict)
+        self.read(|objects, sink| access::dict_of_with(objects, value, None, Rules::Pdfium, sink))
+            .map(|(dict, _)| dict)
     }
 
     /// [`ObjReader::dict_of`] of `dict`'s `key`, PDFium's `GetDictFor`.
@@ -173,10 +170,8 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// The array `value` is, through one reference, as PDFium's `GetArrayFor`
     /// and `GetArrayAt` read one ([`access::array_of_with`]).
     pub(crate) fn array_of(&self, value: &'o Object) -> Option<&'o [Object]> {
-        self.read(|objects, sink| {
-            access::array_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
-        })
-        .map(|(items, _, _)| items)
+        self.read(|objects, sink| access::array_of_with(objects, value, None, Rules::Pdfium, sink))
+            .map(|(items, _, _)| items)
     }
 
     /// [`ObjReader::array_of`] of `dict`'s `key`, PDFium's `GetArrayFor`.
@@ -188,10 +183,8 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// ([`access::f32_of_with`]): through one reference, and 0 for what's no
     /// number, a reference to nothing and one to a reference.
     pub(crate) fn float_of(&self, value: &'o Object) -> f32 {
-        self.read(|objects, sink| {
-            access::f32_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
-        })
-        .unwrap_or(0.0)
+        self.read(|objects, sink| access::f32_of_with(objects, value, None, Rules::Pdfium, sink))
+            .unwrap_or(0.0)
     }
 
     /// [`ObjReader::float_of`] of `array`'s element `i`, as PDFium's
@@ -206,7 +199,7 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// a reference.
     pub(crate) fn integer_of(&self, value: &'o Object) -> i32 {
         self.read(|objects, sink| {
-            access::integer_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+            access::integer_of_with(objects, value, None, Rules::Pdfium, sink)
         })
         .unwrap_or(0)
     }
@@ -215,7 +208,7 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// ([`access::integer_for_with`]): `absent` where it has no such key.
     pub(crate) fn integer_for(&self, dict: &'o Dict, key: &[u8], absent: i32) -> i32 {
         self.read(|objects, sink| {
-            access::integer_for_with(objects, dict, None, key, absent, Rules::Pdfium, HOPS, sink)
+            access::integer_for_with(objects, dict, None, key, absent, Rules::Pdfium, sink)
                 .map(Some)
         })
         .unwrap_or(absent)
@@ -226,7 +219,7 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// anything else.
     pub(crate) fn bool_for(&self, dict: &'o Dict, key: &[u8]) -> Option<bool> {
         self.read(|objects, sink| {
-            access::bool_for_with(objects, dict, None, key, Rules::Pdfium, HOPS, sink)
+            access::bool_for_with(objects, dict, None, key, Rules::Pdfium, sink)
         })
     }
 
@@ -236,7 +229,7 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// reference; none for anything else.
     pub(crate) fn byte_string_of(&self, value: &'o Object) -> Option<Cow<'o, [u8]>> {
         self.read(|objects, sink| {
-            access::byte_string_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+            access::byte_string_of_with(objects, value, None, Rules::Pdfium, sink)
         })
     }
 
@@ -258,9 +251,7 @@ impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// The stream `value` names through one reference, with its number, as
     /// PDFium's `GetStreamFor` reads one ([`access::stream_of_with`]).
     pub(crate) fn stream_of(&self, value: &'o Object) -> Option<(ObjectId, &'o Stream)> {
-        self.read(|objects, sink| {
-            access::stream_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
-        })
+        self.read(|objects, sink| access::stream_of_with(objects, value, None, Rules::Pdfium, sink))
     }
 }
 

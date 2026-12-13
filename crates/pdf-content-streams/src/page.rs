@@ -23,7 +23,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
 
-use pdf_objects::limits::{Bounds, Budget, HOPS};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams, Triage, Unreadable, Value, access};
 
 use crate::inline::ResCx;
@@ -649,7 +649,7 @@ impl Join {
     /// `/Contents` or an element doesn't read for any reason but the file's
     /// damage ([`Why::Damaged`]), as [`contents`] gives it: never read as no
     /// stream. Under [`Rules::Iso`], that's a chain of references past
-    /// [`HOPS`] too ([`Why::Capped`]). And for each stream, what
+    /// [`HOPS`](pdf_objects::limits::HOPS) too ([`Why::Capped`]). And for each stream, what
     /// [`Join::push_or_empty`] refuses. The streams added before it stay
     /// joined.
     ///
@@ -703,7 +703,7 @@ impl Join {
 /// a reference once ([`access::direct`]), so a reference to another
 /// reference names none; ISO 32000-2 follows a chain of them to its end
 /// (7.3.10; [`access::follow_with`]), so one on a loop names none, and one
-/// past [`HOPS`] is the `Err`. A reference to nothing, or to an object that
+/// past [`HOPS`](pdf_objects::limits::HOPS) is the `Err`. A reference to nothing, or to an object that
 /// doesn't read for the file's own damage, names none under either. What
 /// names none is no stream, as what names something else is. Nothing is
 /// told: the lister tells no fault.
@@ -714,7 +714,7 @@ fn named<'o, O: Resolve<'o>>(
 ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
     let objects: &dyn Resolve<'o> = objects;
     let reached = if rules == Rules::Iso {
-        access::follow_with(objects, value, None, HOPS, &mut ())?
+        access::follow_with(objects, value, None, &mut ())?
     } else {
         access::direct(objects, value)?
     };
@@ -744,7 +744,7 @@ fn named<'o, O: Resolve<'o>>(
 /// take, not given or detached ([`Why::Limit`], [`Why::Bounds`],
 /// [`Why::Capped`], [`Why::Locked`], [`Why::Filter`], [`Why::Source`],
 /// [`Why::Detached`]), and under [`Rules::Iso`] a chain of references past
-/// [`HOPS`], is an `Err` item, never read as no stream, and the
+/// [`HOPS`](pdf_objects::limits::HOPS), is an `Err` item, never read as no stream, and the
 /// elements after it are still given: whether to stop there, or go without
 /// it ([`Join::push_without`]), is the caller's, as [`Join::push_contents`]
 /// stops. A `/Contents` that doesn't read so is one `Err` item, and the

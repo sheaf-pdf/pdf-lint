@@ -13,9 +13,8 @@ use std::fmt;
 #[cfg(target_has_atomic = "ptr")]
 use std::sync::Arc;
 
-#[cfg(feature = "filters")]
 use crate::Rules;
-use crate::access;
+use crate::access::{self, Reached};
 use crate::fault::quote;
 use crate::limits::HOPS;
 use crate::object::{Dict, Name, Named, Object, ObjectId, Value};
@@ -396,7 +395,8 @@ pub fn expand_filter_name(name: &[u8]) -> &[u8] {
 }
 
 /// Parses `dict`'s `/Filter` and `/DecodeParms` entries through [`Resolve::resolve`], stopping
-/// at the first non-standard filter.
+/// at the first non-standard filter, each reference among them followed as `rules` say
+/// ([`parse_filter_chain_with`]).
 ///
 /// # Errors
 ///
@@ -405,14 +405,29 @@ pub fn expand_filter_name(name: &[u8]) -> &[u8] {
 pub fn parse_filter_chain<'o, R: Resolve<'o> + Copy>(
     objects: R,
     dict: &'o Dict,
+    rules: Rules,
 ) -> Result<(ParsedFilterChain, Option<&'o [u8]>), FilterChainError<Unreadable>> {
     let resolver = |id: ObjectId| objects.resolve(id);
-    parse_filter_chain_with(dict, Some(&resolver))
+    parse_filter_chain_with(dict, Some(&resolver), rules)
 }
 
 /// Parses `dict`'s `/Filter` and `/DecodeParms` entries using an optional reference resolver
 /// (`None` rejects indirect references with [`Unfiltered::Reference`], as required for
 /// cross-reference stream dictionaries in ISO 32000-2 §7.5.8.2).
+///
+/// A reference among them is followed as `rules` say:
+///
+/// - [`Rules::Iso`]: each value, each element of `/Filter`'s or `/DecodeParms`' array, and each
+///   parameter, through its chain of references, as ISO 32000-2 reads a value (7.3.10), through
+///   [`HOPS`] of them at most.
+/// - [`Rules::Pdfium`]: as PDFium's `GetDecoderArray` reads them (`as of chromium/8152`):
+///   `/Filter`, and each element of its array, through one reference (`GetDirectObjectFor`,
+///   `GetDirectObjectAt`), a value that names another reference none, so a `/Filter` so given
+///   is no filter and the data is as written; `/DecodeParms` beside a lone filter through two
+///   (`GetDirectObjectFor`, then `GetDict`, which follows the reference the first names), and
+///   beside an array of filters through one, and each element of its array through one
+///   (`GetDictAt`); and a parameter as `GetIntegerFor` reads it
+///   ([`access::integer_of_with`]).
 ///
 /// Returns `(chain, first_non_standard_raw_name)`.
 ///
@@ -423,17 +438,17 @@ pub fn parse_filter_chain<'o, R: Resolve<'o> + Copy>(
 pub fn parse_filter_chain_with<'a, E>(
     dict: &'a Dict,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
+    rules: Rules,
 ) -> Result<(ParsedFilterChain, Option<&'a [u8]>), FilterChainError<E>> {
-    let names: Vec<&'a [u8]> = match dict
-        .get(b"Filter")
-        .map(|o| chain_resolved(o, resolve))
-        .transpose()?
-    {
+    let filter = (dict.get(b"Filter"))
+        .map(|o| chain_resolved(o, resolve, rules))
+        .transpose()?;
+    let names: Vec<&'a [u8]> = match filter {
         None | Some(None) => Vec::new(),
         Some(Some(filter)) => match filter.value() {
             Value::Name(name) => vec![&name[..]],
             Value::Array(array) => (array.iter())
-                .map(|o| Ok(chain_resolved(o, resolve)?.and_then(Object::as_name)))
+                .map(|o| Ok(chain_resolved(o, resolve, rules)?.and_then(Object::as_name)))
                 .collect::<Result<Option<_>, FilterChainError<E>>>()?
                 .ok_or(Unfiltered::Names)?,
             _ => return Err(Unfiltered::Filter.into()),
@@ -442,7 +457,8 @@ pub fn parse_filter_chain_with<'a, E>(
     if names.len() > FILTERS {
         return Err(Unfiltered::Filters { count: names.len() }.into());
     }
-    let parms = chain_parameters(dict, names.len(), resolve)?;
+    let lone = matches!(filter.flatten().map(Object::value), Some(Value::Name(_)));
+    let parms = chain_parameters(dict, names.len(), lone, resolve, rules)?;
     let mut standard = Vec::new();
     let mut iter = names.into_iter().zip(parms);
     while let Some((name, parms)) = iter.next() {
@@ -454,17 +470,17 @@ pub fn parse_filter_chain_with<'a, E>(
         };
         standard.push(match name {
             b"FlateDecode" | b"Fl" => StandardFilter::Flate {
-                predictor: map_filter_param(name, chain_predictor(parms, resolve))?,
+                predictor: map_filter_param(name, chain_predictor(parms, resolve, rules))?,
             },
             b"LZWDecode" | b"LZW" => StandardFilter::Lzw {
-                early_change: map_filter_param(name, chain_early_change(parms, resolve))?,
-                predictor: map_filter_param(name, chain_predictor(parms, resolve))?,
+                early_change: map_filter_param(name, chain_early_change(parms, resolve, rules))?,
+                predictor: map_filter_param(name, chain_predictor(parms, resolve, rules))?,
             },
             b"ASCIIHexDecode" | b"AHx" => none(StandardFilter::AsciiHex)?,
             b"ASCII85Decode" | b"A85" => none(StandardFilter::Ascii85)?,
             b"RunLengthDecode" | b"RL" => none(StandardFilter::RunLength)?,
             b"Crypt" => {
-                map_filter_param(name, chain_crypt(parms, resolve))?;
+                map_filter_param(name, chain_crypt(parms, resolve, rules))?;
                 continue;
             }
             _ => {
@@ -530,13 +546,34 @@ impl<'a, E> Resolve<'a> for &Through<'_, 'a, E> {
     }
 }
 
-/// `o`, or what its chain of references leads to, as ISO 32000-2 reads a value (7.3.10), through
-/// [`HOPS`] of them at most ([`access::follow_non_null_with`]): none for a null, a reference to no
-/// object, or a loop of them. A chain past [`HOPS`] is [`Unfiltered::Chain`], the reader's cap,
-/// and where references aren't followed one is [`Unfiltered::Reference`].
+/// `read` of the filter chain's resolver as a [`Through`]: what it gives, or the resolver's own
+/// failure, or else the one error [`access`]' following makes of itself, a chain past [`HOPS`],
+/// the reader's cap ([`Unfiltered::Chain`]).
+fn through<'a, E, T>(
+    resolve: &dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>,
+    read: impl FnOnce(&Through<'_, 'a, E>) -> Result<T, Unreadable>,
+) -> Result<T, FilterChainError<E>> {
+    let through = Through {
+        resolve,
+        failed: Cell::new(None),
+    };
+    read(&through).map_err(|past| match through.failed.take() {
+        Some(error) => FilterChainError::Resolve(error),
+        None => Unfiltered::Chain { id: past.id }.into(),
+    })
+}
+
+/// `o`, or what it refers to, followed as `rules` follow a value of the filters
+/// ([`parse_filter_chain_with`]): under [`Rules::Iso`] its chain of references, as ISO 32000-2
+/// reads a value (7.3.10), through [`HOPS`] of them at most ([`access::follow_non_null_with`]);
+/// under [`Rules::Pdfium`] one reference ([`access::direct_with`]), one that names another
+/// none. None for a null, a reference to no object, or a loop of them. A chain past [`HOPS`] is
+/// [`Unfiltered::Chain`], the reader's cap, and where references aren't followed one is
+/// [`Unfiltered::Reference`].
 fn chain_resolved<'a, E>(
     o: &'a Object,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
+    rules: Rules,
 ) -> Result<Option<&'a Object>, FilterChainError<E>> {
     let Some(resolve) = resolve else {
         return match o.value() {
@@ -545,30 +582,52 @@ fn chain_resolved<'a, E>(
             _ => Ok(Some(o)),
         };
     };
-    let through = Through {
-        resolve,
-        failed: Cell::new(None),
-    };
-    match access::follow_non_null_with(&through, o, None, HOPS, &mut ()) {
-        Ok(reached) => Ok(reached.map(|reached| reached.object)),
-        // The resolver's own failure, or else the one error the following
-        // makes of itself: a chain past the cap.
-        Err(past) => match through.failed.take() {
-            Some(error) => Err(FilterChainError::Resolve(error)),
-            None => Err(Unfiltered::Chain { id: past.id }.into()),
-        },
-    }
+    let reached = through(resolve, |through| match rules {
+        Rules::Iso => access::follow_non_null_with(through, o, None, &mut ()),
+        _ => access::direct_with(through, o, None, &mut ()),
+    })?;
+    Ok(reached
+        .map(|reached| reached.object)
+        .filter(|o| !o.is_null()))
+}
+
+/// `dict`'s `/DecodeParms`, beside a lone filter, as PDFium reads it (`as of chromium/8152`):
+/// `GetDirectObjectFor`'s one reference ([`access::entry_for_with`]), and where that names
+/// another, `GetDict`'s one more ([`access::direct_with`]); none for a null.
+fn lone_parameters<'a, E>(
+    dict: &'a Dict,
+    resolve: &dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>,
+) -> Result<Option<&'a Object>, FilterChainError<E>> {
+    let reached = through(resolve, |through| {
+        let entry =
+            access::entry_for_with(through, dict, None, b"DecodeParms", Rules::Pdfium, &mut ())?;
+        match entry {
+            Some(Reached { object, owner, .. }) => {
+                access::direct_with(through, object, owner, &mut ())
+            }
+            None => Ok(None),
+        }
+    })?;
+    Ok(reached
+        .map(|reached| reached.object)
+        .filter(|o| !o.is_null()))
 }
 
 fn chain_parameters<'a, E>(
     dict: &'a Dict,
     count: usize,
+    lone: bool,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
+    rules: Rules,
 ) -> Result<Vec<Option<&'a Object>>, FilterChainError<E>> {
     let Some(parms) = dict.get(b"DecodeParms") else {
         return Ok(vec![None; count]);
     };
-    let Some(parms) = chain_resolved(parms, resolve)? else {
+    let parms = match resolve {
+        Some(resolve) if lone && rules != Rules::Iso => lone_parameters(dict, resolve)?,
+        _ => chain_resolved(parms, resolve, rules)?,
+    };
+    let Some(parms) = parms else {
         return Ok(vec![None; count]);
     };
     Ok(match parms.value() {
@@ -581,16 +640,21 @@ fn chain_parameters<'a, E>(
             .into());
         }
         Value::Array(array) => (array.iter())
-            .map(|o| chain_resolved(o, resolve))
+            .map(|o| chain_resolved(o, resolve, rules))
             .collect::<Result<_, _>>()?,
         _ => vec![Some(parms); count],
     })
 }
 
+/// A filter's parameter `key` in `parms`, none where it has none: under [`Rules::Iso`] an
+/// integer through its chain of references, another type [`Unfiltered::Integer`]; under
+/// [`Rules::Pdfium`] as PDFium's `GetIntegerFor` reads it ([`access::integer_of_with`]): one
+/// reference, one that doesn't come to a number `0`.
 fn chain_integer<'a, E>(
     parms: Option<&'a Object>,
     key: &'static str,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
+    rules: Rules,
 ) -> Result<Option<i64>, FilterChainError<E>> {
     let Some(Value::Dict(dict)) = parms.map(Object::value) else {
         return Ok(None);
@@ -598,7 +662,21 @@ fn chain_integer<'a, E>(
     let Some(value) = dict.get(key.as_bytes()) else {
         return Ok(None);
     };
-    match chain_resolved(value, resolve)?.map(Object::value) {
+    if rules != Rules::Iso {
+        let read = |through: &Through<'_, 'a, E>| {
+            access::integer_of_with(through, value, None, rules, &mut ())
+        };
+        return match resolve {
+            Some(resolve) => Ok(through(resolve, read)?.map(i64::from)),
+            None if value.as_reference().is_some() => Err(Unfiltered::Reference.into()),
+            // A direct value, which no reference is followed to read.
+            None => {
+                let none = |_: ObjectId| Ok::<Option<&'a Object>, E>(None);
+                Ok(through(&none, read)?.map(i64::from))
+            }
+        };
+    }
+    match chain_resolved(value, resolve, rules)?.map(Object::value) {
         None => Ok(None),
         Some(Value::Integer(n)) => Ok(Some(*n)),
         Some(_) => Err(Unfiltered::Integer { key }.into()),
@@ -608,11 +686,12 @@ fn chain_integer<'a, E>(
 fn chain_predictor<'a, E>(
     parms: Option<&'a Object>,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
+    rules: Rules,
 ) -> Result<FilterPredictor, FilterChainError<E>> {
-    let colors = chain_integer(parms, "Colors", resolve)?;
-    let bits = chain_integer(parms, "BitsPerComponent", resolve)?;
-    let columns = chain_integer(parms, "Columns", resolve)?;
-    let png = match chain_integer(parms, "Predictor", resolve)? {
+    let colors = chain_integer(parms, "Colors", resolve, rules)?;
+    let bits = chain_integer(parms, "BitsPerComponent", resolve, rules)?;
+    let columns = chain_integer(parms, "Columns", resolve, rules)?;
+    let png = match chain_integer(parms, "Predictor", resolve, rules)? {
         None | Some(1) => return Ok(FilterPredictor::None),
         Some(2) => false,
         Some(10..=15) => true,
@@ -646,8 +725,9 @@ fn chain_predictor<'a, E>(
 fn chain_early_change<'a, E>(
     parms: Option<&'a Object>,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
+    rules: Rules,
 ) -> Result<bool, FilterChainError<E>> {
-    match chain_integer(parms, "EarlyChange", resolve)? {
+    match chain_integer(parms, "EarlyChange", resolve, rules)? {
         None | Some(1) => Ok(true),
         Some(0) => Ok(false),
         Some(value) => Err(Unfiltered::EarlyChange { value }.into()),
@@ -657,6 +737,7 @@ fn chain_early_change<'a, E>(
 fn chain_crypt<'a, E>(
     parms: Option<&'a Object>,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
+    rules: Rules,
 ) -> Result<(), FilterChainError<E>> {
     let Some(parms) = parms else {
         return Ok(());
@@ -665,7 +746,7 @@ fn chain_crypt<'a, E>(
         return Err(Unfiltered::NotADictionary.into());
     };
     for (key, value) in dict.iter() {
-        let value = chain_resolved(value, resolve)?;
+        let value = chain_resolved(value, resolve, rules)?;
         let taken = match key {
             b"Name" => true,
             b"Type" => value.is_none_or(|v| v.as_name() == Some(b"CryptFilterDecodeParms")),
@@ -1320,7 +1401,8 @@ mod tests {
             objects.insert(ObjectId::new(references, 0), last);
             let dict = crate::dict! { "Filter" => Object::reference(1) };
             let resolve = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
-            parse_filter_chain_with(&dict, Some(&resolve)).map(|(chain, _)| chain.standard.len())
+            parse_filter_chain_with(&dict, Some(&resolve), Rules::Iso)
+                .map(|(chain, _)| chain.standard.len())
         };
         let most = u32::try_from(HOPS).unwrap();
         assert_eq!(filters(most, false), Ok(1));
@@ -1346,7 +1428,7 @@ mod tests {
             "DecodeParms" => crate::dict! { "Predictor" => Object::reference(1) },
         };
         let resolve = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
-        let why = parse_filter_chain_with(&dict, Some(&resolve)).unwrap_err();
+        let why = parse_filter_chain_with(&dict, Some(&resolve), Rules::Iso).unwrap_err();
         assert!(
             matches!(why, FilterChainError::Unfiltered(Unfiltered::Chain { .. })),
             "{why:?}"
@@ -1354,8 +1436,115 @@ mod tests {
         // The resolver's own failure is its own.
         let failing = |_: ObjectId| Err::<Option<&Object>, _>("gone");
         let dict = crate::dict! { "Filter" => Object::reference(1) };
-        let why = parse_filter_chain_with(&dict, Some(&failing)).unwrap_err();
-        assert_eq!(why, FilterChainError::Resolve("gone"));
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let why = parse_filter_chain_with(&dict, Some(&failing), rules).unwrap_err();
+            assert_eq!(why, FilterChainError::Resolve("gone"), "{rules:?}");
+        }
+    }
+
+    /// Under PDFium's rules, the filters are read as `GetDecoderArray` reads
+    /// them: `/Filter` and an element of its array through one reference, a
+    /// value that names another none, so that `/Filter` is no filter; a lone
+    /// filter's `/DecodeParms` through two, an array's and each element of it
+    /// through one; a parameter as `GetIntegerFor` reads it, one that doesn't
+    /// come to a number `0`. ISO's rules follow each through its chain.
+    #[test]
+    fn under_pdfiums_rules_the_filters_are_followed_as_pdfium_follows_them() {
+        // Objects 10 on: a chain of `references` from object 10, its last
+        // `end`.
+        let chain = |references: u32, end: Object| {
+            let mut objects = BTreeMap::new();
+            for n in 0..references - 1 {
+                objects.insert(ObjectId::new(10 + n, 0), Object::reference(11 + n));
+            }
+            objects.insert(ObjectId::new(9 + references, 0), end);
+            objects
+        };
+        let parse = |dict: &Dict, objects: &BTreeMap<ObjectId, Object>, rules| {
+            let resolve = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
+            parse_filter_chain_with(dict, Some(&resolve), rules).map(|(chain, _)| chain.standard)
+        };
+        let flate = |predictor| StandardFilter::Flate { predictor };
+        let png = FilterPredictor::Png(PredictorLayout {
+            colors: 1,
+            bits_per_component: 8,
+            columns: 4,
+        });
+        let parms = || crate::dict! { "Predictor" => 12, "Columns" => 4 };
+        let at = Object::reference(10);
+        for references in 1..=3 {
+            // `/Filter`, and an element of its array.
+            let objects = chain(references, Object::name("FlateDecode"));
+            for dict in [
+                crate::dict! { "Filter" => at.clone() },
+                crate::dict! { "Filter" => vec![at.clone()] },
+            ] {
+                let iso = parse(&dict, &objects, Rules::Iso);
+                assert_eq!(iso, Ok(vec![flate(FilterPredictor::None)]), "{references}");
+                let pdfium = parse(&dict, &objects, Rules::Pdfium);
+                let element = dict.get(b"Filter").is_some_and(|f| f.as_array().is_some());
+                let expected = match (references, element) {
+                    (1, _) => Ok(vec![flate(FilterPredictor::None)]),
+                    // No filter: the data as written.
+                    (_, false) => Ok(vec![]),
+                    // An array of what isn't names, as one direct.
+                    (_, true) => Err(Unfiltered::Names.into()),
+                };
+                assert_eq!(pdfium, expected, "{references}, {dict:?}");
+            }
+            // `/DecodeParms` beside a lone filter, and beside an array of one,
+            // and an element of its array.
+            let objects = chain(references, Object::from(parms()));
+            for (dict, followed) in [
+                (
+                    crate::dict! { "Filter" => Object::name("FlateDecode"), "DecodeParms" => at.clone() },
+                    2,
+                ),
+                (
+                    crate::dict! { "Filter" => vec![Object::name("FlateDecode")], "DecodeParms" => at.clone() },
+                    1,
+                ),
+                (
+                    crate::dict! { "Filter" => vec![Object::name("FlateDecode")], "DecodeParms" => vec![at.clone()] },
+                    1,
+                ),
+            ] {
+                let iso = parse(&dict, &objects, Rules::Iso);
+                assert_eq!(iso, Ok(vec![flate(png)]), "{references}, {dict:?}");
+                let pdfium = parse(&dict, &objects, Rules::Pdfium);
+                let expected = match references <= followed {
+                    true => flate(png),
+                    false => flate(FilterPredictor::None),
+                };
+                assert_eq!(pdfium, Ok(vec![expected]), "{references}, {dict:?}");
+            }
+        }
+        // A parameter through a reference is read; through two, `0`, which no
+        // predictor takes; a real as PDFium's integer reads it.
+        let given = |columns: Object| {
+            let mut parms = parms();
+            parms.set("Columns", columns);
+            crate::dict! { "Filter" => Object::name("FlateDecode"), "DecodeParms" => parms }
+        };
+        let parameters = |why| {
+            Err(FilterChainError::Unfiltered(Unfiltered::Parameters {
+                filter: b"FlateDecode".to_vec(),
+                why: Box::new(why),
+            }))
+        };
+        let objects = chain(2, Object::from(4));
+        let one = parse(&given(Object::reference(11)), &objects, Rules::Pdfium);
+        assert_eq!(one, Ok(vec![flate(png)]));
+        let two = parse(&given(at.clone()), &objects, Rules::Pdfium);
+        assert_eq!(two, parameters(Unfiltered::Zero));
+        assert_eq!(
+            parse(&given(at.clone()), &objects, Rules::Iso),
+            Ok(vec![flate(png)])
+        );
+        let real = parse(&given(Object::from(4.5)), &objects, Rules::Pdfium);
+        assert_eq!(real, Ok(vec![flate(png)]));
+        let iso = parse(&given(Object::from(4.5)), &objects, Rules::Iso);
+        assert_eq!(iso, parameters(Unfiltered::Integer { key: "Columns" }));
     }
 
     #[cfg(feature = "filters")]

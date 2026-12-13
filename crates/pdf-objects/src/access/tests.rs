@@ -152,7 +152,7 @@ fn integer_for_reads_each_class_by_each_rules() {
     let d = entries.as_dict().unwrap();
     let read = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            integer_for_with(store, d, Some(D), key, -1, rules, HOPS, sink)
+            integer_for_with(store, d, Some(D), key, -1, rules, sink)
         }
     };
     let iso: &[Row<i32>] = &[
@@ -220,7 +220,7 @@ fn the_other_numbers_read_each_class_by_each_rules() {
     let d = entries.as_dict().unwrap();
     let i64s = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            i64_for_with(store, d, Some(D), key, rules, HOPS, sink)
+            i64_for_with(store, d, Some(D), key, rules, sink)
         }
     };
     check(
@@ -252,7 +252,7 @@ fn the_other_numbers_read_each_class_by_each_rules() {
 
     let numbers = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            number_for_with(store, d, Some(D), key, rules, HOPS, sink)
+            number_for_with(store, d, Some(D), key, rules, sink)
         }
     };
     check(
@@ -292,7 +292,7 @@ fn the_other_numbers_read_each_class_by_each_rules() {
 
     let floats = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            f32_for_with(store, d, Some(D), key, -2.0, rules, HOPS, sink)
+            f32_for_with(store, d, Some(D), key, -2.0, rules, sink)
         }
     };
     check(
@@ -329,7 +329,7 @@ fn a_boolean_and_a_name_are_read_in_place_by_pdfiums_rules() {
     let d = entries.as_dict().unwrap();
     let bools = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            bool_for_with(store, d, Some(D), key, rules, HOPS, sink)
+            bool_for_with(store, d, Some(D), key, rules, sink)
         }
     };
     check(
@@ -364,7 +364,7 @@ fn a_boolean_and_a_name_are_read_in_place_by_pdfiums_rules() {
 
     let names = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            name_for_with(store, d, Some(D), key, rules, HOPS, sink)
+            name_for_with(store, d, Some(D), key, rules, sink)
         }
     };
     let hi: Result<Option<&[u8]>, Why> = Ok(Some(b"Hi"));
@@ -403,7 +403,7 @@ fn a_byte_string_is_a_numbers_text_by_pdfiums_rules() {
     let d = entries.as_dict().unwrap();
     let strings = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            byte_string_for_with(store, d, Some(D), key, rules, HOPS, sink)
+            byte_string_for_with(store, d, Some(D), key, rules, sink)
         }
     };
     let made = |text: &str| -> Result<Option<Cow<'static, [u8]>>, Why> {
@@ -445,9 +445,9 @@ fn a_byte_string_is_a_numbers_text_by_pdfiums_rules() {
         strings(Rules::Pdfium),
     );
     // What's written is borrowed; what's made is owned.
-    let name = byte_string_for(store, d, b"Name", Rules::Pdfium, HOPS).unwrap();
+    let name = byte_string_for(store, d, b"Name", Rules::Pdfium).unwrap();
     assert!(matches!(name, Some(Cow::Borrowed(b"Hi"))));
-    let real = byte_string_for(store, d, b"Real", Rules::Pdfium, HOPS).unwrap();
+    let real = byte_string_for(store, d, b"Real", Rules::Pdfium).unwrap();
     assert!(matches!(real, Some(Cow::Owned(_))));
 }
 
@@ -458,7 +458,7 @@ fn a_text_string_is_a_string_by_isos_rules_and_a_name_too_by_pdfiums() {
     let d = entries.as_dict().unwrap();
     let texts = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            string_for_with(store, d, Some(D), key, rules, HOPS, sink)
+            string_for_with(store, d, Some(D), key, rules, sink)
         }
     };
     let text: Result<Option<&[u8]>, Why> = Ok(Some(b"text"));
@@ -508,8 +508,8 @@ fn an_encrypted_string_is_locked_and_its_error_names_its_key() {
     };
     for rules in [Rules::Iso, Rules::Pdfium] {
         let reads: [Locked; 2] = [
-            |s, d, key, rules| byte_string_for_with(s, d, Some(D), key, rules, HOPS, &mut ()).err(),
-            |s, d, key, rules| string_for_with(s, d, Some(D), key, rules, HOPS, &mut ()).err(),
+            |s, d, key, rules| byte_string_for_with(s, d, Some(D), key, rules, &mut ()).err(),
+            |s, d, key, rules| string_for_with(s, d, Some(D), key, rules, &mut ()).err(),
         ];
         for read in reads {
             let direct = read(store, &entries, b"Secret", rules).unwrap();
@@ -527,13 +527,13 @@ fn an_encrypted_string_is_locked_and_its_error_names_its_key() {
             );
         }
         let value = Object::reference(18);
-        let of = string_of_with(store, &value, None, rules, HOPS, &mut ()).unwrap_err();
+        let of = string_of_with(store, &value, None, rules, &mut ()).unwrap_err();
         assert_eq!(
             &*of.message,
             "18 0 R holds a string as ciphertext: it takes a password"
         );
         let unowned = Object::new(Value::String(Str::encrypted(*b"cipher"), None));
-        let of = byte_string_of_with(store, &unowned, None, rules, HOPS, &mut ()).unwrap_err();
+        let of = byte_string_of_with(store, &unowned, None, rules, &mut ()).unwrap_err();
         assert_eq!(of.id, ObjectId::new(0, 0));
     }
 }
@@ -546,7 +546,7 @@ fn dictionaries_arrays_and_streams_read_each_class_by_each_rules() {
     let k42 = Some(Value::Integer(42));
     let dicts = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            Ok(dict_for_with(store, d, Some(D), key, rules, HOPS, sink)?
+            Ok(dict_for_with(store, d, Some(D), key, rules, sink)?
                 .map(|(dict, owner)| (dict.get(b"K").map(Object::value).cloned(), owner)))
         }
     };
@@ -582,12 +582,12 @@ fn dictionaries_arrays_and_streams_read_each_class_by_each_rules() {
     );
     // Two references: `GetDictFor` follows both.
     let two = Object::reference(33);
-    let got = dict_of_with(store, &two, None, Rules::Pdfium, HOPS, &mut ()).unwrap();
+    let got = dict_of_with(store, &two, None, Rules::Pdfium, &mut ()).unwrap();
     assert_eq!(got, Some((&dict! { "K" => 42 }, Some(id(16)))));
 
     let arrays = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            Ok(array_for_with(store, d, Some(D), key, rules, HOPS, sink)?
+            Ok(array_for_with(store, d, Some(D), key, rules, sink)?
                 .map(|(items, owner, _)| (items.len(), owner)))
         }
     };
@@ -614,14 +614,12 @@ fn dictionaries_arrays_and_streams_read_each_class_by_each_rules() {
 
     for rules in [Rules::Iso, Rules::Pdfium] {
         let stream = Object::reference(15);
-        let (got, faults) = both(|sink| {
-            Ok(stream_of_with(store, &stream, None, rules, HOPS, sink)?.map(|(at, _)| at))
-        });
+        let (got, faults) =
+            both(|sink| Ok(stream_of_with(store, &stream, None, rules, sink)?.map(|(at, _)| at)));
         assert_eq!((got, kinds(&faults)), (Ok(Some(id(15))), vec![]));
         let direct = d.get(b"Int").unwrap();
-        let (got, faults) = both(|sink| {
-            Ok(stream_of_with(store, direct, Some(D), rules, HOPS, sink)?.map(|(at, _)| at))
-        });
+        let (got, faults) =
+            both(|sink| Ok(stream_of_with(store, direct, Some(D), rules, sink)?.map(|(at, _)| at)));
         assert_eq!((got, kinds(&faults)), (Ok(None), vec![WrongType]));
     }
 }
@@ -640,12 +638,12 @@ fn an_array_is_placed_where_it_was_reached() {
     let d = dict! { "A" => Object::reference(17).with_span(written), "B" => direct };
     for rules in [Rules::Iso, Rules::Pdfium] {
         let (got, _) = both(|sink| {
-            Ok(array_for_with(store, &d, Some(D), b"A", rules, HOPS, sink)?
+            Ok(array_for_with(store, &d, Some(D), b"A", rules, sink)?
                 .map(|(items, owner, at)| (items.len(), owner, at)))
         });
         assert_eq!(got, Ok(Some((2, Some(id(17)), Some(held)))), "{rules:?}");
         let (got, _) = both(|sink| {
-            Ok(array_for_with(store, &d, Some(D), b"B", rules, HOPS, sink)?
+            Ok(array_for_with(store, &d, Some(D), b"B", rules, sink)?
                 .map(|(items, owner, at)| (items.len(), owner, at)))
         });
         assert_eq!(got, Ok(Some((1, Some(D), Some(written)))), "{rules:?}");
@@ -659,7 +657,7 @@ fn an_array_of_n_numbers_is_exactly_n_by_each_rules() {
     let d = entries.as_dict().unwrap();
     let boxes = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            numbers_for_with::<4, _, _>(store, d, Some(D), key, rules, HOPS, sink)
+            numbers_for_with::<4, _, _>(store, d, Some(D), key, rules, sink)
         }
     };
     check(
@@ -696,22 +694,22 @@ fn an_array_of_n_numbers_is_exactly_n_by_each_rules() {
         boxes(Rules::Pdfium),
     );
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let matrix = numbers_for_with::<6, _, _>(store, d, None, b"Matrix", rules, HOPS, &mut ());
+        let matrix = numbers_for_with::<6, _, _>(store, d, None, b"Matrix", rules, &mut ());
         assert_eq!(matrix, Ok(Some([1.0, 0.0, 0.0, 1.0, 10.0, 20.0])));
-        let four = numbers_for_with::<4, _, _>(store, d, None, b"Matrix", rules, HOPS, &mut ());
+        let four = numbers_for_with::<4, _, _>(store, d, None, b"Matrix", rules, &mut ());
         assert_eq!(four, Ok(None));
     }
     // A wrong length is told at the array; a wrong element at the element.
     let mut faults = Vec::new();
     let short = d.get(b"BoxShort").unwrap();
-    let _ = numbers_of_with::<4, _, _>(store, short, Some(D), Rules::Iso, HOPS, &mut faults);
+    let _ = numbers_of_with::<4, _, _>(store, short, Some(D), Rules::Iso, &mut faults);
     assert_eq!(
         faults,
         [(Place::new(Some(D), short.at()), Fault::WrongType)]
     );
     let mut faults = Vec::new();
     let named = d.get(b"BoxName").unwrap();
-    let _ = numbers_of_with::<4, _, _>(store, named, Some(D), Rules::Iso, HOPS, &mut faults);
+    let _ = numbers_of_with::<4, _, _>(store, named, Some(D), Rules::Iso, &mut faults);
     let element = named.as_array().unwrap()[2].at();
     assert_eq!(faults, [(Place::new(Some(D), element), Fault::WrongType)]);
 }
@@ -723,7 +721,7 @@ fn an_entry_is_given_as_reached_its_null_kept() {
     let d = entries.as_dict().unwrap();
     let entry = |rules| {
         move |key: &[u8], sink: &mut dyn Sink<Fault>| {
-            Ok(entry_for_with(store, d, Some(D), key, rules, HOPS, sink)?
+            Ok(entry_for_with(store, d, Some(D), key, rules, sink)?
                 .map(|reached| (reached.object.value().clone(), reached.owner, reached.hops)))
         }
     };
@@ -799,31 +797,28 @@ fn a_loop_is_told_apart_from_a_chain_past_the_cap() {
     let store = &store();
     // A chain of exactly `HOPS` references is followed; one more is past the cap.
     let hops = Object::reference(200);
-    let (got, _) = both(|sink| Ok(follow_with(store, &hops, None, HOPS, sink)?.map(|r| r.hops)));
+    let (got, _) = both(|sink| Ok(follow_with(store, &hops, None, sink)?.map(|r| r.hops)));
     assert_eq!(got, Ok(Some(HOPS)));
     let past = Object::reference(300);
-    let error = follow_with(store, &past, None, HOPS, &mut ()).unwrap_err();
+    let error = follow_with(store, &past, None, &mut ()).unwrap_err();
     assert_eq!((error.why, error.id), (Why::Capped, id(332)));
     assert_eq!(&*error.message, "332 0 R is past a chain of 32 references");
-    let error = follow_id_with(store, id(300), HOPS, &mut ()).unwrap_err();
+    let error = follow_id_with(store, id(300), &mut ()).unwrap_err();
     assert_eq!((error.why, error.id), (Why::Capped, id(332)));
-    // With no reference to follow, none is past.
-    assert_eq!(
-        follow_id_with(store, id(1), 0, &mut ()).unwrap_err().why,
-        Why::Capped
-    );
+    // A value that is no reference is reached through none.
     let direct = Object::from(1);
-    assert!(follow_with(store, &direct, None, 0, &mut ()).is_ok());
+    let reached = follow_with(store, &direct, None, &mut ()).unwrap();
+    assert_eq!(reached.map(|r| r.hops), Some(0));
 
     // A loop is told where the reference met again is, in the object that holds it.
     let looped = Object::reference(13);
-    let (got, faults) = both(|sink| follow_with(store, &looped, Some(D), HOPS, sink));
+    let (got, faults) = both(|sink| follow_with(store, &looped, Some(D), sink));
     assert_eq!(got, Ok(None));
     assert_eq!(
         faults,
         [(Place::new(Some(id(14)), None), Fault::Loop { id: id(13) })]
     );
-    let (got, faults) = both(|sink| follow_id_with(store, id(40), HOPS, sink));
+    let (got, faults) = both(|sink| follow_id_with(store, id(40), sink));
     assert_eq!(got, Ok(None));
     assert_eq!(
         faults,
@@ -835,10 +830,13 @@ fn a_loop_is_told_apart_from_a_chain_past_the_cap() {
         objects.insert(id(500 + n), Object::reference(500 + (n + 1) % 40));
     }
     let start = Object::reference(500);
-    assert_eq!(follow(&objects, &start, HOPS).unwrap_err().why, Why::Capped);
-    // A caller's cap past `HOPS` keeps the references past it too.
-    assert_eq!(follow(&objects, &start, 64), Ok(None));
-    let (got, faults) = both(|sink| follow_with(&objects, &start, None, 64, sink));
+    assert_eq!(follow(&objects, &start).unwrap_err().why, Why::Capped);
+    // One within it is met again, and is a loop.
+    let mut objects = BTreeMap::new();
+    for n in 0..20 {
+        objects.insert(id(500 + n), Object::reference(500 + (n + 1) % 20));
+    }
+    let (got, faults) = both(|sink| follow_with(&objects, &start, None, sink));
     assert_eq!(got, Ok(None));
     assert_eq!(kinds(&faults), [Loop]);
 }
@@ -852,7 +850,7 @@ fn a_damaged_object_is_told_where_the_reference_to_it_is() {
     assert!(at.is_some());
     for rules in [Rules::Iso, Rules::Pdfium] {
         let (_, faults) =
-            both(|sink| integer_for_with(store, d, Some(D), b"Damaged", 0, rules, HOPS, sink));
+            both(|sink| integer_for_with(store, d, Some(D), b"Damaged", 0, rules, sink));
         assert_eq!(
             faults,
             [(Place::new(Some(D), at), Fault::Damaged { id: id(10) })]
@@ -860,7 +858,7 @@ fn a_damaged_object_is_told_where_the_reference_to_it_is() {
     }
     // Chained by PDFium's rules: told in the object that holds the second reference.
     let (_, faults) =
-        both(|sink| integer_for_with(store, d, Some(D), b"Chained", 0, Rules::Pdfium, HOPS, sink));
+        both(|sink| integer_for_with(store, d, Some(D), b"Chained", 0, Rules::Pdfium, sink));
     assert_eq!(
         faults,
         [(Place::new(Some(id(2)), None), Fault::Chained { id: id(1) })]
@@ -868,7 +866,7 @@ fn a_damaged_object_is_told_where_the_reference_to_it_is() {
     // A wrong type is told where the value is.
     let at = d.get(b"Real").unwrap().at();
     let (_, faults) =
-        both(|sink| integer_for_with(store, d, Some(D), b"Real", 0, Rules::Iso, HOPS, sink));
+        both(|sink| integer_for_with(store, d, Some(D), b"Real", 0, Rules::Iso, sink));
     assert_eq!(faults, [(Place::new(Some(D), at), Fault::WrongType)]);
 }
 
@@ -879,39 +877,39 @@ fn a_value_reads_as_its_entry_does() {
     let d = entries.as_dict().unwrap();
     for rules in [Rules::Iso, Rules::Pdfium] {
         for (key, value) in d.iter() {
-            let of = integer_of_with(store, value, Some(D), rules, HOPS, &mut ());
-            let for_ = integer_for_with(store, d, Some(D), key, i32::MIN, rules, HOPS, &mut ());
+            let of = integer_of_with(store, value, Some(D), rules, &mut ());
+            let for_ = integer_for_with(store, d, Some(D), key, i32::MIN, rules, &mut ());
             assert_eq!(of.map(|v| v.unwrap_or(i32::MIN)), for_, "{key:?}");
             assert_eq!(
-                f32_of_with(store, value, Some(D), rules, HOPS, &mut ()).map(|v| v.unwrap_or(-9.0)),
-                f32_for_with(store, d, Some(D), key, -9.0, rules, HOPS, &mut ()),
+                f32_of_with(store, value, Some(D), rules, &mut ()).map(|v| v.unwrap_or(-9.0)),
+                f32_for_with(store, d, Some(D), key, -9.0, rules, &mut ()),
             );
             assert_eq!(
-                number_of_with(store, value, Some(D), rules, HOPS, &mut ()),
-                number_for_with(store, d, Some(D), key, rules, HOPS, &mut ()),
+                number_of_with(store, value, Some(D), rules, &mut ()),
+                number_for_with(store, d, Some(D), key, rules, &mut ()),
             );
             assert_eq!(
-                i64_of_with(store, value, Some(D), rules, HOPS, &mut ()),
-                i64_for_with(store, d, Some(D), key, rules, HOPS, &mut ()),
+                i64_of_with(store, value, Some(D), rules, &mut ()),
+                i64_for_with(store, d, Some(D), key, rules, &mut ()),
             );
             assert_eq!(
-                bool_of_with(store, value, Some(D), rules, HOPS, &mut ()),
-                bool_for_with(store, d, Some(D), key, rules, HOPS, &mut ()),
+                bool_of_with(store, value, Some(D), rules, &mut ()),
+                bool_for_with(store, d, Some(D), key, rules, &mut ()),
             );
             assert_eq!(
-                name_of_with(store, value, Some(D), rules, HOPS, &mut ()),
-                name_for_with(store, d, Some(D), key, rules, HOPS, &mut ()),
+                name_of_with(store, value, Some(D), rules, &mut ()),
+                name_for_with(store, d, Some(D), key, rules, &mut ()),
             );
             assert_eq!(
-                numbers_of_with::<4, _, _>(store, value, Some(D), rules, HOPS, &mut ()),
-                numbers_for_with::<4, _, _>(store, d, Some(D), key, rules, HOPS, &mut ()),
+                numbers_of_with::<4, _, _>(store, value, Some(D), rules, &mut ()),
+                numbers_for_with::<4, _, _>(store, d, Some(D), key, rules, &mut ()),
             );
         }
     }
     // An array's elements, each by the value forms.
     let array = d.get(b"Box").unwrap().as_array().unwrap();
     let read: Vec<_> = (array.iter())
-        .map(|item| integer_of_with(store, item, Some(D), Rules::Iso, HOPS, &mut ()))
+        .map(|item| integer_of_with(store, item, Some(D), Rules::Iso, &mut ()))
         .collect();
     assert_eq!(read, [Ok(Some(0)), Ok(Some(0)), Ok(Some(100)), Ok(Some(7))]);
 }
@@ -926,9 +924,9 @@ fn a_dictionary_made_in_place_is_read() {
             "B" => vec![Object::from(0), Object::from(0), Object::reference(1), Object::from(1)],
             "T" => true,
         };
-        let n = integer_for_with(objects, &made, None, b"N", 0, Rules::Iso, HOPS, &mut ());
-        let b = numbers_for_with::<4, _, _>(objects, &made, None, b"B", Rules::Iso, HOPS, &mut ());
-        let t = bool_for(objects, &made, b"T", Rules::Pdfium, HOPS);
+        let n = integer_for_with(objects, &made, None, b"N", 0, Rules::Iso, &mut ());
+        let b = numbers_for_with::<4, _, _>(objects, &made, None, b"B", Rules::Iso, &mut ());
+        let t = bool_for_with(objects, &made, None, b"T", Rules::Pdfium, &mut ());
         (n.unwrap(), b.unwrap(), t.unwrap())
     }
     let store = &store();
@@ -979,20 +977,20 @@ fn pdfium_numeric_coercions_and_real_text_match_spec() {
 }
 
 #[test]
-fn access_delegates_and_prints_its_policy_alone() {
+fn readers_tell_one_sink_what_each_met() {
     let store = &store();
     let entries = entries();
     let d = entries.as_dict().unwrap();
     let mut sink = Vec::new();
-    let mut acc = Access::with_default_hops(store, Rules::Iso, &mut sink);
     assert_eq!(
-        acc.byte_string_for(d, None, b"String"),
+        byte_string_for_with(store, d, None, b"String", Rules::Iso, &mut sink),
         Ok(Some(Cow::Borrowed(&b"text"[..])))
     );
-    assert_eq!(acc.integer_for(d, Some(D), b"Chained2", 0), Ok(7));
-    assert_eq!(acc.follow_id(id(13)), Ok(None));
-    let dbg = format!("{acc:?}");
-    assert!(dbg.contains("Access") && dbg.contains("Iso") && dbg.contains("32"));
+    assert_eq!(
+        integer_for_with(store, d, Some(D), b"Chained2", 0, Rules::Iso, &mut sink),
+        Ok(7)
+    );
+    assert_eq!(follow_id_with(store, id(13), &mut sink), Ok(None));
     assert_eq!(kinds(&sink), [Loop]);
 }
 
@@ -1030,11 +1028,11 @@ fn integer_for_differs_honestly_between_iso_and_pdfium() {
 
     // Absent key returns `absent` in both modes with zero faults.
     assert_eq!(
-        integer_for(&store, &d, b"Missing", 1728, Rules::Iso, 32),
+        integer_for_with(&store, &d, None, b"Missing", 1728, Rules::Iso, &mut ()),
         Ok(1728)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Missing", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Missing", 1728, Rules::Pdfium, &mut ()),
         Ok(1728)
     );
 
@@ -1048,7 +1046,6 @@ fn integer_for_differs_honestly_between_iso_and_pdfium() {
             b"Chained",
             1728,
             Rules::Iso,
-            32,
             &mut iso_faults
         ),
         Ok(7)
@@ -1064,7 +1061,6 @@ fn integer_for_differs_honestly_between_iso_and_pdfium() {
             b"Chained",
             1728,
             Rules::Pdfium,
-            32,
             &mut pdfium_faults
         ),
         Ok(0)
@@ -1079,51 +1075,51 @@ fn integer_for_differs_honestly_between_iso_and_pdfium() {
 
     // Real / Bool / Null / Name / Wrap32 / Dangling.
     assert_eq!(
-        integer_for(&store, &d, b"Real", 1728, Rules::Iso, 32),
+        integer_for_with(&store, &d, None, b"Real", 1728, Rules::Iso, &mut ()),
         Ok(1728)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Real", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Real", 1728, Rules::Pdfium, &mut ()),
         Ok(3)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Bool", 1728, Rules::Iso, 32),
+        integer_for_with(&store, &d, None, b"Bool", 1728, Rules::Iso, &mut ()),
         Ok(1728)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Bool", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Bool", 1728, Rules::Pdfium, &mut ()),
         Ok(1)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Null", 1728, Rules::Iso, 32),
+        integer_for_with(&store, &d, None, b"Null", 1728, Rules::Iso, &mut ()),
         Ok(1728)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Null", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Null", 1728, Rules::Pdfium, &mut ()),
         Ok(0)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Name", 1728, Rules::Iso, 32),
+        integer_for_with(&store, &d, None, b"Name", 1728, Rules::Iso, &mut ()),
         Ok(1728)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Name", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Name", 1728, Rules::Pdfium, &mut ()),
         Ok(0)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Wrap32", 1728, Rules::Iso, 32),
+        integer_for_with(&store, &d, None, b"Wrap32", 1728, Rules::Iso, &mut ()),
         Ok(1728)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Wrap32", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Wrap32", 1728, Rules::Pdfium, &mut ()),
         Ok(-1)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Dangling", 1728, Rules::Iso, 32),
+        integer_for_with(&store, &d, None, b"Dangling", 1728, Rules::Iso, &mut ()),
         Ok(1728)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Dangling", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Dangling", 1728, Rules::Pdfium, &mut ()),
         Ok(0)
     );
 
@@ -1137,7 +1133,6 @@ fn integer_for_differs_honestly_between_iso_and_pdfium() {
             b"Damaged",
             1728,
             Rules::Iso,
-            32,
             &mut damaged_faults
         ),
         Ok(1728)
@@ -1149,17 +1144,17 @@ fn integer_for_differs_honestly_between_iso_and_pdfium() {
         }
     );
     assert_eq!(
-        integer_for(&store, &d, b"Damaged", 1728, Rules::Pdfium, 32),
+        integer_for_with(&store, &d, None, b"Damaged", 1728, Rules::Pdfium, &mut ()),
         Ok(0)
     );
     assert_eq!(
-        integer_for(&store, &d, b"Locked", 1728, Rules::Iso, 32)
+        integer_for_with(&store, &d, None, b"Locked", 1728, Rules::Iso, &mut ())
             .unwrap_err()
             .why,
         Why::Locked
     );
     assert_eq!(
-        integer_for(&store, &d, b"Filtered", 1728, Rules::Pdfium, 32)
+        integer_for_with(&store, &d, None, b"Filtered", 1728, Rules::Pdfium, &mut ())
             .unwrap_err()
             .why,
         Why::Filter
@@ -1180,7 +1175,7 @@ fn dict_of_implements_iso_vs_pdfium_get_dict() {
     // Plain dict at 2 hops: both ISO and PDFium GetDict accept it; PDFium reports Chained.
     let mut faults = Vec::new();
     let ref2 = Object::reference(2);
-    let got = dict_of_with(&store, &ref2, None, Rules::Pdfium, 32, &mut faults)
+    let got = dict_of_with(&store, &ref2, None, Rules::Pdfium, &mut faults)
         .unwrap()
         .unwrap();
     assert_eq!(got.0, &inner);
@@ -1197,21 +1192,29 @@ fn dict_of_implements_iso_vs_pdfium_get_dict() {
 
     // 3 hops: ISO follows it, PDFium GetDict stops at 2 hops.
     let ref3 = Object::reference(3);
-    assert!(dict_of(&store, &ref3, Rules::Iso, 32).unwrap().is_some());
-    assert!(dict_of(&store, &ref3, Rules::Pdfium, 32).unwrap().is_none());
+    assert!(
+        dict_of_with(&store, &ref3, None, Rules::Iso, &mut ())
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        dict_of_with(&store, &ref3, None, Rules::Pdfium, &mut ())
+            .unwrap()
+            .is_none()
+    );
 
     // Stream dictionary: ISO rejects (WrongType), PDFium accepts (StreamAsDict).
     let ref4 = Object::reference(4);
     let mut iso_f = Vec::new();
     assert!(
-        dict_of_with(&store, &ref4, None, Rules::Iso, 32, &mut iso_f)
+        dict_of_with(&store, &ref4, None, Rules::Iso, &mut iso_f)
             .unwrap()
             .is_none()
     );
     assert_eq!(iso_f[0].1, Fault::WrongType);
 
     let mut pdf_f = Vec::new();
-    let got = dict_of_with(&store, &ref4, None, Rules::Pdfium, 32, &mut pdf_f)
+    let got = dict_of_with(&store, &ref4, None, Rules::Pdfium, &mut pdf_f)
         .unwrap()
         .unwrap();
     assert_eq!(got.0.get("K").and_then(Object::as_integer), Some(42));
@@ -1226,7 +1229,7 @@ fn follow_tells_a_loop_and_byte_string_rejects_encrypted() {
     ]);
     let mut faults = Vec::new();
     assert_eq!(
-        follow_id_with(&store, ObjectId::new(1, 0), 4, &mut faults),
+        follow_id_with(&store, ObjectId::new(1, 0), &mut faults),
         Ok(None)
     );
     assert_eq!(faults.len(), 1);
@@ -1242,22 +1245,11 @@ fn follow_tells_a_loop_and_byte_string_rejects_encrypted() {
         "Named" => Object::name("Foo"),
         "Secret" => Object::new(Value::String(Str::encrypted(*b"cipher"), None)),
     };
-    let mut sink = Vec::new();
-    let mut acc = Access::with_default_hops(&store, Rules::Iso, &mut sink);
-    assert_eq!(
-        acc.byte_string_for(&enc_dict, None, b"Plain"),
-        Ok(Some(Cow::Borrowed(&b"ok"[..])))
-    );
-    assert_eq!(
-        acc.byte_string_for(&enc_dict, None, b"Named"),
-        Ok(Some(Cow::Borrowed(&b"Foo"[..])))
-    );
-    assert_eq!(
-        acc.byte_string_for(&enc_dict, Some(ObjectId::new(5, 0)), b"Secret")
-            .unwrap_err()
-            .why,
-        Why::Locked
-    );
-    let dbg = format!("{acc:?}");
-    assert!(dbg.contains("Access") && dbg.contains("Iso") && dbg.contains("32"));
+    let read = |key: &[u8], within| {
+        byte_string_for_with(&store, &enc_dict, within, key, Rules::Iso, &mut Vec::new())
+    };
+    assert_eq!(read(b"Plain", None), Ok(Some(Cow::Borrowed(&b"ok"[..]))));
+    assert_eq!(read(b"Named", None), Ok(Some(Cow::Borrowed(&b"Foo"[..]))));
+    let secret = read(b"Secret", Some(ObjectId::new(5, 0)));
+    assert_eq!(secret.unwrap_err().why, Why::Locked);
 }

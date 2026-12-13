@@ -7,6 +7,8 @@ it found, and its height tells two objects of one number apart. Every
 case's bytes are written here, from literals; oracle/pdfium.py's `cases`
 writes them into cases/ and cases.tsv."""
 
+import zlib
+
 HEADER = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"
 
 
@@ -487,6 +489,89 @@ def counted_with_a_kid(count):
     return f.bytes()
 
 
+# Object stream 9's data, unfiltered: page 3, its one member.
+MEMBER_HEAD = b"3 0\n"
+MEMBER = MEMBER_HEAD + page(3) + b"\n"
+
+
+# The parameters of PNG's Sub predictor for a row of the member.
+SUB = b"/Predictor 11 /Columns %d" % len(MEMBER)
+
+
+def in_a_filtered_stream(entries, data, extra):
+    """The catalog and its page tree, and page 3 in object stream 9, which
+    has /Filter and /DecodeParms `entries` and holds `data`, its data as
+    written; besides `extra`, [(number, body)], objects from 10 on; each
+    listed by a cross-reference stream, object 20. Where PDFium decodes the
+    stream's data, it finds page 3; where it reads it otherwise, it finds no
+    object there."""
+    f = File()
+    f.obj(1, catalog())
+    f.obj(2, pages([3]))
+    f.obj(9, stream(b"/Type /ObjStm /N 1 /First %d %s" % (len(MEMBER_HEAD), entries), data))
+    for number, body in extra:
+        f.obj(number, body)
+    rows = [(0, 0, 0)] * 21
+    for number, at in f.at.items():
+        rows[number] = (1, at, 0)
+    rows[3] = (2, 9, 0)
+    rows[20] = (1, len(f.out), 0)
+    body = b"".join(bytes([t]) + b.to_bytes(2, "big") + bytes([c]) for t, b, c in rows)
+    xref = f.obj(20, stream(b"/Type /XRef /W [1 2 1] /Size 21 /Root 1 0 R", body))
+    f.raw(b"startxref\n%d\n%%%%EOF\n" % xref)
+    return f.bytes()
+
+
+def sub_predicted(data):
+    """`data` as one row of PNG's Sub predictor (/Predictor 11), each byte
+    less the one before it."""
+    return bytes([1]) + bytes((b - a) & 0xff for b, a in zip(data, b"\0" + data))
+
+
+def chained(references, end, first=10):
+    """A chain of `references` references from object `first`, the last
+    object `end`: [(number, body)]."""
+    links = [(first + i, b"%d 0 R" % (first + i + 1)) for i in range(references - 1)]
+    return links + [(first + references - 1, end)]
+
+
+def filter_chain(references, element=False):
+    """Object stream 9's /Filter, or the one element of its array, through
+    `references` references to /FlateDecode: PDFium follows one (its
+    `GetDirectObjectFor`, `GetDirectObjectAt`), and a value that names
+    another reference is no filter's name, so no filter is decoded."""
+    value = b"[10 0 R]" if element else b"10 0 R"
+    end = b"/FlateDecode"
+    return in_a_filtered_stream(b"/Filter " + value, zlib.compress(MEMBER), chained(references, end))
+
+
+def parameters_chain(references, how):
+    """Object stream 9 through /FlateDecode with PNG's Sub predictor, its
+    /DecodeParms through `references` references: beside the lone filter
+    (`lone`), which PDFium follows through two (`GetDirectObjectFor`, then
+    `GetDict`); beside an array of the one filter (`array`), as an array,
+    through one (`ToArray`); or as an element of that array (`element`),
+    through one (`GetDictAt`). Without its parameters, the data decodes to
+    what isn't the member."""
+    data = zlib.compress(sub_predicted(MEMBER))
+    if how == "lone":
+        entries, end = b"/Filter /FlateDecode /DecodeParms 10 0 R", b"<< %s >>" % SUB
+    elif how == "array":
+        entries, end = b"/Filter [/FlateDecode] /DecodeParms 10 0 R", b"[<< %s >>]" % SUB
+    else:
+        entries, end = b"/Filter [/FlateDecode] /DecodeParms [10 0 R]", b"<< %s >>" % SUB
+    return in_a_filtered_stream(entries, data, chained(references, end))
+
+
+def parameter(value, extra=()):
+    """Object stream 9 through /FlateDecode with PNG's Sub predictor, its
+    /Columns `value`, as PDFium's `GetIntegerFor` reads it: through one
+    reference, a real cut to an integer."""
+    data = zlib.compress(sub_predicted(MEMBER))
+    entries = b"/Filter /FlateDecode /DecodeParms << /Predictor 11 /Columns %s >>" % value
+    return in_a_filtered_stream(entries, data, list(extra))
+
+
 CASES = {
     "plain": plain(),
     # Sections not where they're said.
@@ -532,6 +617,23 @@ CASES = {
     "count-real": counted(b"1.5"),
     "count-real-rounded-up": counted(b"0.9999999999"),
     "count-past-32-bits": counted_with_a_kid(b"4294967297"),
+    # An object stream's filters through references, as PDFium's
+    # GetDecoderArray follows them, which finds its member or doesn't.
+    "filter-chain-1": filter_chain(1),
+    "filter-chain-2": filter_chain(2),
+    "filter-chain-3": filter_chain(3),
+    "filter-element-chain-1": filter_chain(1, element=True),
+    "filter-element-chain-2": filter_chain(2, element=True),
+    "parameters-chain-1": parameters_chain(1, "lone"),
+    "parameters-chain-2": parameters_chain(2, "lone"),
+    "parameters-chain-3": parameters_chain(3, "lone"),
+    "parameters-array-chain-1": parameters_chain(1, "array"),
+    "parameters-array-chain-2": parameters_chain(2, "array"),
+    "parameters-element-chain-1": parameters_chain(1, "element"),
+    "parameters-element-chain-2": parameters_chain(2, "element"),
+    "parameter-chain-1": parameter(b"10 0 R", chained(1, b"%d" % len(MEMBER))),
+    "parameter-chain-2": parameter(b"10 0 R", chained(2, b"%d" % len(MEMBER))),
+    "parameter-real": parameter(b"%d.0" % len(MEMBER)),
 }
 
 

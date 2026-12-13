@@ -8,11 +8,13 @@
 
 use std::borrow::Cow;
 
-use pdf_filters::{Backend, Reading, decode_as};
+use pdf_filters::{Backend, decode_as};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::streams::{DecodedStream, FilterChainError, Unfiltered, parse_filter_chain};
-use pdf_objects::{Dict, Resolve, Unreadable, Why};
+use pdf_objects::streams::{
+    DecodedStream, FilterChainError, Unfiltered, filter_reading, parse_filter_chain,
+};
+use pdf_objects::{Dict, Resolve, Rules, Unreadable, Why};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -57,7 +59,8 @@ fn map_unfiltered(why: Unfiltered) -> Error {
 }
 
 /// Decodes `raw_bytes` through any leading standard filters declared in `dict`, stopping at the
-/// first non-standard filter (`DCTDecode`, `CCITTFaxDecode`, `JBIG2Decode`, `JPXDecode`, etc.).
+/// first non-standard filter (`DCTDecode`, `CCITTFaxDecode`, `JBIG2Decode`, `JPXDecode`, etc.),
+/// each read, and decoded, by `rules` ([`parse_filter_chain`], [`filter_reading`]).
 /// What a fault stopped short is [`StreamStatus::Partial`](pdf_objects::StreamStatus::Partial),
 /// each fault told to `sink`, as [`Streams::decoded_standard`](pdf_objects::Streams::decoded_standard)
 /// marks an indirect stream's. What it decodes to comes to no more than `budget`'s
@@ -67,7 +70,7 @@ pub(crate) fn decode_inline_standard<'a, 'o, R, S>(
     dict: &'o Dict,
     raw_bytes: &'a [u8],
     budget: &Budget,
-    reading: Reading,
+    rules: Rules,
     place: Option<Place>,
     sink: &mut S,
 ) -> Result<DecodedStream<'a>, Error>
@@ -75,7 +78,7 @@ where
     R: Resolve<'o> + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let (parsed, _) = match parse_filter_chain(objects, dict) {
+    let (parsed, _) = match parse_filter_chain(objects, dict, rules) {
         Ok(res) => res,
         Err(FilterChainError::Resolve(u)) => return Err(Error::Unreadable(u)),
         Err(FilterChainError::Unfiltered(why)) => return Err(map_unfiltered(why)),
@@ -91,6 +94,7 @@ where
 
     let standard = parsed.to_filters();
     let fault_place = place.unwrap_or_else(|| Place::new(None, None));
+    let reading = filter_reading(rules);
     let decoded = match decode_as(raw_bytes, &standard, limit, flate_backend(), reading) {
         Ok(bytes) => DecodedStream::new(Cow::Owned(bytes), parsed.tail),
         Err(err) => {

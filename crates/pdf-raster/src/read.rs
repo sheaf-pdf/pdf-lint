@@ -14,7 +14,6 @@
 //! and any other reason an object doesn't read is the `Err`.
 
 use pdf_objects::access;
-use pdf_objects::limits::HOPS;
 use pdf_objects::{Dict, Object, Resolve, Rules, Unreadable};
 
 /// How many of an array's numbers [`floats`] reads at most: more than any
@@ -30,7 +29,7 @@ pub(crate) fn direct<'o, R: Resolve<'o>>(
     rules: Rules,
 ) -> Result<Option<&'o Object>, Unreadable> {
     let reached = if rules == Rules::Iso {
-        access::follow_non_null_with(objects, value, None, HOPS, &mut ())?
+        access::follow_non_null_with(objects, value, None, &mut ())?
     } else {
         access::direct_with(objects, value, None, &mut ())?
     };
@@ -47,7 +46,7 @@ pub(crate) fn dict<'o, R: Resolve<'o>>(
     value: &'o Object,
     rules: Rules,
 ) -> Result<Option<&'o Dict>, Unreadable> {
-    let read = access::dict_of_with(objects, value, None, rules, HOPS, &mut ())?;
+    let read = access::dict_of_with(objects, value, None, rules, &mut ())?;
     Ok(read.map(|(dict, _)| dict))
 }
 
@@ -58,7 +57,7 @@ pub(crate) fn dict_for<'o, R: Resolve<'o>>(
     key: &[u8],
     rules: Rules,
 ) -> Result<Option<&'o Dict>, Unreadable> {
-    let read = access::dict_for_with(objects, dict, None, key, rules, HOPS, &mut ())?;
+    let read = access::dict_for_with(objects, dict, None, key, rules, &mut ())?;
     Ok(read.map(|(dict, _)| dict))
 }
 
@@ -71,7 +70,7 @@ pub(crate) fn integer<'d, 'o: 'd, R: Resolve<'o>>(
     key: &[u8],
     rules: Rules,
 ) -> Result<Option<i64>, Unreadable> {
-    access::i64_for_with(objects, dict, None, key, rules, HOPS, &mut ())
+    access::i64_for_with(objects, dict, None, key, rules, &mut ())
 }
 
 /// `dict`'s `key` as a number: by PDFium's rules `GetFloatFor`'s, some
@@ -87,7 +86,7 @@ pub(crate) fn number<'d, 'o: 'd, R: Resolve<'o>>(
     let Some(value) = dict.get(key) else {
         return Ok(None);
     };
-    let read = access::f32_of_with(objects, value, None, rules, HOPS, &mut ())?;
+    let read = access::f32_of_with(objects, value, None, rules, &mut ())?;
     Ok(read.filter(|n| n.is_finite()))
 }
 
@@ -102,7 +101,7 @@ pub(crate) fn numbers<'d, 'o: 'd, const N: usize, R: Resolve<'o>>(
     key: &[u8],
     rules: Rules,
 ) -> Result<Option<[f32; N]>, Unreadable> {
-    let read = access::numbers_for_with::<N, _, _>(objects, dict, None, key, rules, HOPS, &mut ())?;
+    let read = access::numbers_for_with::<N, _, _>(objects, dict, None, key, rules, &mut ())?;
     let Some(read) = read else {
         return Ok(None);
     };
@@ -121,14 +120,13 @@ pub(crate) fn floats<'o, R: Resolve<'o> + Copy>(
     key: &[u8],
     rules: Rules,
 ) -> Result<Option<Vec<f32>>, Unreadable> {
-    let Some((items, owner, _)) =
-        access::array_for_with(objects, dict, None, key, rules, HOPS, &mut ())?
+    let Some((items, owner, _)) = access::array_for_with(objects, dict, None, key, rules, &mut ())?
     else {
         return Ok(None);
     };
     let mut out = Vec::with_capacity(items.len().min(FLOATS));
     for item in items.iter().take(FLOATS) {
-        let read = access::f32_of_with(objects, item, owner, rules, HOPS, &mut ())?;
+        let read = access::f32_of_with(objects, item, owner, rules, &mut ())?;
         match read {
             Some(n) if n.is_finite() => out.push(n),
             _ => return Ok(None),
@@ -170,8 +168,7 @@ pub(crate) fn booleans<'o, R: Resolve<'o> + Copy>(
     key: &[u8],
     rules: Rules,
 ) -> Result<[bool; 2], Unreadable> {
-    let Some((items, owner, _)) =
-        access::array_for_with(objects, dict, None, key, rules, HOPS, &mut ())?
+    let Some((items, owner, _)) = access::array_for_with(objects, dict, None, key, rules, &mut ())?
     else {
         return Ok([false, false]);
     };
@@ -180,7 +177,7 @@ pub(crate) fn booleans<'o, R: Resolve<'o> + Copy>(
         return Ok(out);
     }
     for (slot, item) in out.iter_mut().zip(items) {
-        match access::bool_of_with(objects, item, owner, rules, HOPS, &mut ())? {
+        match access::bool_of_with(objects, item, owner, rules, &mut ())? {
             Some(b) => *slot = b,
             None if rules == Rules::Iso => return Ok([false, false]),
             None => {}

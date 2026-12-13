@@ -8,7 +8,6 @@
 //! drift.
 
 use pdf_objects::access;
-use pdf_objects::limits::HOPS;
 use pdf_objects::{Dict, Object, Resolve, Rules};
 use pdf_semantics::pages;
 
@@ -784,17 +783,15 @@ impl PageGeom {
                     None,
                     key,
                     rules,
-                    HOPS,
                     &mut (),
                 );
                 read.ok().flatten()?.map(|n| n as f32)
             } else {
-                let read =
-                    access::array_for_with(objects, page_dict, None, key, rules, HOPS, &mut ());
+                let read = access::array_for_with(objects, page_dict, None, key, rules, &mut ());
                 let (items, owner, _) = read.ok().flatten()?;
                 let mut out = [0.0_f32; 4];
                 for (slot, item) in out.iter_mut().zip(items) {
-                    let read = access::f32_of_with(objects, item, owner, rules, HOPS, &mut ());
+                    let read = access::f32_of_with(objects, item, owner, rules, &mut ());
                     *slot = read.ok().flatten().unwrap_or(0.0);
                 }
                 out

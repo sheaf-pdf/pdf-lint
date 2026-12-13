@@ -257,7 +257,7 @@ impl<'o, R: Resolve<'o> + Copy> Plain<'o, R> {
             };
             // An object the file damaged, or a loop, is none, as the walk
             // reads it.
-            let read = match access::follow_non_null(self.objects, key, HOPS) {
+            let read = match access::follow_non_null(self.objects, key) {
                 Ok(read) => read.map(|read| read.object),
                 Err(unreadable) => {
                     self.failed(&unreadable);
@@ -307,7 +307,7 @@ impl<'o, R: Resolve<'o> + Copy> Plain<'o, R> {
             node.get(key).is_some_and(|o| {
                 let mut quiet = ();
                 let mut lost = Lost::new(&mut quiet);
-                let read = access::follow_non_null_with(self.objects, o, None, HOPS, &mut lost);
+                let read = access::follow_non_null_with(self.objects, o, None, &mut lost);
                 !matches!(read, Ok(None)) || lost.lost
             })
         };
@@ -489,9 +489,7 @@ fn written_back(walk: &Walked, kind: Kind) {
 /// it is. An object that doesn't read has none.
 fn roots<'o, R: Resolve<'o> + Copy>(objects: R, catalog: &'o Dict) -> Vec<(Kind, &'o Object)> {
     let dict = |value: &'o Object| {
-        let read = access::follow_non_null(objects, value, HOPS)
-            .ok()
-            .flatten()?;
+        let read = access::follow_non_null(objects, value).ok().flatten()?;
         read.object.as_dict()
     };
     let entry = |dictionary: &'o Dict, key: &[u8]| dictionary.get(key);
@@ -784,7 +782,7 @@ fn an_info<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) -> [Informe
         read.map_err(|unreadable| unreadable.why)
     };
     let [iso, pdfium] = [read(Rules::Iso), read(Rules::Pdfium)];
-    let held = access::follow_non_null(objects, value, HOPS).ok().flatten();
+    let held = access::follow_non_null(objects, value).ok().flatten();
     if let (Ok(Some(by_iso)), Ok(Some(by_pdfium)), Some(dict)) =
         (&iso, &pdfium, held.and_then(|held| held.object.as_dict()))
     {

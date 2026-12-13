@@ -12,9 +12,9 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pdf_crypt::{Fault, Handler, Ivs, KeyCheck, Method, Protection, Unusable};
-use pdf_objects::Resolve;
 use pdf_objects::object::{Dict, Object, ObjectId, Str, Value};
 use pdf_objects::serialize::{self, Encrypt, Renumber};
+use pdf_objects::{Resolve, Rules};
 
 use super::{Error, Numbering, ReadFrom};
 use crate::crypt::{self, List, Stream};
@@ -1207,10 +1207,11 @@ impl<'a> Encrypting<'a> {
     ) -> Result<Encrypting<'a>, Error> {
         // The metadata stream found, and each crypt filter read, as the
         // reading finds and reads them to decrypt (`read::quiet`), so that
-        // what's written reads back as the reading read it.
+        // what's written reads back as the reading read it: by ISO's rules,
+        // as the writer writes ISO's file.
         let found = || {
             let get: crypt::Get<'_, '_, Infallible> = &|id| Ok(read::quiet(resolve, id));
-            let Ok(metadata) = crypt::metadata_stream(trailer, get);
+            let Ok(metadata) = crypt::metadata_stream(trailer, get, Rules::Iso);
             metadata.and_then(|id| to.at(id))
         };
         let unencrypted = encryptor.list.unencrypted_metadata;
@@ -1509,9 +1510,11 @@ pub(super) fn rc4_plaintexts<S: ByteSource>(reading: &Reading<S>, id: ObjectId) 
     let Ok(object) = reading.get(id) else {
         return Vec::new();
     };
-    // As the reading finds and reads them to decrypt (`read::quiet`).
+    // As the reading finds and reads them to decrypt (`read::quiet`), by
+    // its rules.
     let get: crypt::Get<'_, '_, Infallible> = &|id| Ok(read::quiet(&reading, id));
-    let Ok(metadata) = crypt::metadata_stream(reading.trailer().dict(), get);
+    let rules = reading.rules();
+    let Ok(metadata) = crypt::metadata_stream(reading.trailer().dict(), get, rules);
     let resolve = |id| read::quiet(&reading, id);
     let plaintexts = Plaintexts {
         list: reading.list(),

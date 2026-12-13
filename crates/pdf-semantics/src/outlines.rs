@@ -13,7 +13,7 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
 
@@ -482,9 +482,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         let read = {
             let mut sink = telling(&mut *self.sink, Some(wrong));
             let objects = ByRef(self.objects);
-            access::numbers_for_with::<3, _, _>(
-                objects, dict, within, b"C", rules, HOPS, &mut sink,
-            )?
+            access::numbers_for_with::<3, _, _>(objects, dict, within, b"C", rules, &mut sink)?
         };
         let Some(numbers) = read else {
             return Ok(None);
@@ -498,8 +496,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
                 // Told at the component, in the array: found again, quietly,
                 // as the read found it.
                 let objects = ByRef(self.objects);
-                let found =
-                    access::array_for_with(objects, dict, within, b"C", rules, HOPS, &mut ());
+                let found = access::array_for_with(objects, dict, within, b"C", rules, &mut ());
                 let (owner, at) = match found {
                     Ok(Some((items, owner, _))) => (owner, items.get(out).and_then(Object::at)),
                     _ => (within, dict.get(b"C").and_then(Object::at)),

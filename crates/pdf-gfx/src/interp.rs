@@ -17,7 +17,7 @@ use pdf_content_streams::{
 };
 use pdf_fonts::{Error as FontError, FontId, FontKind, FontScope, Fonts};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, BudgetExhausted, HOPS, WORK_BYTES};
+use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::object::{Span, Value};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, access};
@@ -1012,7 +1012,6 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                                 None,
                                 b"BC",
                                 Rules::Pdfium,
-                                HOPS,
                                 quiet,
                             )
                         })
@@ -1021,14 +1020,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                             for item in arr.iter().take(32) {
                                 // As PDFium's `GetFloatAt`: 0 for what's no number.
                                 let v = self.reader.quiet(|objects, quiet| {
-                                    access::f32_of_with(
-                                        objects,
-                                        item,
-                                        None,
-                                        Rules::Pdfium,
-                                        HOPS,
-                                        quiet,
-                                    )
+                                    access::f32_of_with(objects, item, None, Rules::Pdfium, quiet)
                                 })?;
                                 if !v.is_finite() {
                                     return None;

@@ -7,7 +7,6 @@ use pdf_color::{EvalOptions, Family, PreparedSpace, Spaces};
 use pdf_content_streams::{ImageStream, InlineImage};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::streams::filter_reading;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 
 use crate::codecs::ccitt::decode_ccitt;
@@ -390,13 +389,12 @@ where
     {
         return Err(Error::NotAnImage);
     }
-    let filter_reading = filter_reading(options.color.rules);
     let decoded_stream = decode_inline_standard(
         objects,
         &stream.dict,
         raw_bytes,
         budget,
-        filter_reading,
+        options.color.rules,
         None,
         sink,
     )?;
@@ -533,7 +531,6 @@ where
         ImageStream::Missing => return Err(Error::NotAnImage),
         _ => return Err(Error::NotAnImage),
     };
-    let filter_reading = filter_reading(options.color.rules);
     let narrowed = NarrowResolve {
         inner: objects,
         _marker: core::marker::PhantomData,
@@ -546,7 +543,7 @@ where
         &dict,
         raw_slice,
         budget,
-        filter_reading,
+        options.color.rules,
         Some(place),
         sink,
     )?;

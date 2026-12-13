@@ -47,7 +47,7 @@ use std::mem;
 use pdf_color::{Fault, FaultKind, Space};
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Bounds, Budget, HOPS};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
 
 use super::content::times;
@@ -406,7 +406,7 @@ impl<'a> Walk<'a> {
         let family = there.filter(|_| placed.of_a_family()).and_then(|there| {
             // Through its chain of references, as the walk reaches the
             // space.
-            let reached = access::follow(self.source, there, HOPS).ok().flatten()?;
+            let reached = access::follow(self.source, there).ok().flatten()?;
             let object = reached.owner.or(object);
             Some((object, reached.object.as_array()?.first()?.at()?))
         });

@@ -1111,9 +1111,9 @@ const CHAINED: u32 = u32::MAX - 4096;
 /// number `seed` gives, each reference in it given an object of a kind `seed` picks (the object,
 /// a reference to the reference, a chain to the object as long as `seed` makes it, one past
 /// [`HOPS`] among them, an object the file damaged, one behind a password, none, a number), under
-/// both rules and through [`HOPS`] references and fewer: no panic; the same answer told to a sink
-/// as to `&mut ()`; each fault and error one line; what's reached no reference, through no more
-/// references than asked, and through one at most by PDFium's rules where its getters follow one;
+/// both rules: no panic; the same answer told to a sink as to `&mut ()`; each fault and error one
+/// line; what's reached no reference, through no more than [`HOPS`] references, and through one
+/// at most by PDFium's rules where its getters follow one;
 /// an integer and a number always some by PDFium's rules; and an array of numbers exactly as long
 /// as asked.
 pub fn accessed(object: &Object, seed: u16) {
@@ -1183,26 +1183,23 @@ pub fn accessed(object: &Object, seed: u16) {
             _ => {}
         }
     }
-    let small = usize::from(seed % 4);
     for (dict, within) in dicts {
         let keys = dict.iter().take(ACCESSED).map(|(key, _)| key);
         for key in keys.chain([&b"Absent"[..]]) {
             for rules in [Rules::Iso, Rules::Pdfium] {
-                read_entry(reads, dict, within, key, rules, small);
+                read_entry(reads, dict, within, key, rules);
             }
         }
         for (_, value) in dict.iter().take(ACCESSED) {
             for rules in [Rules::Iso, Rules::Pdfium] {
-                read_value(reads, value, within, rules, small);
+                read_value(reads, value, within, rules);
             }
         }
     }
     for &id in found.iter().take(ACCESSED) {
         alike(|sink| access::resolve_with(&reads, id, Some(at), None, sink));
-        for hops in [HOPS, small] {
-            let reached = told_alike(|sink| access::follow_id_with(reads, id, hops, sink));
-            reached_within(reached, hops);
-        }
+        let reached = told_alike(|sink| access::follow_id_with(reads, id, sink));
+        reached_within(reached, HOPS);
     }
 }
 
@@ -1247,68 +1244,53 @@ fn reached_within(reached: Result<Option<Reached<'_>>, Unreadable>, hops: usize)
 }
 
 /// Each of [`access`]' readers of `dict`'s entry `key`, in the object `within`, by `rules`.
-fn read_entry(
-    reads: &Reads,
-    dict: &Dict,
-    within: Option<ObjectId>,
-    key: &[u8],
-    rules: Rules,
-    small: usize,
-) {
+fn read_entry(reads: &Reads, dict: &Dict, within: Option<ObjectId>, key: &[u8], rules: Rules) {
     let pdfium = rules == Rules::Pdfium;
-    for hops in [HOPS, small] {
-        let reached =
-            told_alike(|sink| access::entry_for_with(reads, dict, within, key, rules, hops, sink));
-        if pdfium && let Ok(Some(reached)) = reached {
-            assert!(reached.hops <= 1, "{reached:?}");
-        }
-        let n =
-            told_alike(|s| access::integer_for_with(reads, dict, within, key, -7, rules, hops, s));
-        if pdfium {
-            assert!(n.is_ok() || n.is_err_and(|u| u.why == Why::Locked));
-        }
+    let reached = told_alike(|sink| access::entry_for_with(reads, dict, within, key, rules, sink));
+    if pdfium && let Ok(Some(reached)) = reached {
+        assert!(reached.hops <= 1, "{reached:?}");
     }
-    let hops = HOPS;
-    alike(|s| access::i64_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::number_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::f32_for_with(reads, dict, within, key, -7.0, rules, hops, s));
-    alike(|s| access::bool_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::name_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::byte_string_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::string_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::dict_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::array_for_with(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::numbers_for_with::<4, _, _>(reads, dict, within, key, rules, hops, s));
-    alike(|s| access::numbers_for_with::<6, _, _>(reads, dict, within, key, rules, hops, s));
+    let n = told_alike(|s| access::integer_for_with(reads, dict, within, key, -7, rules, s));
+    if pdfium {
+        assert!(n.is_ok() || n.is_err_and(|u| u.why == Why::Locked));
+    }
+    alike(|s| access::i64_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::number_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::f32_for_with(reads, dict, within, key, -7.0, rules, s));
+    alike(|s| access::bool_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::name_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::byte_string_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::string_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::dict_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::array_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::numbers_for_with::<4, _, _>(reads, dict, within, key, rules, s));
+    alike(|s| access::numbers_for_with::<6, _, _>(reads, dict, within, key, rules, s));
 }
 
 /// Each of [`access`]' readers of `value`, in the object `within`, by `rules`.
-fn read_value(reads: &Reads, value: &Object, within: Option<ObjectId>, rules: Rules, small: usize) {
+fn read_value(reads: &Reads, value: &Object, within: Option<ObjectId>, rules: Rules) {
     let pdfium = rules == Rules::Pdfium;
-    for hops in [HOPS, small] {
-        let reached = told_alike(|s| access::follow_with(reads, value, within, hops, s));
-        reached_within(reached, hops);
-        alike(|s| access::follow_non_null_with(reads, value, within, hops, s));
-    }
+    let reached = told_alike(|s| access::follow_with(reads, value, within, s));
+    reached_within(reached, HOPS);
+    alike(|s| access::follow_non_null_with(reads, value, within, s));
     let direct = told_alike(|s| access::direct_with(reads, value, within, s));
     reached_within(direct, 1);
-    let hops = HOPS;
-    let n = told_alike(|s| access::integer_of_with(reads, value, within, rules, hops, s));
-    let f = told_alike(|s| access::f32_of_with(reads, value, within, rules, hops, s));
+    let n = told_alike(|s| access::integer_of_with(reads, value, within, rules, s));
+    let f = told_alike(|s| access::f32_of_with(reads, value, within, rules, s));
     if pdfium {
         assert!(n.is_err() || n.is_ok_and(|n| n.is_some()));
         assert!(f.is_err() || f.is_ok_and(|f| f.is_some()));
     }
-    alike(|s| access::i64_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::number_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::bool_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::name_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::byte_string_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::string_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::dict_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::array_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::stream_of_with(reads, value, within, rules, hops, s));
-    alike(|s| access::numbers_of_with::<4, _, _>(reads, value, within, rules, hops, s));
+    alike(|s| access::i64_of_with(reads, value, within, rules, s));
+    alike(|s| access::number_of_with(reads, value, within, rules, s));
+    alike(|s| access::bool_of_with(reads, value, within, rules, s));
+    alike(|s| access::name_of_with(reads, value, within, rules, s));
+    alike(|s| access::byte_string_of_with(reads, value, within, rules, s));
+    alike(|s| access::string_of_with(reads, value, within, rules, s));
+    alike(|s| access::dict_of_with(reads, value, within, rules, s));
+    alike(|s| access::array_of_with(reads, value, within, rules, s));
+    alike(|s| access::stream_of_with(reads, value, within, rules, s));
+    alike(|s| access::numbers_of_with::<4, _, _>(reads, value, within, rules, s));
 }
 
 /// Deterministic reference-renumbering function derived from `seed`.

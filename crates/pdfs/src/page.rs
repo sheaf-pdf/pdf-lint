@@ -14,7 +14,7 @@ use pdf_content_streams::{Concat, Join, Operations, ResCx};
 use pdf_fonts::{Font, Fonts, Shown};
 use pdf_objects::access;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Bounds, Budget, HOPS};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, Resolve, Streams, Unreadable};
 use pdf_semantics::pages::{self, Inheritable};
@@ -266,15 +266,8 @@ where
     };
     let named = match resources {
         Some(resources) => {
-            let font = access::dict_for_with(
-                objects,
-                resources,
-                None,
-                b"Font",
-                Rules::Pdfium,
-                HOPS,
-                &mut (),
-            );
+            let font =
+                access::dict_for_with(objects, resources, None, b"Font", Rules::Pdfium, &mut ());
             font?.map(|(named, _)| named)
         }
         None => None,
@@ -916,6 +909,6 @@ fn dictionary<'o, O: Resolve<'o>>(
     objects: O,
     value: &'o Object,
 ) -> Result<Option<&'o Dict>, Unreadable> {
-    let read = access::dict_of_with(objects, value, None, Rules::Pdfium, HOPS, &mut ())?;
+    let read = access::dict_of_with(objects, value, None, Rules::Pdfium, &mut ())?;
     Ok(read.map(|(dict, _)| dict))
 }

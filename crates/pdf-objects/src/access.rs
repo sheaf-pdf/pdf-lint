@@ -12,18 +12,20 @@
 //!   read so, for a walk that keeps its own path, depth or charge a reference at a time.
 //! - **Bounded reference following:** [`follow`]/[`follow_with`], [`follow_non_null`], and
 //!   [`follow_id`] follow a chain of references, as ISO 32000-2 reads a value (7.3.10), through
-//!   `hops` of them at most: a reference met again on the chain is a loop, the file's damage,
+//!   [`HOPS`] of them at most: a reference met again on the chain is a loop, the file's damage,
 //!   none and told ([`Fault::Loop`]); a chain of more is past the cap ([`Why::Capped`]). [`direct`]
 //!   follows one (`CPDF_Object::GetDirect`), and [`entry_for_with`] gives a dictionary's entry as
 //!   the rules reach it, a `null` kept, for a reader that tells an entry held from one absent.
 //! - **Dual-mode typed extraction,** of a dictionary's entry by its key (`*_for`) and of a value
-//!   (`*_of`): [`integer_for`] (`GetIntegerFor`), [`i64_for`], [`number_for`], [`f32_for`]
-//!   (`GetFloatFor`), [`bool_for`] (`GetBooleanFor`), [`name_for`] (`GetNameFor`),
-//!   [`byte_string_for`] (`GetByteStringFor`), a text string [`string_for_with`]
-//!   (`GetUnicodeTextFor`), [`dict_of`]/[`dict_for`] (`GetDict`/`GetDictFor`),
-//!   [`array_of`]/[`array_for`] (`GetArrayFor`), [`stream_of`], and an array of `N` numbers,
-//!   [`numbers_for_with`] (`GetRectFor`, `GetMatrixFor`), with every coercion and spec departure
-//!   reported to a [`fault::Sink<Fault>`](crate::fault::Sink).
+//!   (`*_of`): [`integer_for_with`] (`GetIntegerFor`), [`i64_for_with`], [`number_for_with`],
+//!   [`f32_for_with`] (`GetFloatFor`), [`bool_for_with`] (`GetBooleanFor`), [`name_for_with`]
+//!   (`GetNameFor`), [`byte_string_for_with`] (`GetByteStringFor`), a text string
+//!   [`string_for_with`] (`GetUnicodeTextFor`), [`dict_of_with`]/[`dict_for_with`]
+//!   (`GetDict`/`GetDictFor`), [`array_of_with`]/[`array_for_with`] (`GetArrayFor`),
+//!   [`stream_of_with`], and an array of `N` numbers, [`numbers_for_with`] (`GetRectFor`,
+//!   `GetMatrixFor`), with every coercion and spec departure reported to a
+//!   [`fault::Sink<Fault>`](crate::fault::Sink), and taken for none, by a reader that doesn't
+//!   tell them, with `&mut ()`.
 //!
 //! A value form reads a value as its dictionary form reads an entry's, under PDFium's rules as
 //! PDFium's getter of a dictionary's entry does. Its getters of an array's element (`Get*At`)
@@ -31,7 +33,6 @@
 //! `GetDictFor` follows two; a reader of those reads the element through [`direct_with`].
 
 use std::borrow::Cow;
-use std::fmt;
 
 use pdf_tokenizer::Rules;
 
@@ -299,20 +300,19 @@ impl Passed {
     }
 }
 
-/// The error of a chain of references past `hops`, at `id`, the first it can't follow.
-fn past(id: ObjectId, hops: usize) -> Unreadable {
-    let message = format!("{id} R is past a chain of {hops} references");
+/// The error of a chain of references past [`HOPS`], at `id`, the first it can't follow.
+fn past(id: ObjectId) -> Unreadable {
+    let message = format!("{id} R is past a chain of {HOPS} references");
     Unreadable::new(id, Why::Capped, message)
 }
 
 /// Follows reference `id`, written at `at` in `owner`, and what it names on through its
-/// references: a chain, as ISO 32000-2 reads one (7.3.10), through `hops` references at most.
+/// references: a chain, as ISO 32000-2 reads one (7.3.10), through [`HOPS`] references at most.
 fn chase<'d, 'o: 'd, R, S>(
     objects: &R,
     mut id: ObjectId,
     mut owner: Option<ObjectId>,
     mut at: Option<Span>,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Reached<'d>>, Unreadable>
 where
@@ -325,8 +325,8 @@ where
             tell(sink, owner, at, Fault::Loop { id });
             return Ok(None);
         }
-        if passed.len >= hops {
-            return Err(past(id, hops));
+        if passed.len >= HOPS {
+            return Err(past(id));
         }
         passed.push(id);
         let Some(next) = resolve_triaged(objects, id, owner, at, sink)? else {
@@ -355,7 +355,6 @@ fn chased<'d, 'o: 'd, R, S>(
     objects: &R,
     value: &'d Object,
     within: Option<ObjectId>,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Reached<'d>>, Unreadable>
 where
@@ -368,7 +367,7 @@ where
             owner: within,
             hops: 0,
         })),
-        Some(id) => chase(objects, id, within, value.at(), hops, sink),
+        Some(id) => chase(objects, id, within, value.at(), sink),
     }
 }
 
@@ -412,7 +411,6 @@ fn reached<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Reached<'d>>, Unreadable>
 where
@@ -420,7 +418,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let reached = if rules == Rules::Iso {
-        chased(objects, value, within, hops, sink)?
+        chased(objects, value, within, sink)?
     } else {
         hopped(objects, value, within, sink)?
     };
@@ -433,24 +431,23 @@ fn wrong<T, S: Sink<Fault> + ?Sized>(sink: &mut S, reached: &Reached<'_>) -> Opt
     None
 }
 
-/// Follows indirect references starting from `value` up to `hops` times, without collecting
-/// faults.
+/// Follows indirect references starting from `value` through [`HOPS`] references at most,
+/// without collecting faults.
 ///
 /// # Errors
 ///
 /// Propagates non-recoverable [`Unreadable`] failures ([`Why::Limit`], [`Why::Bounds`],
 /// [`Why::Capped`], [`Why::Locked`], [`Why::Source`], [`Why::Filter`], [`Why::Detached`]), and
-/// gives [`Why::Capped`] for a chain past `hops` references.
+/// gives [`Why::Capped`] for a chain past [`HOPS`] references.
 pub fn follow<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
-    hops: usize,
 ) -> Result<Option<Reached<'o>>, Unreadable> {
-    follow_with(objects, value, None, hops, &mut ())
+    follow_with(objects, value, None, &mut ())
 }
 
 /// Follows `value` (inside `within`) through its chain of references, as ISO 32000-2 reads a
-/// value (7.3.10), through `hops` references at most, reporting [`Fault::Damaged`] and
+/// value (7.3.10), through [`HOPS`] references at most, reporting [`Fault::Damaged`] and
 /// [`Fault::Loop`] to `sink`.
 ///
 /// Returns `Ok(None)` for a reference to no object, a damaged one, or a loop: a reference met
@@ -461,86 +458,82 @@ pub fn follow<'o, R: Resolve<'o>>(
 /// # Errors
 ///
 /// Propagates non-recoverable [`Unreadable`] failures via [`Unreadable::triage`], and gives
-/// [`Why::Capped`] for a chain of more than `hops` distinct references, which ISO 32000-2
+/// [`Why::Capped`] for a chain of more than [`HOPS`] distinct references, which ISO 32000-2
 /// allows and the cap doesn't read, naming the first reference past it.
 pub fn follow_with<'o, R, S>(
     objects: R,
     value: &'o Object,
     within: Option<ObjectId>,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Reached<'o>>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    chased(&objects, value, within, hops, sink)
+    chased(&objects, value, within, sink)
 }
 
 /// Like [`follow`], treating a resolved [`Value::Null`] as absent (`Ok(None)`).
 ///
 /// # Errors
 ///
-/// Propagates non-recoverable [`Unreadable`] failures, and [`Why::Capped`] past `hops`.
+/// Propagates non-recoverable [`Unreadable`] failures, and [`Why::Capped`] past [`HOPS`].
 pub fn follow_non_null<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
-    hops: usize,
 ) -> Result<Option<Reached<'o>>, Unreadable> {
-    follow_non_null_with(objects, value, None, hops, &mut ())
+    follow_non_null_with(objects, value, None, &mut ())
 }
 
 /// Like [`follow_with`], treating a resolved [`Value::Null`] as absent (`Ok(None)`).
 ///
 /// # Errors
 ///
-/// Propagates non-recoverable [`Unreadable`] failures, and [`Why::Capped`] past `hops`.
+/// Propagates non-recoverable [`Unreadable`] failures, and [`Why::Capped`] past [`HOPS`].
 pub fn follow_non_null_with<'o, R, S>(
     objects: R,
     value: &'o Object,
     within: Option<ObjectId>,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Reached<'o>>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    Ok(follow_with(objects, value, within, hops, sink)?.filter(|r| !r.object.is_null()))
+    Ok(follow_with(objects, value, within, sink)?.filter(|r| !r.object.is_null()))
 }
 
-/// Follows indirect references starting from `id` up to `hops` times, without collecting faults.
+/// Follows indirect references starting from `id` through [`HOPS`] references at most, without
+/// collecting faults.
 ///
 /// # Errors
 ///
-/// Propagates non-recoverable [`Unreadable`] failures, and [`Why::Capped`] past `hops`.
+/// Propagates non-recoverable [`Unreadable`] failures, and [`Why::Capped`] past [`HOPS`].
 pub fn follow_id<'o, R: Resolve<'o>>(
     objects: R,
     id: ObjectId,
-    hops: usize,
 ) -> Result<Option<Reached<'o>>, Unreadable> {
-    follow_id_with(objects, id, hops, &mut ())
+    follow_id_with(objects, id, &mut ())
 }
 
-/// Follows the chain of references starting from `id` through `hops` references at most (`id`
+/// Follows the chain of references starting from `id` through [`HOPS`] references at most (`id`
 /// the first), reporting [`Fault::Damaged`] and [`Fault::Loop`] to `sink`, as [`follow_with`]
 /// does.
 ///
 /// # Errors
 ///
 /// Propagates non-recoverable [`Unreadable`] failures, and gives [`Why::Capped`] for a chain past
-/// `hops`: with `hops` `0`, `id` itself.
+/// [`HOPS`].
 pub fn follow_id_with<'o, R, S>(
     objects: R,
     id: ObjectId,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Reached<'o>>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    chase(&objects, id, Some(id), None, hops, sink)
+    chase(&objects, id, Some(id), None, sink)
 }
 
 /// Follows at most one indirect reference (`CPDF_Object::GetDirect`), returning `Ok(None)` if the
@@ -590,14 +583,13 @@ where
 /// # Errors
 ///
 /// Propagates non-recoverable [`Unreadable`] failures, and under [`Rules::Iso`] [`Why::Capped`]
-/// for a chain past `hops`.
+/// for a chain past [`HOPS`].
 pub fn entry_for_with<'o, R, S>(
     objects: R,
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Reached<'o>>, Unreadable>
 where
@@ -608,7 +600,7 @@ where
         return Ok(None);
     };
     if rules == Rules::Iso {
-        return chased(&objects, raw, within, hops, sink);
+        return chased(&objects, raw, within, sink);
     }
     let Some(id) = raw.as_reference() else {
         return Ok(Some(Reached {
@@ -630,27 +622,6 @@ where
     }))
 }
 
-/// Reads `dict`'s `key` as a 32-bit integer under `rules` (`absent` if missing), without
-/// collecting faults.
-///
-/// Under [`Rules::Pdfium`], matches PDFium's `CPDF_Dictionary::GetIntegerFor`
-/// (`as of chromium/8152`). Under [`Rules::Iso`], follows up to `hops` references, treats `null`
-/// and dangling references as `absent`, and accepts only in-range PDF integers.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn integer_for<'d, 'o: 'd, R: Resolve<'o>>(
-    objects: R,
-    dict: &'d Dict,
-    key: &[u8],
-    absent: i32,
-    rules: Rules,
-    hops: usize,
-) -> Result<i32, Unreadable> {
-    integer_for_with(objects, dict, None, key, absent, rules, hops, &mut ())
-}
-
 /// Reads `dict`'s `key` as a 32-bit integer under `rules` (`absent` if missing), reporting
 /// coercions and access faults to `sink`: [`integer_of_with`] of the entry.
 ///
@@ -665,7 +636,6 @@ pub fn integer_for_with<'d, 'o: 'd, R, S>(
     key: &[u8],
     absent: i32,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<i32, Unreadable>
 where
@@ -675,7 +645,7 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(absent);
     };
-    Ok(integer_value(&objects, raw, within, rules, hops, sink)?.unwrap_or(absent))
+    Ok(integer_value(&objects, raw, within, rules, sink)?.unwrap_or(absent))
 }
 
 /// Reads `value` (inside `within`) as a 32-bit integer under `rules`, reporting coercions and
@@ -686,27 +656,26 @@ where
 ///   integers convert via [`pdfium_i32`] ([`Fault::OutOfRange`] outside `i32`); reals truncate
 ///   toward zero via `f32` ([`Fault::WrongType`]); `true` is `1` and `false` and every other type
 ///   `0` ([`Fault::WrongType`]).
-/// - [`Rules::Iso`]: follows the chain through up to `hops` references; `null`, a reference to no
+/// - [`Rules::Iso`]: follows the chain through up to [`HOPS`] references; `null`, a reference to no
 ///   object, a damaged one and a non-integer are none ([`Fault::WrongType`] or
 ///   [`Fault::OutOfRange`] where a value is there that isn't one).
 ///
 /// # Errors
 ///
 /// Propagates non-recoverable [`Unreadable`] failures, and under [`Rules::Iso`] [`Why::Capped`]
-/// past `hops`.
+/// past [`HOPS`].
 pub fn integer_of_with<'d, 'o: 'd, R, S>(
     objects: R,
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<i32>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    integer_value(&objects, value, within, rules, hops, sink)
+    integer_value(&objects, value, within, rules, sink)
 }
 
 fn integer_value<'d, 'o: 'd, R, S>(
@@ -714,7 +683,6 @@ fn integer_value<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<i32>, Unreadable>
 where
@@ -722,7 +690,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     if rules == Rules::Iso {
-        let Some(reached) = reached(objects, value, within, rules, hops, sink)? else {
+        let Some(reached) = reached(objects, value, within, rules, sink)? else {
             return Ok(None);
         };
         return Ok(match reached.object.value() {
@@ -763,21 +731,6 @@ where
     }))
 }
 
-/// Reads `dict`'s `key` as an optional 64-bit integer under `rules`, without collecting faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn i64_for<'d, 'o: 'd, R: Resolve<'o>>(
-    objects: R,
-    dict: &'d Dict,
-    key: &[u8],
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<i64>, Unreadable> {
-    i64_for_with(objects, dict, None, key, rules, hops, &mut ())
-}
-
 /// Reads `dict`'s `key` as an optional 64-bit integer under `rules`, reporting coercions and access
 /// faults to `sink`: [`i64_of_with`] of the entry, none where it's missing.
 ///
@@ -790,7 +743,6 @@ pub fn i64_for_with<'d, 'o: 'd, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<i64>, Unreadable>
 where
@@ -800,7 +752,7 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    i64_value(&objects, raw, within, rules, hops, sink)
+    i64_value(&objects, raw, within, rules, sink)
 }
 
 /// Reads `value` as an optional 64-bit integer under `rules`, reporting coercions and access
@@ -818,14 +770,13 @@ pub fn i64_of_with<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<i64>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    i64_value(&objects, value, within, rules, hops, sink)
+    i64_value(&objects, value, within, rules, sink)
 }
 
 fn i64_value<'d, 'o: 'd, R, S>(
@@ -833,7 +784,6 @@ fn i64_value<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<i64>, Unreadable>
 where
@@ -841,31 +791,15 @@ where
     S: Sink<Fault> + ?Sized,
 {
     if rules != Rules::Iso {
-        return Ok(integer_value(objects, value, within, rules, hops, sink)?.map(i64::from));
+        return Ok(integer_value(objects, value, within, rules, sink)?.map(i64::from));
     }
-    let Some(reached) = reached(objects, value, within, rules, hops, sink)? else {
+    let Some(reached) = reached(objects, value, within, rules, sink)? else {
         return Ok(None);
     };
     Ok(match reached.object.value() {
         Value::Integer(n) => Some(*n),
         _ => wrong(sink, &reached),
     })
-}
-
-/// Reads `dict`'s `key` as an optional PDF number (`f64`) under `rules`, without collecting
-/// faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn number_for<'d, 'o: 'd, R: Resolve<'o>>(
-    objects: R,
-    dict: &'d Dict,
-    key: &[u8],
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<f64>, Unreadable> {
-    number_for_with(objects, dict, None, key, rules, hops, &mut ())
 }
 
 /// Reads `dict`'s `key` as an optional PDF number (`f64`) under `rules`, reporting access faults
@@ -880,7 +814,6 @@ pub fn number_for_with<'d, 'o: 'd, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<f64>, Unreadable>
 where
@@ -890,13 +823,13 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    number_value(&objects, raw, within, rules, hops, sink)
+    number_value(&objects, raw, within, rules, sink)
 }
 
 /// Reads `value` as an optional PDF number (`f64`) under `rules`, reporting access faults to
 /// `sink`.
 ///
-/// Under [`Rules::Iso`], follows up to `hops` references and returns `Some(n)` for integers or
+/// Under [`Rules::Iso`], follows up to [`HOPS`] references and returns `Some(n)` for integers or
 /// reals (`None` for a reference to nothing, `null`, or wrong type). Under [`Rules::Pdfium`],
 /// follows at most one reference and narrows numbers through PDFium's 32-bit float conversion
 /// ([`pdfium_float_of`]); returns `None` for `null`, dangling/chained refs, or non-numbers (use
@@ -910,14 +843,13 @@ pub fn number_of_with<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<f64>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    number_value(&objects, value, within, rules, hops, sink)
+    number_value(&objects, value, within, rules, sink)
 }
 
 fn number_value<'d, 'o: 'd, R, S>(
@@ -925,14 +857,13 @@ fn number_value<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<f64>, Unreadable>
 where
     R: Resolve<'o> + ?Sized,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(reached) = reached(objects, value, within, rules, hops, sink)? else {
+    let Some(reached) = reached(objects, value, within, rules, sink)? else {
         return Ok(None);
     };
     Ok(match (reached.object.value(), rules) {
@@ -942,27 +873,6 @@ where
         (Value::Real(r), _) => Some(f64::from(*r as f32)),
         _ => wrong(sink, &reached),
     })
-}
-
-/// Reads `dict`'s `key` as a 32-bit float under `rules` (`absent` if missing), without collecting
-/// faults.
-///
-/// Under [`Rules::Pdfium`], matches PDFium's `CPDF_Dictionary::GetFloatFor`
-/// (`as of chromium/8152`): `absent` if missing, `0.0` for present non-numbers or dangling/chained
-/// references.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn f32_for<'d, 'o: 'd, R: Resolve<'o>>(
-    objects: R,
-    dict: &'d Dict,
-    key: &[u8],
-    absent: f32,
-    rules: Rules,
-    hops: usize,
-) -> Result<f32, Unreadable> {
-    f32_for_with(objects, dict, None, key, absent, rules, hops, &mut ())
 }
 
 /// Reads `dict`'s `key` as a 32-bit float under `rules` (`absent` if missing), reporting coercions
@@ -979,7 +889,6 @@ pub fn f32_for_with<'d, 'o: 'd, R, S>(
     key: &[u8],
     absent: f32,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<f32, Unreadable>
 where
@@ -989,7 +898,7 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(absent);
     };
-    Ok(f32_value(&objects, raw, within, rules, hops, sink)?.unwrap_or(absent))
+    Ok(f32_value(&objects, raw, within, rules, sink)?.unwrap_or(absent))
 }
 
 /// Reads `value` as a 32-bit float under `rules`, reporting coercions and access faults to `sink`.
@@ -997,7 +906,7 @@ where
 /// Under [`Rules::Pdfium`], PDFium's `GetNumber` of an entry's value, as `GetFloatFor` and
 /// `GetFloatAt` read it (`as of chromium/8152`), which is always some number: one reference
 /// followed, and `0.0` for a dangling, damaged or chained one, and for a value that's no number
-/// ([`Fault::WrongType`]). Under [`Rules::Iso`], the chain through up to `hops` references, and
+/// ([`Fault::WrongType`]). Under [`Rules::Iso`], the chain through up to [`HOPS`] references, and
 /// none for `null`, a reference to nothing, or a non-number.
 ///
 /// # Errors
@@ -1008,14 +917,13 @@ pub fn f32_of_with<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<f32>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    f32_value(&objects, value, within, rules, hops, sink)
+    f32_value(&objects, value, within, rules, sink)
 }
 
 fn f32_value<'d, 'o: 'd, R, S>(
@@ -1023,7 +931,6 @@ fn f32_value<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<f32>, Unreadable>
 where
@@ -1031,7 +938,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     if rules == Rules::Iso {
-        let Some(reached) = reached(objects, value, within, rules, hops, sink)? else {
+        let Some(reached) = reached(objects, value, within, rules, sink)? else {
             return Ok(None);
         };
         return Ok(match reached.object.value() {
@@ -1054,21 +961,6 @@ where
     }))
 }
 
-/// Reads `dict`'s `key` as an optional PDF boolean under `rules`, without collecting faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn bool_for<'d, 'o: 'd, R: Resolve<'o>>(
-    objects: R,
-    dict: &'d Dict,
-    key: &[u8],
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<bool>, Unreadable> {
-    bool_for_with(objects, dict, None, key, rules, hops, &mut ())
-}
-
 /// Reads `dict`'s `key` as an optional PDF boolean under `rules`, reporting access faults to
 /// `sink`: [`bool_of_with`] of the entry, none where it's missing.
 ///
@@ -1084,7 +976,6 @@ pub fn bool_for_with<'d, 'o: 'd, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<bool>, Unreadable>
 where
@@ -1094,12 +985,12 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    bool_value(&objects, raw, within, rules, hops, sink)
+    bool_value(&objects, raw, within, rules, sink)
 }
 
 /// Reads `value` as an optional PDF boolean under `rules`, reporting access faults to `sink`.
 ///
-/// Under [`Rules::Iso`], the chain through up to `hops` references to a [`Value::Bool`]. Under
+/// Under [`Rules::Iso`], the chain through up to [`HOPS`] references to a [`Value::Bool`]. Under
 /// [`Rules::Pdfium`], PDFium's `GetBooleanFor` (`as of chromium/8152`), which takes a boolean
 /// written in place alone: a reference, even to a boolean, is none ([`Fault::WrongType`]), as is
 /// every other type.
@@ -1112,14 +1003,13 @@ pub fn bool_of_with<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<bool>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    bool_value(&objects, value, within, rules, hops, sink)
+    bool_value(&objects, value, within, rules, sink)
 }
 
 fn bool_value<'d, 'o: 'd, R, S>(
@@ -1127,7 +1017,6 @@ fn bool_value<'d, 'o: 'd, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<bool>, Unreadable>
 where
@@ -1135,7 +1024,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let reached = if rules == Rules::Iso {
-        reached(objects, value, within, rules, hops, sink)?
+        reached(objects, value, within, rules, sink)?
     } else {
         (!value.is_null()).then_some(Reached {
             object: value,
@@ -1152,25 +1041,6 @@ where
     })
 }
 
-/// Resolves `value` as a dictionary under `rules`, without collecting faults.
-///
-/// Under [`Rules::Iso`], follows up to `hops` references and accepts only [`Value::Dict`].
-/// Under [`Rules::Pdfium`], matches PDFium's `GetDict` on a value's direct object
-/// (`as of chromium/8152`): follows up to two references and accepts both plain dictionaries and
-/// stream dictionaries ([`own_dict`]).
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn dict_of<'o, R: Resolve<'o>>(
-    objects: R,
-    value: &'o Object,
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<DictAt<'o>>, Unreadable> {
-    dict_of_with(objects, value, None, rules, hops, &mut ())
-}
-
 /// Resolves `value` (inside `within`) as a dictionary under `rules`, reporting access faults and
 /// stream-as-dict coercions to `sink`.
 ///
@@ -1182,7 +1052,6 @@ pub fn dict_of_with<'o, R, S>(
     value: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<DictAt<'o>>, Unreadable>
 where
@@ -1190,7 +1059,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     if rules == Rules::Iso {
-        let Some(reached) = reached(&objects, value, within, rules, hops, sink)? else {
+        let Some(reached) = reached(&objects, value, within, rules, sink)? else {
             return Ok(None);
         };
         return Ok(match reached.object.value() {
@@ -1239,21 +1108,6 @@ where
     }
 }
 
-/// Reads `dict`'s `key` as a dictionary under `rules` (`GetDictFor`), without collecting faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn dict_for<'o, R: Resolve<'o>>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<DictAt<'o>>, Unreadable> {
-    dict_for_with(objects, dict, None, key, rules, hops, &mut ())
-}
-
 /// Reads `dict`'s `key` as a dictionary under `rules` (`GetDictFor`), reporting access faults to
 /// `sink`.
 ///
@@ -1266,7 +1120,6 @@ pub fn dict_for_with<'o, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<DictAt<'o>>, Unreadable>
 where
@@ -1276,21 +1129,7 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    dict_of_with(objects, raw, within, rules, hops, sink)
-}
-
-/// Resolves `value` as an array under `rules`, without collecting faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn array_of<'o, R: Resolve<'o>>(
-    objects: R,
-    value: &'o Object,
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<ArrayAt<'o>>, Unreadable> {
-    array_of_with(objects, value, None, rules, hops, &mut ())
+    dict_of_with(objects, raw, within, rules, sink)
 }
 
 /// Resolves `value` (inside `within`) as an array under `rules`, reporting access faults to
@@ -1306,35 +1145,19 @@ pub fn array_of_with<'o, R, S>(
     value: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<ArrayAt<'o>>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(reached) = reached(&objects, value, within, rules, hops, sink)? else {
+    let Some(reached) = reached(&objects, value, within, rules, sink)? else {
         return Ok(None);
     };
     Ok(match reached.object.as_array() {
         Some(items) => Some((items, reached.owner, reached.object.at())),
         None => wrong(sink, &reached),
     })
-}
-
-/// Reads `dict`'s `key` as an array under `rules`, without collecting faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn array_for<'o, R: Resolve<'o>>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<ArrayAt<'o>>, Unreadable> {
-    array_for_with(objects, dict, None, key, rules, hops, &mut ())
 }
 
 /// Reads `dict`'s `key` as an array under `rules`, reporting access faults to `sink`.
@@ -1348,7 +1171,6 @@ pub fn array_for_with<'o, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<ArrayAt<'o>>, Unreadable>
 where
@@ -1358,7 +1180,7 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    array_of_with(objects, raw, within, rules, hops, sink)
+    array_of_with(objects, raw, within, rules, sink)
 }
 
 /// Reads `dict`'s `key` as an array of exactly `N` numbers under `rules`, reporting access faults
@@ -1373,7 +1195,6 @@ pub fn numbers_for_with<'d, 'o: 'd, const N: usize, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<[f64; N]>, Unreadable>
 where
@@ -1383,7 +1204,7 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    numbers_value(&objects, raw, within, rules, hops, sink)
+    numbers_value(&objects, raw, within, rules, sink)
 }
 
 /// Reads `value` as an array of exactly `N` numbers under `rules` (a rectangle, ISO 32000-2
@@ -1405,14 +1226,13 @@ pub fn numbers_of_with<'d, 'o: 'd, const N: usize, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<[f64; N]>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    numbers_value(&objects, value, within, rules, hops, sink)
+    numbers_value(&objects, value, within, rules, sink)
 }
 
 fn numbers_value<'d, 'o: 'd, const N: usize, R, S>(
@@ -1420,14 +1240,13 @@ fn numbers_value<'d, 'o: 'd, const N: usize, R, S>(
     value: &'d Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<[f64; N]>, Unreadable>
 where
     R: Resolve<'o> + ?Sized,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(array) = reached(objects, value, within, rules, hops, sink)? else {
+    let Some(array) = reached(objects, value, within, rules, sink)? else {
         return Ok(None);
     };
     let Some(items) = array.object.as_array() else {
@@ -1439,11 +1258,11 @@ where
     let mut numbers = [0.0; N];
     for (number, item) in numbers.iter_mut().zip(items) {
         if rules != Rules::Iso {
-            let read = f32_value(objects, item, array.owner, rules, hops, sink)?;
+            let read = f32_value(objects, item, array.owner, rules, sink)?;
             *number = f64::from(read.unwrap_or(0.0));
             continue;
         }
-        let Some(element) = chased(objects, item, array.owner, hops, sink)? else {
+        let Some(element) = chased(objects, item, array.owner, sink)? else {
             if item.as_reference().is_some() {
                 // A reference to no object, a damaged one or a loop names no number.
                 tell(sink, array.owner, item.at(), Fault::WrongType);
@@ -1459,21 +1278,6 @@ where
     Ok(Some(numbers))
 }
 
-/// Reads `dict`'s `key` as a PDF name's decoded bytes under `rules`, without collecting faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn name_for<'o, R: Resolve<'o>>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<&'o [u8]>, Unreadable> {
-    name_for_with(objects, dict, None, key, rules, hops, &mut ())
-}
-
 /// Reads `dict`'s `key` as a PDF name's decoded bytes under `rules`, reporting access faults to
 /// `sink`: [`name_of_with`] of the entry, none where it's missing.
 ///
@@ -1486,7 +1290,6 @@ pub fn name_for_with<'o, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<&'o [u8]>, Unreadable>
 where
@@ -1496,12 +1299,12 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    name_value(&objects, raw, within, rules, hops, sink)
+    name_value(&objects, raw, within, rules, sink)
 }
 
 /// Reads `value` as a PDF name's decoded bytes under `rules`, reporting access faults to `sink`.
 ///
-/// Under [`Rules::Iso`], the chain through up to `hops` references to a [`Value::Name`]. Under
+/// Under [`Rules::Iso`], the chain through up to [`HOPS`] references to a [`Value::Name`]. Under
 /// [`Rules::Pdfium`], PDFium's `GetNameFor` (`as of chromium/8152`), which takes a name written
 /// in place alone: a reference, even to a name, is none, as a string is ([`Fault::WrongType`]).
 ///
@@ -1513,14 +1316,13 @@ pub fn name_of_with<'o, R, S>(
     value: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<&'o [u8]>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    name_value(&objects, value, within, rules, hops, sink)
+    name_value(&objects, value, within, rules, sink)
 }
 
 fn name_value<'o, R, S>(
@@ -1528,7 +1330,6 @@ fn name_value<'o, R, S>(
     value: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<&'o [u8]>, Unreadable>
 where
@@ -1536,7 +1337,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let reached = if rules == Rules::Iso {
-        reached(objects, value, within, rules, hops, sink)?
+        reached(objects, value, within, rules, sink)?
     } else {
         (!value.is_null()).then_some(Reached {
             object: value,
@@ -1579,9 +1380,8 @@ pub fn byte_string_for<'o, R: Resolve<'o>>(
     dict: &'o Dict,
     key: &[u8],
     rules: Rules,
-    hops: usize,
 ) -> Result<Option<Cow<'o, [u8]>>, Unreadable> {
-    byte_string_for_with(objects, dict, None, key, rules, hops, &mut ())
+    byte_string_for_with(objects, dict, None, key, rules, &mut ())
 }
 
 /// Reads `dict`'s `key` as a byte string under `rules`, reporting access faults to `sink`:
@@ -1598,7 +1398,6 @@ pub fn byte_string_for_with<'o, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Cow<'o, [u8]>>, Unreadable>
 where
@@ -1608,12 +1407,12 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    byte_string(&objects, raw, within, Some(key), rules, hops, sink)
+    byte_string(&objects, raw, within, Some(key), rules, sink)
 }
 
 /// Reads `value` as a byte string under `rules`, reporting access faults to `sink`.
 ///
-/// Under [`Rules::Iso`], the chain through up to `hops` references to a [`Value::Name`] or an
+/// Under [`Rules::Iso`], the chain through up to [`HOPS`] references to a [`Value::Name`] or an
 /// unencrypted [`Value::String`], borrowed. Under [`Rules::Pdfium`], PDFium's `GetString`, as
 /// `GetByteStringFor` and `GetByteStringAt` read it (`as of chromium/8152`): one reference
 /// followed, a name's or a string's bytes borrowed, and a number's or a boolean's text made as
@@ -1629,14 +1428,13 @@ pub fn byte_string_of_with<'o, R, S>(
     value: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Cow<'o, [u8]>>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    byte_string(&objects, value, within, None, rules, hops, sink)
+    byte_string(&objects, value, within, None, rules, sink)
 }
 
 fn byte_string<'o, R, S>(
@@ -1645,14 +1443,13 @@ fn byte_string<'o, R, S>(
     within: Option<ObjectId>,
     key: Option<&[u8]>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<Cow<'o, [u8]>>, Unreadable>
 where
     R: Resolve<'o> + ?Sized,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(reached) = reached(objects, value, within, rules, hops, sink)? else {
+    let Some(reached) = reached(objects, value, within, rules, sink)? else {
         return Ok(None);
     };
     let made = |text: String, sink: &mut S| {
@@ -1685,7 +1482,6 @@ pub fn string_for_with<'o, R, S>(
     within: Option<ObjectId>,
     key: &[u8],
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<&'o [u8]>, Unreadable>
 where
@@ -1695,13 +1491,13 @@ where
     let Some(raw) = dict.get(key) else {
         return Ok(None);
     };
-    text_string(&objects, raw, within, Some(key), rules, hops, sink)
+    text_string(&objects, raw, within, Some(key), rules, sink)
 }
 
 /// Reads `value` as a text string's bytes under `rules`, to be decoded, reporting access faults
 /// to `sink`.
 ///
-/// Under [`Rules::Iso`], the chain through up to `hops` references to an unencrypted
+/// Under [`Rules::Iso`], the chain through up to [`HOPS`] references to an unencrypted
 /// [`Value::String`] (7.9.2.2); a name is no text string ([`Fault::WrongType`]). Under
 /// [`Rules::Pdfium`], what PDFium's `GetUnicodeTextFor` decodes (`as of chromium/8152`): one
 /// reference followed, and a string's bytes or a name's; a number or anything else is no text
@@ -1716,14 +1512,13 @@ pub fn string_of_with<'o, R, S>(
     value: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<&'o [u8]>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    text_string(&objects, value, within, None, rules, hops, sink)
+    text_string(&objects, value, within, None, rules, sink)
 }
 
 fn text_string<'o, R, S>(
@@ -1732,14 +1527,13 @@ fn text_string<'o, R, S>(
     within: Option<ObjectId>,
     key: Option<&[u8]>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<&'o [u8]>, Unreadable>
 where
     R: Resolve<'o> + ?Sized,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(reached) = reached(objects, value, within, rules, hops, sink)? else {
+    let Some(reached) = reached(objects, value, within, rules, sink)? else {
         return Ok(None);
     };
     Ok(match (reached.object.value(), rules) {
@@ -1748,21 +1542,6 @@ where
         (Value::Name(name), Rules::Pdfium) => Some(name.as_bytes()),
         _ => wrong(sink, &reached),
     })
-}
-
-/// Resolves `value` to an indirect [`Stream`] paired with its [`ObjectId`] under `rules`, without
-/// collecting faults.
-///
-/// # Errors
-///
-/// Propagates non-recoverable [`Unreadable`] failures.
-pub fn stream_of<'o, R: Resolve<'o>>(
-    objects: R,
-    value: &'o Object,
-    rules: Rules,
-    hops: usize,
-) -> Result<Option<(ObjectId, &'o Stream)>, Unreadable> {
-    stream_of_with(objects, value, None, rules, hops, &mut ())
 }
 
 /// Resolves `value` (inside `within`) to an indirect [`Stream`] paired with its [`ObjectId`]
@@ -1776,385 +1555,18 @@ pub fn stream_of_with<'o, R, S>(
     value: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    hops: usize,
     sink: &mut S,
 ) -> Result<Option<(ObjectId, &'o Stream)>, Unreadable>
 where
     R: Resolve<'o>,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(reached) = reached(&objects, value, within, rules, hops, sink)? else {
+    let Some(reached) = reached(&objects, value, within, rules, sink)? else {
         return Ok(None);
     };
     match (reached.owner, reached.object.as_stream()) {
         (Some(id), Some(stream)) if reached.hops > 0 => Ok(Some((id, stream))),
         _ => Ok(wrong(sink, &reached)),
-    }
-}
-
-/// Stateful accessor bundling a resolver, [`Rules`], hop bound, and [`Sink<Fault>`] for repeated
-/// lookups over one document or dictionary.
-pub struct Access<'s, R, S: ?Sized> {
-    objects: R,
-    rules: Rules,
-    hops: usize,
-    sink: &'s mut S,
-}
-
-impl<R, S: ?Sized> fmt::Debug for Access<'_, R, S> {
-    /// Prints policy and hop bound only: the resolver and sink may be closures or hold a whole
-    /// document.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Access")
-            .field("rules", &self.rules)
-            .field("hops", &self.hops)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'s, R, S: Sink<Fault> + ?Sized> Access<'s, R, S> {
-    /// Creates an [`Access`] bound to `objects`, `rules`, `hops`, and `sink`.
-    #[must_use]
-    pub fn new(objects: R, rules: Rules, hops: usize, sink: &'s mut S) -> Access<'s, R, S> {
-        Access {
-            objects,
-            rules,
-            hops,
-            sink,
-        }
-    }
-
-    /// Creates an [`Access`] following at most the family's [`HOPS`] (`32`).
-    #[must_use]
-    pub fn with_default_hops(objects: R, rules: Rules, sink: &'s mut S) -> Access<'s, R, S> {
-        Access::new(objects, rules, HOPS, sink)
-    }
-
-    /// Active [`Rules`] policy.
-    #[must_use]
-    #[inline]
-    pub const fn rules(&self) -> Rules {
-        self.rules
-    }
-
-    /// Configured maximum indirect-reference hops.
-    #[must_use]
-    #[inline]
-    pub const fn hops(&self) -> usize {
-        self.hops
-    }
-}
-
-impl<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized> Access<'_, R, S> {
-    /// Delegates to [`follow_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn follow(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<Reached<'o>>, Unreadable> {
-        follow_with(self.objects, value, within, self.hops, self.sink)
-    }
-
-    /// Delegates to [`follow_non_null_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn follow_non_null(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<Reached<'o>>, Unreadable> {
-        follow_non_null_with(self.objects, value, within, self.hops, self.sink)
-    }
-
-    /// Delegates to [`follow_id_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn follow_id(&mut self, id: ObjectId) -> Result<Option<Reached<'o>>, Unreadable> {
-        follow_id_with(self.objects, id, self.hops, self.sink)
-    }
-
-    /// Delegates to [`direct_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn direct(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<Reached<'o>>, Unreadable> {
-        direct_with(self.objects, value, within, self.sink)
-    }
-
-    /// Delegates to [`integer_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn integer_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-        absent: i32,
-    ) -> Result<i32, Unreadable> {
-        integer_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            absent,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`i64_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn i64_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-    ) -> Result<Option<i64>, Unreadable> {
-        i64_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`number_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn number_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-    ) -> Result<Option<f64>, Unreadable> {
-        number_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`f32_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn f32_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-        absent: f32,
-    ) -> Result<f32, Unreadable> {
-        f32_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            absent,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`bool_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn bool_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-    ) -> Result<Option<bool>, Unreadable> {
-        bool_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`dict_of_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn dict_of(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<DictAt<'o>>, Unreadable> {
-        dict_of_with(
-            self.objects,
-            value,
-            within,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`dict_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn dict_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-    ) -> Result<Option<DictAt<'o>>, Unreadable> {
-        dict_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`array_of_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn array_of(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<ArrayAt<'o>>, Unreadable> {
-        array_of_with(
-            self.objects,
-            value,
-            within,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`array_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn array_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-    ) -> Result<Option<ArrayAt<'o>>, Unreadable> {
-        array_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`name_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn name_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-    ) -> Result<Option<&'o [u8]>, Unreadable> {
-        name_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`byte_string_for_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures and [`Why::Locked`] on encrypted
-    /// strings.
-    pub fn byte_string_for(
-        &mut self,
-        dict: &'o Dict,
-        within: Option<ObjectId>,
-        key: &[u8],
-    ) -> Result<Option<Cow<'o, [u8]>>, Unreadable> {
-        byte_string_for_with(
-            self.objects,
-            dict,
-            within,
-            key,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
-    }
-
-    /// Delegates to [`stream_of_with`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates non-recoverable [`Unreadable`] failures.
-    pub fn stream_of(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<(ObjectId, &'o Stream)>, Unreadable> {
-        stream_of_with(
-            self.objects,
-            value,
-            within,
-            self.rules,
-            self.hops,
-            self.sink,
-        )
     }
 }
 

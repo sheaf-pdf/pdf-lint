@@ -40,7 +40,7 @@ fn locked_under(key: &[u8]) -> Unreadable {
         Object::new(crate::object::Value::String(encrypted, None)),
     );
     let nothing = std::collections::BTreeMap::<ObjectId, Object>::new();
-    let read = access::byte_string_for(&nothing, &dict, key, Rules::Iso, 1);
+    let read = access::byte_string_for(&nothing, &dict, key, Rules::Iso);
     read.expect_err("an encrypted string is locked")
 }
 
@@ -239,9 +239,10 @@ fn each_debug_and_message_is_bounded() {
     // `access`' own errors: a string it can't read without its password, its
     // key quoted; a chain past the cap.
     let locked = locked_under(&long);
-    let links = (1..4).map(|n| (ObjectId::new(n, 0), Object::reference(n + 1)));
+    let past = u32::try_from(crate::limits::HOPS).unwrap() + 1;
+    let links = (1..=past).map(|n| (ObjectId::new(n, 0), Object::reference(n + 1)));
     let links = std::collections::BTreeMap::from_iter(links);
-    let capped = access::follow(&links, &Object::reference(1), 2).unwrap_err();
+    let capped = access::follow(&links, &Object::reference(1)).unwrap_err();
     let base = std::collections::BTreeMap::from([(id, object.clone())]);
     let mut overlay = Overlay::new(&base, id.number);
     overlay.add(object.clone());

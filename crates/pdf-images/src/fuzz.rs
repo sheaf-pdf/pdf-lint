@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use pdf_content_streams::{ResCx, operations};
-use pdf_filters::{Level, Reading as FilterReading};
+use pdf_filters::Level;
 use pdf_objects::fault::{DecodedSpan, Place};
 use pdf_objects::limits::Bounds;
 use pdf_objects::streams::DecodedStream;
@@ -61,7 +61,7 @@ impl Streams for &FuzzStore {
                 .with_stream_bytes(limit)
                 .with_memory(limit)
                 .budget(),
-            FilterReading::Pdfium,
+            Rules::Pdfium,
             Some(Place::new(Some(id), None)),
             &mut (),
         )

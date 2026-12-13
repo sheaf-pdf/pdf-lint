@@ -1014,7 +1014,7 @@ impl<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, 'r, R, S> {
         let mut sink = Lost::new(&mut *self.sink);
         if !self.pdfium {
             let reached =
-                access::follow_with(ByRef(&self.objects), written, self.object, hops, &mut sink)?;
+                access::follow_with(ByRef(&self.objects), written, self.object, &mut sink)?;
             return Ok(match reached {
                 Some(reached) => {
                     let last = (reached.hops > 0).then_some(reached.owner).flatten();
@@ -1063,7 +1063,6 @@ impl<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, 'r, R, S> {
             self.object,
             key,
             rules,
-            HOPS,
             &mut sink,
         )?;
         Ok(found

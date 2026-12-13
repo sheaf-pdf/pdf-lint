@@ -607,7 +607,8 @@ impl Reader {
             all.checked_add(usize::try_from(count).ok()?)
         });
         let size = count.and_then(|count| count.checked_mul(row));
-        let filters = super::filters(dict, None).map_err(|why| fault(Unwritten::Filters(why)))?;
+        let filters =
+            super::filters(dict, None, self.rules).map_err(|why| fault(Unwritten::Filters(why)))?;
         let decoded;
         let data = match filters.is_empty() {
             true => written,

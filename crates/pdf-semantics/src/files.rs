@@ -12,7 +12,7 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Span, Str, Streams, Unreadable, Value, Why, dict, text,
@@ -349,7 +349,7 @@ fn read_ef_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         let mut told = telling(sink, Some(Fault::FileSpecWrongType { key }));
         let objects = ByRef(objects);
         if let Some((stream_id, stream)) =
-            access::stream_of_with(objects, raw, within, rules, HOPS, &mut told)?
+            access::stream_of_with(objects, raw, within, rules, &mut told)?
         {
             target = Some((stream_id, &stream.dict));
             break;
@@ -384,7 +384,7 @@ fn read_ef_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         let sum = {
             let mut told = telling(sink, Some(wrong));
             let objects = ByRef(objects);
-            access::string_for_with(objects, p_dict, p_id, b"CheckSum", rules, HOPS, &mut told)?
+            access::string_for_with(objects, p_dict, p_id, b"CheckSum", rules, &mut told)?
         };
         match sum {
             Some(bytes) if bytes.len() == 16 => {

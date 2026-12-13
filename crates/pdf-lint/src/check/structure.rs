@@ -112,7 +112,7 @@ use std::rc::Rc;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Bounds, Budget, HOPS};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
 use pdf_semantics::pages::{self, Page, Pages, PdfBox, pages};
 use pdf_semantics::tree::{names, numbers};
@@ -529,12 +529,12 @@ fn parted<'a>(
 
 /// The page tree's root, as `catalog`'s `/Pages` leads to it through its
 /// chain of references, as ISO 32000-2 reads a value (7.3.10), through
-/// [`HOPS`] of them at most ([`access::follow`]): the number of the last,
+/// [`HOPS`](pdf_objects::limits::HOPS) of them at most ([`access::follow`]): the number of the last,
 /// none where it's written in place, and the root. None where one names
 /// what the file hasn't or what doesn't read, a loop of them, or a chain
-/// past [`HOPS`].
+/// past [`HOPS`](pdf_objects::limits::HOPS).
 fn root<'a>(source: &'a dyn Source, catalog: &'a Dict) -> Option<(Option<ObjectId>, &'a Object)> {
-    let reached = access::follow(source, catalog.get(b"Pages")?, HOPS)
+    let reached = access::follow(source, catalog.get(b"Pages")?)
         .ok()
         .flatten()?;
     Some((reached.owner, reached.object))

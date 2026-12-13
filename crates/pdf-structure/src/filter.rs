@@ -7,15 +7,16 @@
 //! that takes no parameters given some, or parameters that aren't a
 //! filter's, isn't decoded; a reference to no object is null (7.3.10).
 //! Where qpdf departs from the spec, the spec: TIFF's predictor takes 1,
-//! 2, 4, 8 or 16 bits a sample.
+//! 2, 4, 8 or 16 bits a sample. A reference among them is followed as the
+//! reading's rules follow one ([`parse_filter_chain_with`]): under ISO's,
+//! through its chain (7.3.10); under PDFium's, as PDFium reads the filters.
 
 use pdf_filters::Filter;
 use pdf_objects::access;
-use pdf_objects::limits::HOPS;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
-use pdf_objects::resolve_fn;
 pub use pdf_objects::streams::{FILTERS, Unfiltered};
 use pdf_objects::streams::{FilterChainError, FilterTail, parse_filter_chain_with};
+use pdf_objects::{Rules, resolve_fn};
 
 /// What follows a reference to the object it refers to, none for no
 /// object; or none where references aren't followed, as in a
@@ -49,22 +50,25 @@ impl FilterChain {
 }
 
 /// Reads `dict`'s `/Filter` and `/DecodeParms` pipeline, stopping at the first non-standard
-/// filter.
+/// filter, references followed as `rules` follow them.
 pub(crate) fn filter_chain<'a>(
     dict: &'a Dict,
     resolve: Resolve<'_, 'a>,
+    rules: Rules,
 ) -> Result<FilterChain, Unfiltered> {
-    chain_inner(dict, resolve).map(|(chain, _)| chain)
+    chain_inner(dict, resolve, rules).map(|(chain, _)| chain)
 }
 
 /// The filters `dict`'s `/Filter` and `/DecodeParms` give, in order,
-/// references followed by `resolve`: none for no `/Filter`, a null, or an
-/// empty array; or why the reader doesn't decode them.
+/// references followed by `resolve` as `rules` follow them: none for no
+/// `/Filter`, a null, or an empty array; or why the reader doesn't decode
+/// them.
 pub(crate) fn filters<'a>(
     dict: &'a Dict,
     resolve: Resolve<'_, 'a>,
+    rules: Rules,
 ) -> Result<Vec<Filter>, Unfiltered> {
-    let (chain, unsupported) = chain_inner(dict, resolve)?;
+    let (chain, unsupported) = chain_inner(dict, resolve, rules)?;
     if let Some(raw) = unsupported {
         return Err(Unfiltered::Unsupported {
             filter: raw.to_vec(),
@@ -77,12 +81,13 @@ pub(crate) fn filters<'a>(
 pub(crate) fn chain_inner<'a>(
     dict: &'a Dict,
     resolve: Resolve<'_, 'a>,
+    rules: Rules,
 ) -> Result<(FilterChain, Option<&'a [u8]>), Unfiltered> {
     let wrapped = resolve.map(|f| move |id| Ok::<_, core::convert::Infallible>(f(id)));
     let resolver_ref = wrapped
         .as_ref()
         .map(|f| f as &dyn Fn(ObjectId) -> Result<Option<&'a Object>, core::convert::Infallible>);
-    let (parsed, raw_tail) = match parse_filter_chain_with(dict, resolver_ref) {
+    let (parsed, raw_tail) = match parse_filter_chain_with(dict, resolver_ref, rules) {
         Ok(res) => res,
         Err(FilterChainError::Resolve(never)) => match never {},
         Err(FilterChainError::Unfiltered(u)) => return Err(u),
@@ -171,9 +176,9 @@ pub(crate) fn without_identity_crypt<'a>(dict: &'a Dict, resolve: Resolve<'_, 'a
 }
 
 /// `o`, or what its chain of references leads to, as ISO 32000-2 reads a
-/// value (7.3.10), through [`HOPS`] of them at most
+/// value (7.3.10), through [`HOPS`](pdf_objects::limits::HOPS) of them at most
 /// ([`access::follow_non_null_with`]): none for a null, a reference to no
-/// object, or a loop of them. A chain past [`HOPS`] is
+/// object, or a loop of them. A chain past [`HOPS`](pdf_objects::limits::HOPS) is
 /// [`Unfiltered::Chain`], the reader's cap, as pdf-objects' reading of the
 /// filters has it; and where references aren't followed, one is
 /// [`Unfiltered::Reference`].
@@ -187,7 +192,7 @@ fn resolved<'a>(o: &'a Object, resolve: Resolve<'_, 'a>) -> Result<Option<&'a Ob
     };
     // The resolver gives none for what doesn't read, so the one error is
     // the following's own: a chain past the cap.
-    match access::follow_non_null_with(resolve_fn(resolve), o, None, HOPS, &mut ()) {
+    match access::follow_non_null_with(resolve_fn(resolve), o, None, &mut ()) {
         Ok(reached) => Ok(reached.map(|reached| reached.object)),
         Err(past) => Err(Unfiltered::Chain { id: past.id }),
     }
@@ -227,6 +232,7 @@ mod tests {
 
     use pdf_filters::{Layout, Predictor};
     use pdf_objects::dict;
+    use pdf_objects::limits::HOPS;
     use pdf_objects::streams::FilterStep;
 
     use super::*;
@@ -234,7 +240,7 @@ mod tests {
     /// `dict`'s filters, a reference to no object, or what the reader says
     /// of them.
     fn read(dict: &Dict) -> Result<Vec<Filter>, String> {
-        filters(dict, Some(&|_| None)).map_err(|why| why.to_string())
+        filters(dict, Some(&|_| None), Rules::Iso).map_err(|why| why.to_string())
     }
 
     fn names(names: &[&str]) -> Object {
@@ -520,7 +526,7 @@ mod tests {
 
     /// A stream's own `/Crypt` filter, and the `/Name` its parameters give
     /// it, are each found through a chain of as many references as
-    /// [`HOPS`]; a chain of one more, past the reader's cap, reads as none,
+    /// [`HOPS`](pdf_objects::limits::HOPS); a chain of one more, past the reader's cap, reads as none,
     /// as what it names isn't known.
     #[test]
     fn a_crypt_filter_is_followed_through_a_chain_of_hops_references() {
@@ -557,7 +563,11 @@ mod tests {
         let filtered = |references: u32| {
             let objects = chain(references, Object::name("FlateDecode"));
             let resolve = |id| objects.get(&id);
-            filters(&dict! { "Filter" => Object::reference(1) }, Some(&resolve))
+            filters(
+                &dict! { "Filter" => Object::reference(1) },
+                Some(&resolve),
+                Rules::Iso,
+            )
         };
         assert_eq!(filtered(most).map(|f| f.len()), Ok(1));
         let past = ObjectId::new(most + 1, 0);
@@ -578,16 +588,16 @@ mod tests {
         let flate = Filter::Flate {
             predictor: png(1, 8, 4),
         };
-        assert_eq!(filters(&dict, Some(&resolve)), Ok(vec![flate]));
+        assert_eq!(filters(&dict, Some(&resolve), Rules::Iso), Ok(vec![flate]));
         // A reference to no object is null (ISO 32000-2, 7.3.10).
         let dict = dict! { "Filter" => Object::reference(6) };
-        assert_eq!(filters(&dict, Some(&resolve)), Ok(vec![]));
+        assert_eq!(filters(&dict, Some(&resolve), Rules::Iso), Ok(vec![]));
         let dict =
             dict! { "Filter" => Object::reference(7), "DecodeParms" => Object::reference(6) };
-        assert_eq!(filters(&dict, Some(&resolve)), Ok(vec![FLATE]));
+        assert_eq!(filters(&dict, Some(&resolve), Rules::Iso), Ok(vec![FLATE]));
         // Where references aren't followed, as in a cross-reference
         // stream's dictionary, one isn't read.
-        let why = filters(&dict, None).unwrap_err();
+        let why = filters(&dict, None, Rules::Iso).unwrap_err();
         assert_eq!(why, Unfiltered::Reference);
         assert_eq!(
             why.to_string(),
@@ -602,7 +612,7 @@ mod tests {
         let parms: Vec<Object> = vec![Object::null(), predicted.clone().into()];
         let pure = dict! { "Filter" => names(&["AHx", "Fl"]), "DecodeParms" => parms };
         assert_eq!(
-            filter_chain(&pure, Some(&|_| None)),
+            filter_chain(&pure, Some(&|_| None), Rules::Iso),
             Ok(FilterChain::new(
                 vec![
                     Filter::AsciiHex,
@@ -627,7 +637,7 @@ mod tests {
         let flate_dct =
             dict! { "Filter" => names(&["FlateDecode", "DCTDecode"]), "DecodeParms" => parms };
         assert_eq!(
-            filter_chain(&flate_dct, Some(&resolve)),
+            filter_chain(&flate_dct, Some(&resolve), Rules::Iso),
             Ok(FilterChain::new(
                 vec![Filter::Flate {
                     predictor: png(1, 8, 4)
@@ -644,7 +654,7 @@ mod tests {
             "Filter" => Object::name("JBIG2Decode"),
             "DecodeParms" => Object::reference(12),
         };
-        let chain = filter_chain(&jbig2, Some(&resolve)).unwrap();
+        let chain = filter_chain(&jbig2, Some(&resolve), Rules::Iso).unwrap();
         assert!(chain.standard.is_empty());
         let tail = chain.tail.unwrap();
         assert_eq!(tail.first.name.as_bytes(), b"JBIG2Decode");
@@ -669,7 +679,7 @@ mod tests {
                 Object::null(),
             ],
         };
-        let chain = filter_chain(&inline_chain, None).unwrap();
+        let chain = filter_chain(&inline_chain, None, Rules::Iso).unwrap();
         assert!(chain.standard.is_empty());
         let tail = chain.tail.unwrap();
         assert_eq!(tail.first.name.as_bytes(), b"CCITTFaxDecode");
@@ -695,9 +705,12 @@ mod tests {
             "DecodeParms" => vec![Object::from(dict! { "Predictor" => 99 }), Object::null()],
         };
         assert_eq!(
-            filter_chain(&bad_leading, None).unwrap_err(),
-            filters(&bad_leading, None).unwrap_err()
+            filter_chain(&bad_leading, None, Rules::Iso).unwrap_err(),
+            filters(&bad_leading, None, Rules::Iso).unwrap_err()
         );
-        assert_eq!(filter_chain(&jbig2, None), Err(Unfiltered::Reference));
+        assert_eq!(
+            filter_chain(&jbig2, None, Rules::Iso),
+            Err(Unfiltered::Reference)
+        );
     }
 }

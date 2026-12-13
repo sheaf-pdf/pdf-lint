@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use pdf_objects::access::{self, own_dict};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_semantics::pages::{Attribute, Inheritable, Origin, Pages, pages};
@@ -204,8 +204,7 @@ impl<'d> Prepared<'d> {
             self.outline = order.iter().copied().collect();
             self.groups.push((Group::Outlines, order));
         }
-        let mode =
-            access::name_for_with(doc, catalog, None, b"PageMode", Rules::Iso, HOPS, &mut ());
+        let mode = access::name_for_with(doc, catalog, None, b"PageMode", Rules::Iso, &mut ());
         self.outlines_first = mode.ok().flatten() == Some(&b"UseOutlines"[..]);
 
         let names = catalog.get(b"Names");
@@ -459,7 +458,7 @@ fn body_of<'b, 'd>(bodies: &'b [(ObjectId, Body<'d>)], id: ObjectId) -> Option<&
 }
 
 /// What `value` names, through its chain of references, as ISO 32000-2 reads
-/// one (7.3.10; `access`' following, through [`HOPS`]), and the last
+/// one (7.3.10; `access`' following, through [`HOPS`](pdf_objects::limits::HOPS)), and the last
 /// reference on the way, none where `value` isn't one: none for a reference
 /// to nothing, to `null` or to an object that doesn't read, for a loop and
 /// for a chain past the cap, of which the graph places nothing more than the
@@ -467,7 +466,7 @@ fn body_of<'b, 'd>(bodies: &'b [(ObjectId, Body<'d>)], id: ObjectId) -> Option<&
 fn followed<'d>(doc: &'d Document, value: &'d Object) -> Option<(Option<ObjectId>, &'d Object)> {
     // Quiet, and none for every reason, on purpose: the graph places what
     // it reaches, and the check judges the file's structure apart.
-    let reached = access::follow_non_null(doc, value, HOPS).ok().flatten()?;
+    let reached = access::follow_non_null(doc, value).ok().flatten()?;
     Some((reached.owner, reached.object))
 }
 
@@ -482,7 +481,7 @@ fn dict_at(doc: &Document, id: ObjectId) -> Option<&Dict> {
 /// references as ISO 32000-2 has it (7.3.10), as the graph's page tree is
 /// read.
 fn typed(doc: &Document, dict: &Dict, kind: &[u8]) -> bool {
-    let read = access::name_for_with(doc, dict, None, b"Type", Rules::Iso, HOPS, &mut ());
+    let read = access::name_for_with(doc, dict, None, b"Type", Rules::Iso, &mut ());
     read.ok().flatten() == Some(kind)
 }
 
@@ -517,15 +516,7 @@ fn image(doc: &Document, object: &Object) -> bool {
     let Value::Stream(stream) = object.value() else {
         return false;
     };
-    let subtype = access::name_for_with(
-        doc,
-        &stream.dict,
-        None,
-        b"Subtype",
-        Rules::Iso,
-        HOPS,
-        &mut (),
-    );
+    let subtype = access::name_for_with(doc, &stream.dict, None, b"Subtype", Rules::Iso, &mut ());
     subtype.ok().flatten() == Some(&b"Image"[..])
 }
 
@@ -952,7 +943,7 @@ fn opens_at(
     let (_, action) = followed(doc, action)?;
     let destination = match own_dict(action) {
         Some(dict) => {
-            let kind = access::name_for_with(doc, dict, None, b"S", Rules::Iso, HOPS, &mut ());
+            let kind = access::name_for_with(doc, dict, None, b"S", Rules::Iso, &mut ());
             let goes = kind.ok().flatten() == Some(&b"GoTo"[..]);
             goes.then(|| dict.get(b"D")).flatten()?
         }
@@ -1056,7 +1047,7 @@ fn outline_order(doc: &Document, outlines: &Object) -> Vec<ObjectId> {
             true => hidden.push(id),
             false => shown.push(id),
         }
-        let count = access::i64_for_with(doc, dict, Some(id), b"Count", Rules::Iso, HOPS, &mut ());
+        let count = access::i64_for_with(doc, dict, Some(id), b"Count", Rules::Iso, &mut ());
         let count = count.ok().flatten();
         let closed = Some(id) != root && count.is_some_and(|count| count < 0);
         for key in [&b"Prev"[..], b"Last", b"Next"] {

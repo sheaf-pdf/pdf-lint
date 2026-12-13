@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use pdf_content_streams::{ErrorKind, Operation, ResCx, operations};
 use pdf_objects::access::{self, Reached};
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Stream, Value};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 
@@ -49,7 +49,7 @@ pub(crate) fn told(at: Place, fault: access::Fault) -> Option<(Place, Fault)> {
 ///
 /// What it reads of the file it reads through `pdf_objects::access`, by its rules:
 /// under ISO 32000-2's, each value through its chain of references (7.3.10), as far
-/// as [`HOPS`], and of the type ISO 32000-2 gives it; under PDFium's, as the getter
+/// as [`HOPS`](pdf_objects::limits::HOPS), and of the type ISO 32000-2 gives it; under PDFium's, as the getter
 /// PDFium reads it with reads it.
 pub(crate) struct Reader<'c, O, S: ?Sized> {
     objects: O,
@@ -147,7 +147,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     pub(crate) fn hop(&self, value: &'o Object) -> Option<&'o Object> {
         if self.rules == Rules::Iso {
             return self
-                .read(|objects, sink| access::follow_with(objects, value, None, HOPS, sink))
+                .read(|objects, sink| access::follow_with(objects, value, None, sink))
                 .map(|reached| reached.object);
         }
         match value.as_reference() {
@@ -166,7 +166,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     fn seen(&self, value: &'o Object) -> Option<&'o Object> {
         self.read(|objects, sink| {
             let reached: Result<Option<Reached<'o>>, Unreadable> = if self.rules == Rules::Iso {
-                access::follow_non_null_with(objects, value, None, HOPS, sink)
+                access::follow_non_null_with(objects, value, None, sink)
             } else {
                 access::direct_with(objects, value, None, sink)
             };
@@ -244,7 +244,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
         let objects: &dyn Resolve<'o> = &self.objects;
         // Quiet on purpose, as the doc says: none of its faults told, and a failure
         // read as `absent`.
-        access::integer_for_with(objects, dict, None, key, absent, self.rules, HOPS, &mut ())
+        access::integer_for_with(objects, dict, None, key, absent, self.rules, &mut ())
             .ok()
             .unwrap_or(absent)
     }
@@ -273,10 +273,10 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     pub(crate) fn name(&self, dict: &'o Dict, key: &[u8]) -> Option<Cow<'o, [u8]>> {
         self.read(|objects, sink| match self.rules == Rules::Iso {
             true => Ok(
-                access::name_for_with(objects, dict, None, key, Rules::Iso, HOPS, sink)?
+                access::name_for_with(objects, dict, None, key, Rules::Iso, sink)?
                     .map(Cow::Borrowed),
             ),
-            false => access::byte_string_for_with(objects, dict, None, key, self.rules, HOPS, sink),
+            false => access::byte_string_for_with(objects, dict, None, key, self.rules, sink),
         })
     }
 
@@ -286,10 +286,10 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     pub(crate) fn string(&self, dict: &'o Dict, key: &[u8]) -> Option<Cow<'o, [u8]>> {
         self.read(|objects, sink| match self.rules == Rules::Iso {
             true => Ok(
-                access::string_for_with(objects, dict, None, key, Rules::Iso, HOPS, sink)?
+                access::string_for_with(objects, dict, None, key, Rules::Iso, sink)?
                     .map(Cow::Borrowed),
             ),
-            false => access::byte_string_for_with(objects, dict, None, key, self.rules, HOPS, sink),
+            false => access::byte_string_for_with(objects, dict, None, key, self.rules, sink),
         })
     }
 
@@ -303,7 +303,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
             return Vec::new();
         };
         self.read(|objects, sink| {
-            access::byte_string_of_with(objects, value, None, self.rules, HOPS, sink)
+            access::byte_string_of_with(objects, value, None, self.rules, sink)
         })
         .map(Cow::into_owned)
         .unwrap_or_default()
@@ -315,10 +315,8 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     /// [`Fault::Chained`]; under ISO 32000-2's a dictionary, through its chain of
     /// references.
     pub(crate) fn dict_of_value(&self, value: &'o Object) -> Option<&'o Dict> {
-        self.read(|objects, sink| {
-            access::dict_of_with(objects, value, None, self.rules, HOPS, sink)
-        })
-        .map(|(dict, _)| dict)
+        self.read(|objects, sink| access::dict_of_with(objects, value, None, self.rules, sink))
+            .map(|(dict, _)| dict)
     }
 
     /// The dictionary `dict`'s `key` is ([`Reader::dict_of_value`]), as PDFium's
@@ -343,10 +341,8 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     /// reference told [`Fault::Chained`]; under ISO 32000-2's through its chain of
     /// references.
     pub(crate) fn array(&self, value: &'o Object) -> Option<&'o [Object]> {
-        self.read(|objects, sink| {
-            access::array_of_with(objects, value, None, self.rules, HOPS, sink)
-        })
-        .map(|(array, _, _)| array)
+        self.read(|objects, sink| access::array_of_with(objects, value, None, self.rules, sink))
+            .map(|(array, _, _)| array)
     }
 
     /// The array `dict`'s `key` is ([`Reader::array`]).
@@ -370,7 +366,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
         value: &'o Object,
         rules: Rules,
     ) -> Option<(ObjectId, &'o Stream)> {
-        self.read(|objects, sink| access::stream_of_with(objects, value, None, rules, HOPS, sink))
+        self.read(|objects, sink| access::stream_of_with(objects, value, None, rules, sink))
     }
 
     /// The content of the stream `value` refers to ([`Reader::stream_of`]),

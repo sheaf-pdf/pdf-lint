@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::limits::{Bounds, Budget, HOPS};
 use pdf_objects::{Object, Stream, Version, Why, WithStreams, chain, dict, resolve_fn};
 use pdf_structure::pdf_crypt::Password;
 use pdf_structure::pdf_crypt::writer::{Kind, Settings};

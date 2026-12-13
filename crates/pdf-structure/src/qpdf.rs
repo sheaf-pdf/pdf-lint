@@ -2633,7 +2633,11 @@ mod tests {
             let at = stream.data.at().unwrap();
             let written = &data[at.range()];
             let theirs = &theirs[&id];
-            let got = match crate::filter::filters(&stream.dict, Some(&|_| None)) {
+            let got = match crate::filter::filters(
+                &stream.dict,
+                Some(&|_| None),
+                pdf_objects::Rules::Iso,
+            ) {
                 Err(_) => match theirs {
                     Ok(_) => ReaderRefuses,
                     Err(why) => panic!("{name}: neither decodes: {why}"),
@@ -2840,7 +2844,7 @@ mod tests {
                                     return None;
                                 };
                                 let at = stream.data.at().filter(|at| at.stream().is_none())?;
-                                let filters = crate::filter::filters(&stream.dict, Some(&resolve)).ok()?;
+                                let filters = crate::filter::filters(&stream.dict, Some(&resolve), pdf_objects::Rules::Iso).ok()?;
                                 (!filters.is_empty()).then(|| (id, filters, &data[at.range()]))
                             })
                             .collect();
@@ -3184,7 +3188,7 @@ mod tests {
                                             handler.decrypt_stream(id.into(), written, method.as_ref())
                                         }
                                     };
-                                    let filters = crate::filter::filters(&stream.dict, Some(&resolve)).unwrap_or_default();
+                                    let filters = crate::filter::filters(&stream.dict, Some(&resolve), pdf_objects::Rules::Iso).unwrap_or_default();
                                     Some((id, decrypted, filters, unnamed, by_eff))
                                 })
                                 .collect();

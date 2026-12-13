@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Why, text};
 
@@ -127,9 +127,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Option<access::Reached<'o>>, Error> {
         let objects: &dyn Resolve<'o> = &self.objects;
         let mut sink = telling(&mut *self.sink, None);
-        Ok(access::follow_with(
-            objects, value, within, HOPS, &mut sink,
-        )?)
+        Ok(access::follow_with(objects, value, within, &mut sink)?)
     }
 
     /// `key`'s entry as the rules reach it (`access::entry_for_with`): under
@@ -168,7 +166,6 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             within,
             key.as_bytes(),
             self.rules,
-            HOPS,
             &mut sink,
         )?)
     }
@@ -214,15 +211,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let found = {
             let wrong = Fault::WrongType { key };
             let mut sink = telling_unchained(&mut *self.sink, wrong, &mut chained);
-            access::dict_for_with(
-                objects,
-                dict,
-                within,
-                key.as_bytes(),
-                self.rules,
-                HOPS,
-                &mut sink,
-            )?
+            access::dict_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)?
         };
         if found.is_none()
             && let Some(at) = chained
@@ -248,15 +237,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Option<ArrayAt<'o>>, Error> {
         let objects: &dyn Resolve<'o> = &self.objects;
         let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
-        let found = access::array_for_with(
-            objects,
-            dict,
-            within,
-            key.as_bytes(),
-            self.rules,
-            HOPS,
-            &mut sink,
-        )?;
+        let found =
+            access::array_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)?;
         Ok(found.map(|(items, owner, _)| (items, owner)))
     }
 
@@ -275,9 +257,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
         let (value, within, rules) = (held.object, held.owner, self.rules);
         Ok(if rules == Rules::Iso {
-            access::name_of_with(objects, value, within, rules, HOPS, &mut sink)?
+            access::name_of_with(objects, value, within, rules, &mut sink)?
         } else {
-            access::string_of_with(objects, value, within, rules, HOPS, &mut sink)?
+            access::string_of_with(objects, value, within, rules, &mut sink)?
         })
     }
 
@@ -296,15 +278,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let objects: &dyn Resolve<'o> = &self.objects;
         let bytes = {
             let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
-            access::string_for_with(
-                objects,
-                dict,
-                within,
-                key.as_bytes(),
-                self.rules,
-                HOPS,
-                &mut sink,
-            )?
+            access::string_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)?
         };
         match bytes {
             Some(bytes) => Ok(Some(self.decoded(bytes)?)),
@@ -338,7 +312,6 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
                 reached.object,
                 reached.owner,
                 Rules::Iso,
-                HOPS,
                 &mut sink,
             )?
         };
@@ -373,10 +346,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
         let (key, rules) = (key.as_bytes(), self.rules);
         Ok(if rules == Rules::Iso {
-            access::string_for_with(objects, dict, within, key, rules, HOPS, &mut sink)?
+            access::string_for_with(objects, dict, within, key, rules, &mut sink)?
                 .map(Cow::Borrowed)
         } else {
-            access::byte_string_for_with(objects, dict, within, key, rules, HOPS, &mut sink)?
+            access::byte_string_for_with(objects, dict, within, key, rules, &mut sink)?
         })
     }
 
@@ -391,10 +364,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
         let (value, within, rules) = (held.object, held.owner, self.rules);
         Ok(if rules == Rules::Iso {
-            access::string_of_with(objects, value, within, rules, HOPS, &mut sink)?
-                .map(Cow::Borrowed)
+            access::string_of_with(objects, value, within, rules, &mut sink)?.map(Cow::Borrowed)
         } else {
-            access::byte_string_of_with(objects, value, within, rules, HOPS, &mut sink)?
+            access::byte_string_of_with(objects, value, within, rules, &mut sink)?
         })
     }
 
@@ -414,7 +386,6 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             within,
             key.as_bytes(),
             self.rules,
-            HOPS,
             &mut sink,
         )?)
     }
@@ -436,7 +407,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let objects: &dyn Resolve<'o> = &self.objects;
         let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
         Ok(access::integer_of_with(
-            objects, raw, within, self.rules, HOPS, &mut sink,
+            objects, raw, within, self.rules, &mut sink,
         )?)
     }
 
@@ -457,7 +428,6 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             held.object,
             held.owner,
             self.rules,
-            HOPS,
             &mut sink,
         )?)
     }
@@ -482,26 +452,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
                 access::Fault::OutOfRange => None,
                 fault => told(fault, Some(&wrong)).map(|fault| (at, fault)),
             });
-            let read = access::integer_of_with(
-                objects,
-                held.object,
-                held.owner,
-                self.rules,
-                HOPS,
-                &mut sink,
-            )?;
+            let read =
+                access::integer_of_with(objects, held.object, held.owner, self.rules, &mut sink)?;
             return Ok(read.map(|n| n as u32));
         }
         let read = {
             let mut sink = telling(&mut *self.sink, Some(Fault::WrongType { key }));
-            access::i64_of_with(
-                objects,
-                held.object,
-                held.owner,
-                self.rules,
-                HOPS,
-                &mut sink,
-            )?
+            access::i64_of_with(objects, held.object, held.owner, self.rules, &mut sink)?
         };
         Ok(match read {
             Some(n) if (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) => {

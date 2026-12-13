@@ -2123,6 +2123,35 @@ fn xref_streams_metadata_and_the_encrypt_dict_stay_plain() {
     }
 }
 
+/// The metadata stream the writer leaves in the clear under
+/// `/EncryptMetadata false` is the one ISO's rules find, the catalog's
+/// `/Metadata` followed through its chain of references (ISO 32000-2,
+/// 14.3.2, 7.3.10), as the writer writes ISO's file, whatever rules the
+/// file was read by.
+#[test]
+fn metadata_behind_a_chain_of_references_is_written_in_the_clear() {
+    let (mut plain, trailer) = listed();
+    // The catalog's /Metadata a reference to a reference to stream 5.
+    let catalog = plain.iter_mut().find(|(n, _)| *n == 12).unwrap();
+    catalog
+        .1
+        .as_dict_mut()
+        .unwrap()
+        .set("Metadata", Object::reference(30));
+    plain.push((30, Object::reference(5)));
+    let crypt = encryptor_of(&source(dictionary_of(Kind::Aes128, false), false));
+    let resolve = pdf_objects::resolve_fn(|id: ObjectId| {
+        (plain.iter())
+            .find(|(n, _)| ObjectId::new(*n, 0) == id)
+            .map(|(_, o)| o)
+    });
+    let encrypting = crypt.encrypting(&trailer, &resolve).unwrap();
+    let xmp = &plain.iter().find(|(n, _)| *n == 5).unwrap().1;
+    let mut bytes = Vec::new();
+    serialize::indirect_with(&mut bytes, ObjectId::new(5, 0), xmp, &encrypting).unwrap();
+    assert!(holds(&bytes, XMP) && !in_clear(&bytes, METADATA_STRING));
+}
+
 /// [`in_clear`] finds a string written in hex, in either case of digit,
 /// on its own or in an object stream's member, deflated; not a string
 /// that differs.
