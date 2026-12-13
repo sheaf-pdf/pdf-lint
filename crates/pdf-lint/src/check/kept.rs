@@ -189,11 +189,20 @@ mod tests {
             )
         };
         for start in [10, 10, 20, 10, 10] {
-            kept.fault(bytes(start), Fault::PageTreeChain);
+            kept.fault(bytes(start), Fault::PageTreeKidNotDictionary);
         }
-        kept.fault(at(Some(ObjectId::new(2, 0))), Fault::PageTreeChain);
-        kept.fault(at(Some(ObjectId::new(2, 0))), Fault::PageTreeChain);
-        assert_eq!(kept.told(), [(bytes(10), Fault::PageTreeChain, 5)]);
+        kept.fault(
+            at(Some(ObjectId::new(2, 0))),
+            Fault::PageTreeKidNotDictionary,
+        );
+        kept.fault(
+            at(Some(ObjectId::new(2, 0))),
+            Fault::PageTreeKidNotDictionary,
+        );
+        assert_eq!(
+            kept.told(),
+            [(bytes(10), Fault::PageTreeKidNotDictionary, 5)]
+        );
     }
 
     /// Kept each, a kind told again at the bytes it was last told at in the
@@ -211,16 +220,26 @@ mod tests {
         };
         let mut kept = Kept::default();
         for start in [10, 10, 20, 10] {
-            kept.keep_each(bytes(start), Fault::PageTreeChain);
+            kept.keep_each(bytes(start), Fault::PageTreeKidNotDictionary);
         }
-        kept.keep_each(at(Some(ObjectId::new(2, 0))), Fault::PageTreeChain);
-        kept.keep_each(at(Some(ObjectId::new(3, 0))), Fault::PageTreeChain);
+        kept.keep_each(
+            at(Some(ObjectId::new(2, 0))),
+            Fault::PageTreeKidNotDictionary,
+        );
+        kept.keep_each(
+            at(Some(ObjectId::new(3, 0))),
+            Fault::PageTreeKidNotDictionary,
+        );
         kept.keep_each(at(Some(ObjectId::new(2, 0))), Fault::TreeKeyOrder);
         assert_eq!(
             kept.told(),
             [
-                (bytes(10), Fault::PageTreeChain, 5),
-                (at(Some(ObjectId::new(3, 0))), Fault::PageTreeChain, 1),
+                (bytes(10), Fault::PageTreeKidNotDictionary, 5),
+                (
+                    at(Some(ObjectId::new(3, 0))),
+                    Fault::PageTreeKidNotDictionary,
+                    1
+                ),
                 (at(Some(ObjectId::new(2, 0))), Fault::TreeKeyOrder, 1),
             ]
         );
@@ -271,7 +290,7 @@ mod tests {
             ];
             assert_eq!(kept_of(a, b, tell), expected);
         }
-        alike(Fault::PageTreeChain, Fault::TreeKeyOrder);
+        alike(Fault::PageTreeKidNotDictionary, Fault::TreeKeyOrder);
         alike(pdf_color::Fault::LookupLength, pdf_color::Fault::Hival);
         alike(pdf_fonts::Fault::NoWidths, pdf_fonts::Fault::W);
     }

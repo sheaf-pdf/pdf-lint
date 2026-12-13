@@ -31,9 +31,11 @@ use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, quote, quote_max};
 use pdf_objects::limits::{Budget, HOPS};
-use pdf_objects::{Dict, ObjectId, Resolve, Streams, Unreadable, Value, Why};
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{Dict, ObjectId, Resolve, Streams, Unreadable, Why};
 use quick_xml::NsReader;
 use quick_xml::encoding::EncodingError;
 use quick_xml::errors::Error as XmlError;
@@ -44,7 +46,7 @@ use quick_xml::name::{LocalName, Namespace, NamespaceError, ResolveResult};
 use crate::info::{Len, len};
 use crate::limits::Caps;
 use crate::phases::phase;
-use crate::{Fault, too_long};
+use crate::{ByRef, Fault, telling};
 
 mod metadata;
 #[cfg(test)]
@@ -763,43 +765,36 @@ fn tell<S: Sink<Fault> + ?Sized>(
 
 /// The stream `catalog`'s `/Metadata` leads to (ISO 32000-2, 14.3.2), whose
 /// decoded data is the file's packet: none where there's no `/Metadata`, or it
-/// leads to no stream. An object on the way that doesn't read says why, so a
-/// failed read doesn't look like a file with no metadata.
+/// leads to no stream, or to an object the file damaged, or round a loop of
+/// references. An object on the way that doesn't read for another reason
+/// says why, so a failed read doesn't look like a file with no metadata.
 ///
 /// # Errors
 ///
-/// The resolver's [`Unreadable`] for an object on the way that doesn't read,
-/// and one of [`Why::Capped`] for a chain of 32 references or more.
+/// The resolver's [`Unreadable`] for an object on the way that doesn't read
+/// but for the file's damage, and one of [`Why::Capped`] for a chain of more
+/// than 32 references.
 pub fn metadata_stream<'o, R: Resolve<'o>>(
     objects: R,
     catalog: &'o Dict,
 ) -> Result<Option<ObjectId>, Unreadable> {
-    stream_of(&objects, catalog)
+    stream_of(&objects, catalog, &mut ())
 }
 
-/// [`metadata_stream`], through a resolver [`read_from`] holds.
-fn stream_of<'o, R: Resolve<'o>>(
+/// [`metadata_stream`], through a resolver [`read_from`] holds, telling
+/// `sink` of an object on the way the file damaged ([`Fault::Damaged`]) or
+/// a loop ([`Fault::ReferenceLoop`]).
+pub(crate) fn stream_of<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: &R,
     catalog: &'o Dict,
+    sink: &mut S,
 ) -> Result<Option<ObjectId>, Unreadable> {
-    let Some(mut at) = catalog.get(b"Metadata") else {
+    let Some(written) = catalog.get(b"Metadata") else {
         return Ok(None);
     };
-    let mut last = None;
-    for _ in 0..HOPS {
-        match at.value() {
-            Value::Ref(id) => {
-                last = Some(*id);
-                match objects.resolve(*id)? {
-                    Some(object) => at = object,
-                    None => return Ok(None),
-                }
-            }
-            Value::Stream(_) => return Ok(last),
-            _ => return Ok(None),
-        }
-    }
-    Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
+    let mut sink = telling(sink, None);
+    let found = access::stream_of_with(ByRef(objects), written, None, Rules::Iso, HOPS, &mut sink)?;
+    Ok(found.map(|(id, _)| id))
 }
 
 /// What a file's packet claims: the stream `catalog`'s `/Metadata` leads to
@@ -884,7 +879,7 @@ pub(crate) fn read_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Si
         at: 0,
         why,
     };
-    let found = stream_of(&objects, catalog);
+    let found = stream_of(&objects, catalog, sink);
     let Some(id) = found.map_err(|unreadable| unread(XmpWhy::Unreadable(unreadable)))? else {
         return Ok(None);
     };

@@ -25,6 +25,16 @@ pub enum Fault {
         /// The object.
         id: ObjectId,
     },
+    /// A chain of references that comes back to one it has passed, so it
+    /// names no object: read as no object, where 7.3.10 has a reference name
+    /// one. A chain of more references than a reader follows, none of them
+    /// met twice, is no fault of the file's: it's the reader's
+    /// [`Why::Capped`] error.
+    #[error("the references from {id} R come back to it")]
+    ReferenceLoop {
+        /// The reference met again.
+        id: ObjectId,
+    },
     /// An object only a check reads, a page tree node's `/Count` or a
     /// `/Parent`, or a name or number tree node's `/Limits` or a key of
     /// them, that doesn't read for what isn't the file's fault: past a cap
@@ -140,11 +150,6 @@ pub enum Fault {
     /// the same, is said too.
     #[error("a kid of the page tree isn't a dictionary")]
     PageTreeKidNotDictionary,
-    /// A reference that names another reference on the page tree's way, where
-    /// 7.3.10 has it name an object, and Tables 30 and 31 say what kind. It's
-    /// followed; readers differ here, PDFium stopping after one or two.
-    #[error("a reference in the page tree names another reference")]
-    PageTreeChain,
     /// A `/Type` that doesn't say what's there (7.7.3.2, Table 30; 7.7.3.3,
     /// Table 31): absent, or other than `/Pages` or `/Page`, so `/Kids` says
     /// which it is; or `/Page` with `/Kids`, a page by its `/Type`; or `/Page`
@@ -392,6 +397,7 @@ crate::kinds::kinds! {
     /// `#[non_exhaustive]`, as [`Fault`] is: a kind joins it with its fault.
     Fault => FaultKind {
         Damaged => "damaged",
+        ReferenceLoop => "reference-loop",
         Unchecked => "unchecked",
         TreeRepeated => "tree-repeated",
         TreeTooDeep => "tree-too-deep",
@@ -414,7 +420,6 @@ crate::kinds::kinds! {
         PageTreeEmpty => "page-tree-empty",
         PageTreeKidDirect => "page-tree-kid-direct",
         PageTreeKidNotDictionary => "page-tree-kid-not-dictionary",
-        PageTreeChain => "page-tree-chain",
         PageTreeType => "page-tree-type",
         PageTreeNoKids => "page-tree-no-kids",
         PageTreeRepeated => "page-tree-repeated",

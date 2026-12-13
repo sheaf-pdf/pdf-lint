@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdf_objects::{Dict, Form, dict};
+use pdf_objects::{Dict, Form, Str, Value, Why, dict, text};
 use pdf_structure::pdf_crypt::Password;
 use pdf_structure::pdf_crypt::writer::{Kind, Settings};
 use pdf_structure::read::{Options, Reading};
@@ -328,10 +328,13 @@ fn what_does_not_read_for_the_reader_fails_the_read() {
             }
         }
     }
-    // A loop of references: past HOPS, capped.
+    // A loop of references names no object: there's none, and the loop is
+    // told.
     let objects = held([(4, Object::reference(5)), (5, Object::reference(4))]);
-    let (read, _) = read_by(&objects, &Object::reference(4), Rules::Iso);
-    assert_eq!(read.unwrap_err().why, Why::Capped);
+    let (read, told) = read_by(&objects, &Object::reference(4), Rules::Iso);
+    assert_eq!(read, Ok(None));
+    let faults: Vec<_> = told.iter().map(|(_, fault)| *fault).collect();
+    assert_eq!(faults, [Fault::ReferenceLoop { id: id(4) }]);
     // Ciphertext, in a file no password opened.
     let encrypted = Object::new(Value::String(Str::encrypted(b"x"), None));
     let objects = held([(4, dict! { "Producer" => encrypted }.into())]);

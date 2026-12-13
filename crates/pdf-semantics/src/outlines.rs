@@ -11,8 +11,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
 
@@ -21,7 +22,7 @@ use crate::dest::{self, Dest};
 use crate::info::Len;
 use crate::limits::Caps;
 use crate::phases::phase;
-use crate::{ByRef, Fault};
+use crate::{ByRef, Entries, Fault, telling};
 
 /// Visual style flags on an outline item (`/F`, ISO 32000-2 §12.3.3 Table 152).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -181,9 +182,6 @@ pub(crate) fn read_under<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<Vec<OutlineItem>>, Error> {
-    let Some(raw_root) = catalog.get(b"Outlines") else {
-        return Ok(None);
-    };
     let mut w = Walk {
         objects: &objects,
         rules,
@@ -194,11 +192,10 @@ pub(crate) fn read_under<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         items_read: 0,
         capped: false,
     };
-    let Some((root_obj, root_id)) = w.reached(raw_root, None)? else {
-        return Ok(None);
-    };
-    let Some(root_dict) = root_obj.as_dict() else {
-        w.say(root_id, root_obj.at(), Fault::OutlineInvalid);
+    let Some((root_dict, root_id)) =
+        w.entries()
+            .dict(catalog, None, "Outlines", Fault::OutlineInvalid)?
+    else {
         return Ok(None);
     };
     if let Some(id) = root_id {
@@ -260,14 +257,6 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         }
     }
 
-    fn reached(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-        crate::reached(self.objects, value, within, &mut *self.sink)
-    }
-
     fn read_siblings(
         &mut self,
         first: Option<&'o Object>,
@@ -292,7 +281,12 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
                 self.say(parent_id, cursor.at(), Fault::OutlineTooManyItems);
                 break;
             }
-            let Some((item_obj, item_id)) = self.reached(cursor, parent_id)? else {
+            // An item's dictionary, as `GetDictFor` reads `/First` and
+            // `/Next` by PDFium's rules: through two references.
+            let item = self
+                .entries()
+                .dict_of(cursor, parent_id, Fault::OutlineInvalid)?;
+            let Some((dict, item_id)) = item else {
                 break;
             };
             if let Some(id) = item_id
@@ -301,10 +295,6 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
                 self.say(parent_id, cursor.at(), Fault::OutlineCycle { id });
                 break;
             }
-            let Some(dict) = item_obj.as_dict() else {
-                self.say(item_id, item_obj.at(), Fault::OutlineInvalid);
-                break;
-            };
 
             // A unit is left, checked above, and nothing else spends it.
             let _ = self.budget.charge_work(1);
@@ -328,30 +318,40 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         id: Option<ObjectId>,
         depth: usize,
     ) -> Result<(OutlineItem, usize), Error> {
-        let title = match dict.get(b"Title") {
-            Some(raw) => match self.reached(raw, id)? {
-                Some((obj, tid)) => match obj.value() {
-                    Value::String(Str::Bytes(bytes), _) => text::decode_str(bytes, self.rules),
-                    Value::String(Str::Encrypted(_), _) => {
-                        let oid = tid.unwrap_or(ObjectId::new(0, 0));
-                        return Err(Error::Unreadable(Unreadable::new(
-                            oid,
-                            Why::Locked,
-                            format!("{oid} R holds /Title as ciphertext: it takes a password"),
-                        )));
-                    }
-                    _ => {
-                        self.say(tid, obj.at(), Fault::OutlineWrongType { key: "Title" });
-                        String::new()
-                    }
-                },
-                None => {
-                    self.say(id, raw.at(), Fault::OutlineInvalid);
+        // A string through one reference by PDFium's rules
+        // (`GetDirectObjectFor`), as `CPDF_Bookmark::GetTitle` reads it, a
+        // name no title; the chain by ISO's.
+        let title = match self.entries().entry(dict, id, "Title")? {
+            Some(found) => match found.object.value() {
+                Value::String(Str::Bytes(bytes), _) => text::decode_str(bytes, self.rules),
+                Value::String(Str::Encrypted(_), _) => {
+                    let oid = found.owner.unwrap_or(ObjectId::new(0, 0));
+                    return Err(Error::Unreadable(Unreadable::new(
+                        oid,
+                        Why::Locked,
+                        format!("{oid} R holds /Title as ciphertext: it takes a password"),
+                    )));
+                }
+                Value::Null => {
+                    self.say(
+                        id,
+                        dict.get(b"Title").and_then(Object::at),
+                        Fault::OutlineInvalid,
+                    );
+                    String::new()
+                }
+                _ => {
+                    let wrong = Fault::OutlineWrongType { key: "Title" };
+                    self.say(found.owner, found.object.at(), wrong);
                     String::new()
                 }
             },
             None => {
-                self.say(id, None, Fault::OutlineInvalid);
+                self.say(
+                    id,
+                    dict.get(b"Title").and_then(Object::at),
+                    Fault::OutlineInvalid,
+                );
                 String::new()
             }
         };
@@ -366,6 +366,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
             Some(raw) => dest::read(ByRef(self.objects), raw, id, true, self.rules, self.sink)?,
             None => None,
         };
+        // `/A` through its chain by ISO's rules, and by PDFium's as
+        // `GetDictFor` reads it, which the chain's reader does.
         let actions = match dict.get(b"A") {
             Some(raw) => action::read_chain_under(
                 ByRef(self.objects),
@@ -444,62 +446,67 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         ))
     }
 
+    /// The entries of the dictionaries the walk reads, through `access`.
+    fn entries(&mut self) -> Entries<'_, ByRef<'_, R>, S> {
+        Entries {
+            objects: ByRef(self.objects),
+            rules: self.rules,
+            sink: &mut *self.sink,
+        }
+    }
+
+    /// `key` as an integer (`GetIntegerFor` by PDFium's rules).
     fn int_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Option<i64>, Unreadable> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.as_integer() {
-            Some(v) => Ok(Some(v)),
-            None => {
-                self.say(id, obj.at(), Fault::OutlineWrongType { key });
-                Ok(None)
-            }
-        }
+        let wrong = Fault::OutlineWrongType { key };
+        Ok(self
+            .entries()
+            .integer(dict, within, key, wrong)?
+            .map(i64::from))
     }
 
+    /// `/C`, three numbers each from 0 to 1 (an array through one reference
+    /// by PDFium's rules, `GetArrayFor`, of exactly three); none, and told,
+    /// where it isn't.
     fn color_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
     ) -> Result<Option<[f32; 3]>, Unreadable> {
-        let Some(raw) = dict.get(b"C") else {
+        let wrong = Fault::OutlineWrongType { key: "C" };
+        let rules = self.rules;
+        let read = {
+            let mut sink = telling(&mut *self.sink, Some(wrong));
+            let objects = ByRef(self.objects);
+            access::numbers_for_with::<3, _, _>(
+                objects, dict, within, b"C", rules, HOPS, &mut sink,
+            )?
+        };
+        let Some(numbers) = read else {
             return Ok(None);
         };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        let Some(arr) = obj.as_array() else {
-            self.say(id, obj.at(), Fault::OutlineWrongType { key: "C" });
-            return Ok(None);
-        };
-        if arr.len() != 3 {
-            self.say(id, obj.at(), Fault::OutlineWrongType { key: "C" });
-            return Ok(None);
-        }
-        let mut rgb = [0.0f32; 3];
-        for (slot, item) in rgb.iter_mut().zip(arr) {
-            let Some((num_obj, _)) = self.reached(item, id)? else {
-                self.say(id, item.at(), Fault::OutlineWrongType { key: "C" });
-                return Ok(None);
-            };
-            let Some(v) = num_obj.as_number() else {
-                self.say(id, num_obj.at(), Fault::OutlineWrongType { key: "C" });
-                return Ok(None);
-            };
-            let vf = v as f32;
-            if !vf.is_finite() || !(0.0..=1.0).contains(&vf) {
-                self.say(id, num_obj.at(), Fault::OutlineWrongType { key: "C" });
-                return Ok(None);
+        let rgb = numbers.map(|v| v as f32);
+        let out = rgb
+            .iter()
+            .position(|v| !v.is_finite() || !(0.0..=1.0).contains(v));
+        if let Some(out) = out {
+            if self.sink.wants() {
+                // Told at the component, in the array: found again, quietly,
+                // as the read found it.
+                let objects = ByRef(self.objects);
+                let found =
+                    access::array_for_with(objects, dict, within, b"C", rules, HOPS, &mut ());
+                let (owner, at) = match found {
+                    Ok(Some((items, owner, _))) => (owner, items.get(out).and_then(Object::at)),
+                    _ => (within, dict.get(b"C").and_then(Object::at)),
+                };
+                self.say(owner, at, wrong);
             }
-            *slot = vf;
+            return Ok(None);
         }
         Ok(Some(rgb))
     }
@@ -861,6 +868,7 @@ mod tests {
     use pdf_objects::{Object, ObjectId, dict};
 
     use pdf_objects::limits::{Bounds, Budget};
+    use pdf_objects::parse::Parser;
 
     use super::{OutlineFlags, OutlineItem, OutlineNode, WriteError, read, write};
     use crate::Fault;
@@ -1144,5 +1152,42 @@ mod tests {
                 id: ObjectId::new(2, 0)
             }
         );
+    }
+
+    /// A `/C` with a component out of 0 to 1 is none, told at the component
+    /// in the object that holds the array, by either rules.
+    #[test]
+    fn a_color_out_of_range_is_told_at_its_component() {
+        let id = |number| ObjectId::new(number, 0);
+        let parsed = |text: &str| Parser::at(text.as_bytes(), 0).value(&mut ()).unwrap();
+        let item = "<< /Title (A) /C [0 1.5 0] >>";
+        let array = "[0 0 -1]";
+        let shapes = [
+            (item, None, (11, "1.5")),
+            ("<< /Title (A) /C 12 0 R >>", Some(array), (12, "-1")),
+        ];
+        for (item, color, (holder, component)) in shapes {
+            let mut objects = BTreeMap::from([
+                (id(10), parsed("<< /First 11 0 R /Last 11 0 R >>")),
+                (id(11), parsed(item)),
+            ]);
+            objects.extend(color.map(|color| (id(12), parsed(color))));
+            let held = color.unwrap_or(item);
+            let catalog = dict! { "Outlines" => id(10) };
+            for rules in [Rules::Iso, Rules::Pdfium] {
+                let mut faults = Vec::new();
+                let budget = &mut Budget::default();
+                let items = read(&objects, &catalog, rules, budget, &mut faults);
+                let items = items.unwrap().unwrap();
+                assert_eq!(items[0].color, None);
+                let [(place, fault)] = &faults[..] else {
+                    panic!("{faults:?}");
+                };
+                assert_eq!(*fault, Fault::OutlineWrongType { key: "C" });
+                assert_eq!(place.object, Some(id(holder)), "{rules:?}");
+                let at = place.at().unwrap();
+                assert_eq!(&held[at.start()..at.end()], component, "{rules:?}");
+            }
+        }
     }
 }

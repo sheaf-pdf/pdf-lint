@@ -5,7 +5,8 @@
 //! asked and no more than what's asked for needs: a node's own entries,
 //! then each of its kids', as the tree is written. Each gives a key and its
 //! value borrowed from what the resolver keeps, the value as written, so a
-//! reference stays one for the caller to follow ([`follow`](crate::follow)).
+//! reference stays one for the caller to follow
+//! ([`access::follow_non_null`]).
 //!
 //! What a walk can't read goes one of two ways:
 //!
@@ -15,7 +16,8 @@
 //!   too long to follow.
 //! - **It goes on** past anything else, told to its [`Sink`]. What leaves
 //!   part of the tree unread makes [`Names::whole`] false, as a kid that's
-//!   no dictionary or an object that doesn't read do, and a tree past
+//!   no dictionary, an object that doesn't read and a key behind a loop of
+//!   references ([`Fault::ReferenceLoop`]) do, and a tree past
 //!   [`TREE_DEPTH`](crate::TREE_DEPTH), or past the work its budget has
 //!   left, a unit each node read. What loses nothing
 //!   leaves it true, as a node reached a second time does: it isn't read
@@ -52,14 +54,15 @@ use std::collections::HashSet;
 use std::fmt;
 use std::iter::FusedIterator;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, quote};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Triage, Unreadable, Value};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Value};
 
 use pdf_objects::limits::{Budget, HOPS};
 
 use crate::fault::Fault;
-use crate::followed;
 use crate::limits::Caps;
+use crate::{ByRef, Lost, past};
 
 /// The entries of the name tree at `root`, in the order the tree is written:
 /// each key's bytes and its value. `root` may be a reference, followed as a
@@ -447,7 +450,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
     fn shape(&mut self, node: &'o Dict, at: Option<Span>, root: bool) -> Option<(K, K)> {
         let objects = &self.objects;
         let held = |key: &str| {
-            (node.get(key.as_bytes())).is_some_and(|o| !matches!(followed(objects, o), Ok(None)))
+            let held = |o| {
+                let mut quiet = ();
+                let mut lost = Lost::new(&mut quiet);
+                let read = access::follow_non_null_with(ByRef(objects), o, None, HOPS, &mut lost);
+                !matches!(read, Ok(None)) || lost.lost
+            };
+            node.get(key.as_bytes()).is_some_and(held)
         };
         let (kids, entries) = (held("Kids"), held(K::ENTRIES));
         match (kids, entries) {
@@ -494,10 +503,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
     /// error where an object on the way is past a cap or takes a password,
     /// said as not checked.
     fn for_check(&mut self, written: &'o Object) -> Result<Option<&'o Object>, ()> {
-        match followed(&self.objects, written).map_err(Unreadable::triage) {
-            Ok(object) => Ok(object),
-            Err(Triage::Damaged(_)) => Ok(None),
-            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
+        match access::follow_non_null(ByRef(&self.objects), written, HOPS) {
+            Ok(object) => Ok(object.map(|object| object.object)),
+            Err(unreadable) => {
                 let (id, why) = (unreadable.id, unreadable.why);
                 self.say(written.at(), Fault::Unchecked { id, why });
                 Err(())
@@ -528,50 +536,50 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
 
     /// `value` followed, unless a reference on the way has been followed
     /// before, as a node or an array of one: so a walk reads each once,
-    /// however often it's listed, and ends.
+    /// however often it's listed, and ends. A reference at a time
+    /// ([`access::resolve_with`]), through [`HOPS`] at most.
     fn once(&mut self, value: &'o Object) -> Result<Reached<'o>, Unreadable> {
-        let (mut at, mut last) = (value, None);
-        for _ in 0..HOPS {
+        let (mut at, mut owner, mut last) = (value, self.object, None);
+        for hop in 0..=HOPS {
             match at.value() {
                 Value::Ref(id) => {
+                    if hop == HOPS {
+                        return Err(past(*id));
+                    }
                     last = Some(*id);
                     if !self.seen.insert(*id) {
                         self.say(at.at(), Fault::TreeRepeated { id: *id });
                         return Ok(Reached::Repeated);
                     }
-                    match self.objects.resolve(*id).map_err(Unreadable::triage) {
-                        Ok(Some(object)) => at = object,
-                        Ok(None) => return Ok(Reached::Nothing),
-                        Err(Triage::Damaged(_)) => {
-                            self.lost(at.at(), Fault::Damaged { id: *id });
+                    let mut sink = Lost::new(&mut self.sink);
+                    let read = access::resolve_with(&self.objects, *id, owner, at.at(), &mut sink)?;
+                    match read {
+                        Some(object) => (at, owner) = (object, Some(*id)),
+                        None if sink.lost => {
+                            self.whole = false;
                             return Ok(Reached::Damaged);
                         }
-                        Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
-                            return Err(unreadable);
-                        }
+                        None => return Ok(Reached::Nothing),
                     }
                 }
                 Value::Null => return Ok(Reached::Nothing),
                 _ => return Ok(Reached::Object(at, last)),
             }
         }
-        Err(crate::too_long(last.unwrap_or(ObjectId::new(0, 0))))
+        Ok(Reached::Object(at, last))
     }
 
     /// The key written as `written`, its references followed; none when it
     /// isn't one, and said.
     fn key(&mut self, written: &'o Object) -> Result<Option<K>, Unreadable> {
-        let key = match followed(&self.objects, written).map_err(Unreadable::triage) {
-            Ok(key) => key,
-            Err(Triage::Damaged(unreadable)) => {
-                let id = unreadable.id;
-                self.lost(written.at(), Fault::Damaged { id });
-                return Ok(None);
-            }
-            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
-                return Err(unreadable);
-            }
-        };
+        let mut sink = Lost::new(&mut self.sink);
+        let objects = ByRef(&self.objects);
+        let key = access::follow_non_null_with(objects, written, self.object, HOPS, &mut sink)?;
+        if sink.lost {
+            self.whole = false;
+            return Ok(None);
+        }
+        let key = key.map(|key| key.object);
         let fault = match key.map(K::read) {
             Some(Ok(key)) => return Ok(Some(key)),
             Some(Err(fault)) => fault,

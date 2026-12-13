@@ -7,10 +7,13 @@
 //! and any `/Next` sequence or tree iteratively with cycle detection and
 //! [`ACTION_CHAIN`](crate::ACTION_CHAIN) enforcement.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
+use pdf_objects::access;
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, text};
 
@@ -18,6 +21,7 @@ use crate::dest::{Dest, Walk, locked_string, parse_dest_value, parse_explicit_ar
 use crate::fault::Fault;
 use crate::info::{Len, len};
 use crate::limits::Caps;
+use crate::{ByRef, telling};
 
 /// Standard named actions defined in ISO 32000-2, 12.6.4.12, Table 215, plus
 /// viewer-specific extensions.
@@ -106,7 +110,8 @@ pub enum Action {
     /// `/URI`: resolve a Uniform Resource Identifier (12.6.4.8).
     Uri {
         /// Raw URI bytes from `/URI` (UTF-8 / ASCII in ISO 32000-2; preserved as
-        /// bytes matching `FPDFAction_GetURIPath`).
+        /// bytes matching `FPDFAction_GetURIPath`). By PDFium's rules empty
+        /// where `/URI` reads as none; by ISO's there's then no action.
         uri: Vec<u8>,
         /// `/IsMap`: whether to append mouse click coordinates (`false` by
         /// default).
@@ -143,7 +148,8 @@ pub enum Action {
         /// `/Flags` bitmask (`0` by default).
         flags: u32,
     },
-    /// Any other action subtype `/S`.
+    /// Any other action subtype `/S`; by PDFium's rules also a dictionary
+    /// whose `/S` reads as no name, its subtype empty.
     Other(Box<[u8]>),
 }
 
@@ -312,7 +318,29 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         rules,
         sink,
     };
-    let Some((obj, id)) = w.reached(raw, None)? else {
+    // By PDFium's rules `GetDictFor` reads it first, through two references,
+    // and then `GetArrayFor`, through one, as the form filler's open action
+    // does.
+    let dict = match rules {
+        Rules::Pdfium => {
+            let mut sink = telling(&mut *w.sink, None);
+            access::dict_of_with(ByRef(&w.objects), raw, None, rules, HOPS, &mut sink)?
+        }
+        _ => None,
+    };
+    if dict.is_some() {
+        let chain = read_chain_inner(&mut w, raw, None, caps)?;
+        return Ok((!chain.is_empty()).then_some(OpenAction::Actions(chain)));
+    }
+    let found = match rules {
+        Rules::Pdfium => {
+            let read = access::direct_with(ByRef(&w.objects), raw, None, &mut ())?;
+            read.filter(|read| !read.object.is_null())
+                .map(|read| (read.object, read.owner))
+        }
+        _ => w.reached(raw, None)?,
+    };
+    let Some((obj, id)) = found else {
         return Ok(None);
     };
     match obj.value() {
@@ -338,7 +366,9 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 }
 
 /// Reads an action dictionary (and any `/Next` sequence or tree) rooted at
-/// `root`.
+/// `root`: through its chain of references by ISO's rules; by PDFium's, the
+/// first as `GetDictFor` reads the key that holds it (through two
+/// references, or a stream's dictionary), and each `/Next` through one.
 ///
 /// # Errors
 ///
@@ -481,7 +511,19 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 ) -> Result<Vec<Action>, Error> {
     let mut out = Vec::new();
     let mut visited: HashSet<ObjectId> = HashSet::new();
-    let mut stack: Vec<(&'o Object, Option<ObjectId>)> = vec![(root, within)];
+    let mut stack: Vec<(&'o Object, Option<ObjectId>)> = Vec::new();
+    if w.rules == Rules::Pdfium {
+        // By PDFium's rules the first action is read as `GetDictFor` reads
+        // the key that holds it: a dictionary through two references, or a
+        // stream's; `/Next` and its elements through one, as
+        // `GetDirectObjectFor` and `GetDictAt` read them.
+        if let Some((d, id)) = w.entries().dict_of(root, within, Fault::ActionInvalid)? {
+            visited.extend(id);
+            action_of(w, d, id, caps, &mut out, &mut stack)?;
+        }
+    } else {
+        stack.push((root, within));
+    }
 
     while let Some((raw, parent_id)) = stack.pop() {
         let Some((obj, id)) = w.reached(raw, parent_id)? else {
@@ -494,17 +536,7 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             continue;
         }
         match obj.value() {
-            Value::Dict(d) => {
-                if out.len() >= caps.action_chain {
-                    return Err(Error::TooLong);
-                }
-                if let Some(act) = parse_single_action(w, d, id)? {
-                    out.push(act);
-                }
-                if let Some(next) = d.get(b"Next") {
-                    stack.push((next, id));
-                }
-            }
+            Value::Dict(d) => action_of(w, d, id, caps, &mut out, &mut stack)?,
             Value::Array(arr) => {
                 for item in arr.iter().rev() {
                     stack.push((item, id));
@@ -518,6 +550,28 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok(out)
 }
 
+/// The action `d`, numbered `id`, read into `out`, and its `/Next` put on
+/// `stack`; past `caps`' length of a chain, the error.
+fn action_of<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    w: &mut Walk<'_, R, S>,
+    d: &'o Dict,
+    id: Option<ObjectId>,
+    caps: &Caps,
+    out: &mut Vec<Action>,
+    stack: &mut Vec<(&'o Object, Option<ObjectId>)>,
+) -> Result<(), Error> {
+    if out.len() >= caps.action_chain {
+        return Err(Error::TooLong);
+    }
+    if let Some(act) = parse_single_action(w, d, id)? {
+        out.push(act);
+    }
+    if let Some(next) = d.get(b"Next") {
+        stack.push((next, id));
+    }
+    Ok(())
+}
+
 fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     d: &'o Dict,
@@ -525,7 +579,9 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 ) -> Result<Option<Action>, Unreadable> {
     let Some(s) = name_entry(w, d, id, "S")? else {
         w.say(id, None, Fault::ActionInvalid);
-        return Ok(None);
+        // PDFium takes any dictionary for an action, of a type it doesn't
+        // know where its `/S` reads as no name (`CPDF_Action::GetType`).
+        return Ok((w.rules == Rules::Pdfium).then(|| Action::Other(Box::default())));
     };
     let action = match s {
         b"GoTo" => {
@@ -550,7 +606,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 Some(raw) => parse_dest_value(w, raw, id, false)?,
                 None => None,
             };
-            let new_window = bool_entry(w, d, id, "NewWindow")?;
+            let new_window = unread_bool_entry(w, d, id, "NewWindow")?;
             Action::GoToR {
                 file,
                 dest,
@@ -569,22 +625,28 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             Action::GoToE { file, dest }
         }
         b"URI" => {
-            let Some(uri_bytes) = byte_string_entry(w, d, id, "URI")? else {
-                w.say(id, None, Fault::ActionInvalid);
-                return Ok(None);
+            // PDFium keeps a URI action whose `/URI` reads as none, its
+            // URI empty (`CPDF_Action::GetURI`).
+            let uri = match byte_string_entry(w, d, id, "URI")? {
+                Some(uri) => uri.into_owned(),
+                None if w.rules == Rules::Pdfium => {
+                    w.say(id, None, Fault::ActionInvalid);
+                    Vec::new()
+                }
+                None => {
+                    w.say(id, None, Fault::ActionInvalid);
+                    return Ok(None);
+                }
             };
-            let is_map = bool_entry(w, d, id, "IsMap")?.unwrap_or(false);
-            Action::Uri {
-                uri: uri_bytes.to_vec(),
-                is_map,
-            }
+            let is_map = unread_bool_entry(w, d, id, "IsMap")?.unwrap_or(false);
+            Action::Uri { uri, is_map }
         }
         b"Named" => {
-            let Some(n) = name_entry(w, d, id, "N")? else {
+            let Some(n) = word_entry(w, d, id, "N")? else {
                 w.say(id, None, Fault::ActionInvalid);
                 return Ok(None);
             };
-            Action::Named(NamedAction::from_name(n))
+            Action::Named(NamedAction::from_name(&n))
         }
         b"Launch" => {
             let mut file = match d.get(b"F") {
@@ -597,7 +659,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             {
                 file = read_file_spec_inner(w, wf, win_id, "F")?;
             }
-            let new_window = bool_entry(w, d, id, "NewWindow")?;
+            let new_window = unread_bool_entry(w, d, id, "NewWindow")?;
             Action::Launch { file, new_window }
         }
         b"JavaScript" => {
@@ -631,11 +693,11 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 Some(f) => read_file_spec_inner(w, f, id, "F")?,
                 None => None,
             };
-            let flags = int_entry(w, d, id, "Flags")?.unwrap_or(0) as i32 as u32;
+            let flags = flags_entry(w, d, id, "Flags")?;
             Action::SubmitForm { url, flags }
         }
         b"ResetForm" => {
-            let flags = int_entry(w, d, id, "Flags")?.unwrap_or(0) as i32 as u32;
+            let flags = flags_entry(w, d, id, "Flags")?;
             Action::ResetForm { flags }
         }
         other => Action::Other(Box::from(other)),
@@ -643,115 +705,136 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok(Some(action))
 }
 
+/// `key` as a name (`GetNameFor`: in place by PDFium's rules).
 fn name_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &'static str,
 ) -> Result<Option<&'o [u8]>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
-        return Ok(None);
-    };
-    let Some((obj, id)) = w.reached(raw, within)? else {
-        return Ok(None);
-    };
-    match obj.as_name() {
-        Some(n) => Ok(Some(n)),
-        None => {
-            w.say(id, obj.at(), Fault::ActionWrongType { key });
-            Ok(None)
-        }
-    }
+    w.entries()
+        .name(dict, within, key, Fault::ActionWrongType { key })
 }
 
+/// `key` as a word: a name by ISO's rules, a byte string by PDFium's
+/// (`GetByteStringFor`, one reference).
+fn word_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    w: &mut Walk<'_, R, S>,
+    dict: &'o Dict,
+    within: Option<ObjectId>,
+    key: &'static str,
+) -> Result<Option<Cow<'o, [u8]>>, Unreadable> {
+    let wrong = Fault::ActionWrongType { key };
+    if w.rules == Rules::Iso {
+        return Ok(w
+            .entries()
+            .name(dict, within, key, wrong)?
+            .map(Cow::Borrowed));
+    }
+    w.entries().byte_string(dict, within, key, wrong)
+}
+
+/// `key` as a boolean (`GetBooleanFor`: in place by PDFium's rules).
 fn bool_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &'static str,
 ) -> Result<Option<bool>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
-        return Ok(None);
-    };
-    let Some((obj, id)) = w.reached(raw, within)? else {
-        return Ok(None);
-    };
-    match obj.as_bool() {
-        Some(b) => Ok(Some(b)),
-        None => {
-            w.say(id, obj.at(), Fault::ActionWrongType { key });
-            Ok(None)
-        }
-    }
+    w.entries()
+        .bool(dict, within, key, Fault::ActionWrongType { key })
 }
 
-fn int_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+/// `key` as a boolean PDFium reads no getter of (`/NewWindow`, `/IsMap`):
+/// through its references, as ISO 32000-2 reads it, by either rules.
+fn unread_bool_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &'static str,
-) -> Result<Option<i64>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
-        return Ok(None);
-    };
-    let Some((obj, id)) = w.reached(raw, within)? else {
-        return Ok(None);
-    };
-    match obj.as_integer() {
-        Some(n) => Ok(Some(n)),
-        None => {
-            w.say(id, obj.at(), Fault::ActionWrongType { key });
-            Ok(None)
-        }
-    }
+) -> Result<Option<bool>, Unreadable> {
+    let wrong = Fault::ActionWrongType { key };
+    w.entries().bool_by(dict, within, key, Rules::Iso, wrong)
 }
 
+/// `key` as a word of flags: by PDFium's rules an integer (`GetIntegerFor`,
+/// 0 where it reads as none), by ISO's any integer, its low 32 bits.
+fn flags_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    w: &mut Walk<'_, R, S>,
+    dict: &'o Dict,
+    within: Option<ObjectId>,
+    key: &'static str,
+) -> Result<u32, Unreadable> {
+    let wrong = Fault::ActionWrongType { key };
+    if w.rules == Rules::Iso {
+        let mut sink = telling(&mut *w.sink, Some(wrong));
+        let objects = ByRef(&w.objects);
+        let read = access::i64_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            w.rules,
+            HOPS,
+            &mut sink,
+        )?;
+        return Ok(read.unwrap_or(0) as i32 as u32);
+    }
+    Ok(w.entries().integer(dict, within, key, wrong)?.unwrap_or(0) as u32)
+}
+
+/// `key` as a string, decoded: through one reference by PDFium's rules, as
+/// `CPDF_FileSpec::GetFileName` reads a file name (`GetDirectObjectFor`),
+/// and its chain by ISO's; any other type none, and told.
 fn text_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &'static str,
 ) -> Result<Option<String>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
+    let Some(found) = w.entries().entry(dict, within, key)? else {
         return Ok(None);
     };
-    let Some((obj, id)) = w.reached(raw, within)? else {
-        return Ok(None);
-    };
-    match obj.value() {
+    match found.object.value() {
         Value::String(Str::Bytes(bytes), _) => Ok(Some(text::decode_str(bytes, w.rules))),
-        Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
+        Value::String(Str::Encrypted(_), _) => Err(locked_string(found.owner, key)),
+        Value::Null => Ok(None),
         _ => {
-            w.say(id, obj.at(), Fault::ActionWrongType { key });
+            w.say(
+                found.owner,
+                found.object.at(),
+                Fault::ActionWrongType { key },
+            );
             Ok(None)
         }
     }
 }
 
+/// `key` as a byte string: by ISO's rules a string, by PDFium's
+/// (`GetByteStringFor`, one reference) a name's bytes, or a number's or a
+/// boolean's text, too.
 fn byte_string_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &'static str,
-) -> Result<Option<&'o [u8]>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
-        return Ok(None);
-    };
-    let Some((obj, id)) = w.reached(raw, within)? else {
-        return Ok(None);
-    };
-    match obj.value() {
-        Value::String(Str::Bytes(bytes), _) => Ok(Some(&bytes[..])),
-        Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
-        Value::Name(bytes) if matches!(w.rules, Rules::Pdfium) => {
-            w.say(id, obj.at(), Fault::ActionWrongType { key });
-            Ok(Some(&bytes[..]))
-        }
-        _ => {
-            w.say(id, obj.at(), Fault::ActionWrongType { key });
-            Ok(None)
-        }
+) -> Result<Option<Cow<'o, [u8]>>, Unreadable> {
+    let wrong = Fault::ActionWrongType { key };
+    if w.rules == Rules::Iso {
+        let mut sink = telling(&mut *w.sink, Some(wrong));
+        let objects = ByRef(&w.objects);
+        let read = access::string_for_with(
+            objects,
+            dict,
+            within,
+            key.as_bytes(),
+            w.rules,
+            HOPS,
+            &mut sink,
+        )?;
+        return Ok(read.map(Cow::Borrowed));
     }
+    w.entries().byte_string(dict, within, key, wrong)
 }
 
 #[cfg(test)]
@@ -855,5 +938,123 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(aa.will_close.len(), 2);
+    }
+
+    /// By PDFium's rules an action's dictionary is read as `GetDictFor`
+    /// reads the key that holds it, through two references, and each
+    /// `/Next` through one; an `/OpenAction` as the form filler reads it,
+    /// a dictionary through two and then an array through one. By ISO's
+    /// each through its chain. And PDFium keeps a dictionary whose `/S`
+    /// reads as no name, of a type it doesn't know, and a URI action whose
+    /// `/URI` reads as none, its URI empty, where ISO's have no action.
+    #[test]
+    fn an_action_is_read_as_pdfium_s_getter_for_its_key_reads_it() {
+        let uri = |n: u32| {
+            dict! {
+                "S" => Object::name("URI"),
+                "URI" => Object::text("https://a.example"),
+                "Next" => Object::reference(n),
+            }
+        };
+        let objects = BTreeMap::from([
+            (ObjectId::new(1, 0), Object::reference(2)),
+            (ObjectId::new(2, 0), Object::from(uri(3))),
+            (ObjectId::new(3, 0), Object::reference(4)),
+            (ObjectId::new(4, 0), Object::from(uri(9))),
+            (ObjectId::new(5, 0), Object::reference(6)),
+            (
+                ObjectId::new(6, 0),
+                Object::from(vec![Object::reference(2), Object::name("Fit")]),
+            ),
+        ]);
+        let read = |root: u32, rules| {
+            let root = Object::reference(root);
+            read_chain(&objects, &root, None, rules, &mut ())
+                .unwrap()
+                .len()
+        };
+        // Two references to the first, and two to the `/Next`.
+        assert_eq!((read(1, Rules::Pdfium), read(1, Rules::Iso)), (1, 2));
+        let open = |root: u32, rules| {
+            let catalog = dict! { "OpenAction" => Object::reference(root) };
+            open_action(&objects, &catalog, rules, &mut ()).unwrap()
+        };
+        assert!(matches!(open(1, Rules::Pdfium), Some(OpenAction::Actions(a)) if a.len() == 1));
+        assert!(matches!(open(1, Rules::Iso), Some(OpenAction::Actions(a)) if a.len() == 2));
+        assert_eq!(open(5, Rules::Pdfium), None);
+        assert!(matches!(open(5, Rules::Iso), Some(OpenAction::Dest(_))));
+
+        let no_name = dict! { "S" => Object::reference(9) };
+        let no_uri = dict! { "S" => Object::name("URI"), "URI" => Object::reference(9) };
+        for (written, pdfium) in [
+            (no_name, Action::Other(Box::default())),
+            (
+                no_uri,
+                Action::Uri {
+                    uri: Vec::new(),
+                    is_map: false,
+                },
+            ),
+        ] {
+            let written = Object::from(written);
+            let mut told = Vec::new();
+            let read = read_chain(&objects, &written, None, Rules::Pdfium, &mut told);
+            assert_eq!(read.unwrap(), [pdfium]);
+            assert!(told.iter().any(|(_, fault)| *fault == Fault::ActionInvalid));
+            let read = read_chain(&objects, &written, None, Rules::Iso, &mut ());
+            assert_eq!(read.unwrap(), []);
+        }
+    }
+
+    /// A boolean PDFium has no getter for, `/IsMap` and `/NewWindow`, is read
+    /// through its references by either rules, as ISO 32000-2 reads it; `/H`,
+    /// which `GetBooleanFor` reads, where it's written by PDFium's.
+    #[test]
+    fn a_boolean_pdfium_reads_no_getter_of_is_read_as_iso_reads_it() {
+        let objects = BTreeMap::from([
+            (ObjectId::new(1, 0), Object::from(true)),
+            (ObjectId::new(2, 0), Object::from(false)),
+        ]);
+        let uri = dict! {
+            "S" => Object::name("URI"),
+            "URI" => Object::text("https://a.example"),
+            "IsMap" => Object::reference(1),
+        };
+        let launch = dict! {
+            "S" => Object::name("Launch"),
+            "F" => Object::text("a.pdf"),
+            "NewWindow" => Object::reference(1),
+        };
+        let hide = dict! { "S" => Object::name("Hide"), "H" => Object::reference(2) };
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut told = Vec::new();
+            let mut read = |written: pdf_objects::Dict| {
+                let written = Object::from(written);
+                read_chain(&objects, &written, None, rules, &mut told).unwrap()
+            };
+            let uri = read(uri.clone());
+            let launch = read(launch.clone());
+            let hide = read(hide.clone());
+            assert!(
+                matches!(uri[..], [Action::Uri { is_map: true, .. }]),
+                "{rules:?}"
+            );
+            assert!(
+                matches!(
+                    launch[..],
+                    [Action::Launch {
+                        new_window: Some(true),
+                        ..
+                    }]
+                ),
+                "{rules:?}"
+            );
+            let hidden = rules == Rules::Pdfium;
+            assert_eq!(hide, [Action::Hide { hide: hidden }], "{rules:?}");
+            let wrong = Fault::ActionWrongType { key: "H" };
+            let wanted: &[Fault] = if hidden { &[wrong] } else { &[] };
+            let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
+            assert_eq!(told, wanted, "{rules:?}");
+        }
     }
 }

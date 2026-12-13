@@ -5907,6 +5907,8 @@ mod tests {
     //! bounded, on cycles and on deep nesting.
 
     use pdf_fixtures::fixture::{self, Body, Xref};
+    use pdf_objects::access;
+    use pdf_objects::limits::HOPS;
     use pdf_objects::{Unreadable, dict};
     use pdf_structure::pdf_crypt;
 
@@ -12307,10 +12309,10 @@ mod tests {
             let Some(names) = catalog.get(b"Names") else {
                 continue;
             };
-            let Ok(Some(names)) = pdf_semantics::follow(objects, names) else {
+            let Ok(Some(names)) = access::follow_non_null(objects, names, HOPS) else {
                 continue;
             };
-            let Some(names) = names.as_dict() else {
+            let Some(names) = names.object.as_dict() else {
                 continue;
             };
             for (key, root) in names.iter() {
@@ -12321,8 +12323,12 @@ mod tests {
             let objects = &document;
             let trailer = document.trailer().dict();
             let names = document.catalog().and_then(|catalog| catalog.get(b"Names"));
-            let names =
-                names.and_then(|names| pdf_semantics::follow(objects, names).ok().flatten());
+            let names = names.and_then(|names| {
+                let names = access::follow_non_null(objects, names, HOPS)
+                    .ok()
+                    .flatten()?;
+                Some(names.object)
+            });
             for (key, root) in names
                 .and_then(Object::as_dict)
                 .into_iter()

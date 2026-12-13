@@ -397,6 +397,23 @@ CASES = {
     "rotate-names-nothing-over-inherited": one(page(3, 2, b" /Rotate 88 0 R"), b"/Rotate 90 "),
     "rotate-name-over-inherited": one(page(3, 2, b" /Rotate /R90"), b"/Rotate 90 "),
     "user-unit-not-applied": one(page(3, 2, b" /UserUnit 2.5")),
+    # References that loop, which PDFium reads one of where ISO's rules
+    # follow the chain until it's met again.
+    "kid-by-a-loop-of-references": tree(b"<< /Type /Pages /Kids [3 0 R 9 0 R 5 0 R] /Count 3 >>", o9=b"10 0 R", o10=b"9 0 R"),
+    "catalog-pages-by-a-loop-of-references": {1: b"<< /Type /Catalog /Pages 9 0 R >>", 9: b"10 0 R", 10: b"9 0 R"},
+    "count-by-a-loop-of-references": tree(b"<< " + ALL + b" /Count 9 0 R >>", o9=b"10 0 R", o10=b"9 0 R"),
+    "parent-by-a-loop-of-references": one(b"<< /Type /Page /Parent 9 0 R >>", BOX + b" ", o9=b"10 0 R", o10=b"9 0 R"),
+    "box-by-a-loop-over-inherited": one(b"<< /Type /Page /Parent 2 0 R /MediaBox 9 0 R >>", BOX + b" ", o9=b"10 0 R", o10=b"9 0 R"),
+    "rotate-by-a-loop-over-inherited": one(page(3, 2, b" /Rotate 9 0 R"), b"/Rotate 90 ", o9=b"10 0 R", o10=b"9 0 R"),
+    # A page's attributes through a chain: one reference is the value found,
+    # which stops the climb up /Parent; /Rotate is read through two.
+    "crop-by-a-chain-over-inherited": one(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 200] /CropBox 9 0 R >>", b"/CropBox [0 0 1 2] ", o9=b"10 0 R", o10=b"[0 0 1 100]"),
+    "crop-by-reference": one(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 200] /CropBox 9 0 R >>", o9=b"[0 0 1 100]"),
+    "rotate-by-a-chain-over-inherited": one(page(3, 2, b" /Rotate 9 0 R"), b"/Rotate 180 ", o9=b"10 0 R", o10=b"90"),
+    "rotate-by-a-chain-of-three-over-inherited": one(page(3, 2, b" /Rotate 9 0 R"), b"/Rotate 180 ", o9=b"10 0 R", o10=b"11 0 R", o11=b"90"),
+    "rotate-a-string-over-inherited": one(page(3, 2, b" /Rotate (90)"), b"/Rotate 90 "),
+    "box-element-by-a-loop": one(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 0 R 200] >>", o9=b"10 0 R", o10=b"9 0 R"),
+    "type-by-a-loop-of-references": one(b"<< /Type 9 0 R /Parent 2 0 R /MediaBox [0 0 3 200] >>", o9=b"10 0 R", o10=b"9 0 R"),
     # Depth: 1,024 levels of nodes open, and no more.
     "depth-1024": deep(1024),
     "depth-1025": deep(1025),
@@ -408,6 +425,66 @@ CASES = {
     "written-64-by-3": written(64, 3),
     "written-1025": written(1025, 32),
 }
+
+
+def item(entries, **more):
+    """A file whose outline has one item, object 5, of `entries`."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: page(3),
+        4: b"<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>",
+        5: b"<< " + entries + b" /Parent 4 0 R >>",
+    }
+    objects.update({int(k[1:]): v for k, v in more.items()})
+    return objects
+
+
+def labelled(labels, **more):
+    """A file of three pages whose catalog's /PageLabels is `labels`."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /PageLabels " + labels + b" >>",
+        2: b"<< /Type /Pages /Kids [3 0 R 3 0 R 3 0 R] /Count 3 >>",
+        3: page(3),
+    }
+    objects.update({int(k[1:]): v for k, v in more.items()})
+    return objects
+
+
+def attached(spec, **more):
+    """A file of one attachment, named (a), its file specification `spec`."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a) 4 0 R] >> >> >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: page(3),
+        4: spec,
+    }
+    objects.update({int(k[1:]): v for k, v in more.items()})
+    return objects
+
+
+EMBEDDED = b"<< /Type /EmbeddedFile /Subtype /text#2Fplain /Params << /Size 5 >> /Length 5 >>\nstream\nhello\nendstream"
+
+
+def viewed(entries, *extra):
+    """A file whose catalog has `entries` besides its own, objects 4 on
+    `extra`."""
+    objects = {1: b"<< /Type /Catalog /Pages 2 0 R" + entries + b" >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", 3: page(3)}
+    objects.update({4 + i: body for i, body in enumerate(extra)})
+    return objects
+
+
+def preferences(entries):
+    return b" /ViewerPreferences << " + entries + b" >>"
+
+
+# An object that doesn't parse.
+DAMAGED = b">>"
+
+
+def stream(entries):
+    """A stream of no data, its dictionary's entries `entries`."""
+    return b"<< " + entries + b" /Length 0 >>\nstream\n\nendstream"
 
 
 OUTLINES_CASES = {
@@ -439,6 +516,65 @@ OUTLINES_CASES = {
         5: b"<< /Title (First) /Next 6 0 R >>",
         6: b"<< /Title (Second) /Next 5 0 R >>",
     },
+    # Each entry of an item through references, and of other types: PDFium
+    # reads /Title and /Dest through one (GetDirectObjectFor), /Count and /F
+    # as integers (GetIntegerFor), /C as an array (GetArrayFor) of numbers
+    # in place (GetNumberAt), and /A, /First and /Next as dictionaries
+    # (GetDictFor, two references).
+    "title-by-reference": item(b"/Title 9 0 R", o9=b"(By reference)"),
+    "title-by-a-chain": item(b"/Title 9 0 R", o9=b"10 0 R", o10=b"(Chained)"),
+    "title-a-name": item(b"/Title /Named"),
+    "title-null": item(b"/Title null"),
+    "title-dangling": item(b"/Title 88 0 R"),
+    "count-by-reference": item(b"/Title (T) /Count 9 0 R", o9=b"-4"),
+    "count-by-a-chain": item(b"/Title (T) /Count 9 0 R", o9=b"10 0 R", o10=b"-4"),
+    "count-a-real": item(b"/Title (T) /Count 2.7"),
+    "count-a-string": item(b"/Title (T) /Count (2)"),
+    "flags-by-reference": item(b"/Title (T) /F 9 0 R", o9=b"2"),
+    "flags-by-a-chain": item(b"/Title (T) /F 9 0 R", o9=b"10 0 R", o10=b"2"),
+    "flags-a-real": item(b"/Title (T) /F 3.5"),
+    "flags-a-name": item(b"/Title (T) /F /Bold"),
+    "color-by-reference": item(b"/Title (T) /C 9 0 R", o9=b"[0 0.5 1]"),
+    "color-by-a-chain": item(b"/Title (T) /C 9 0 R", o9=b"10 0 R", o10=b"[0 0.5 1]"),
+    "color-four-numbers": item(b"/Title (T) /C [0 0.5 1 1]"),
+    # No case gives /C an element that's no number written in place:
+    # CPDF_Bookmark::GetColor reads each by GetNumberAt and doesn't check
+    # what it gives, so PDFium crashes on one.
+    "dest-by-reference": item(b"/Title (T) /Dest 9 0 R", o9=b"[3 0 R /Fit]"),
+    "dest-by-a-chain": item(b"/Title (T) /Dest 9 0 R", o9=b"10 0 R", o10=b"[3 0 R /Fit]"),
+    "action-by-a-chain": item(b"/Title (T) /A 9 0 R", o9=b"10 0 R", o10=b"<< /S /URI /URI (https://example.org/a) >>"),
+    "action-by-a-chain-of-three": item(b"/Title (T) /A 9 0 R", o9=b"10 0 R", o10=b"11 0 R", o11=b"<< /S /URI /URI (https://example.org/a) >>"),
+    "action-uri-by-reference": item(b"/Title (T) /A << /S /URI /URI 9 0 R >>", o9=b"(https://example.org/r)"),
+    "action-uri-by-a-chain": item(b"/Title (T) /A << /S /URI /URI 9 0 R >>", o9=b"10 0 R", o10=b"(https://example.org/r)"),
+    "action-type-by-reference": item(b"/Title (T) /A << /S 9 0 R /URI (https://example.org/s) >>", o9=b"/URI"),
+    "first-by-a-chain": {
+        1: b"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: page(3),
+        4: b"<< /Type /Outlines /First 9 0 R >>",
+        9: b"10 0 R",
+        10: b"<< /Title (Through a chain) >>",
+    },
+    "first-by-a-chain-of-three": {
+        1: b"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: page(3),
+        4: b"<< /Type /Outlines /First 9 0 R >>",
+        9: b"10 0 R",
+        10: b"11 0 R",
+        11: b"<< /Title (Through three) >>",
+    },
+    "next-by-a-chain": item(b"/Title (First) /Next 9 0 R", o9=b"10 0 R", o10=b"<< /Title (Second) >>"),
+    "next-by-a-chain-of-three": item(b"/Title (First) /Next 9 0 R", o9=b"10 0 R", o10=b"11 0 R", o11=b"<< /Title (Second) >>"),
+    "next-by-a-loop-of-references": item(b"/Title (First) /Next 9 0 R", o9=b"10 0 R", o10=b"9 0 R"),
+    "outlines-by-a-chain": {
+        1: b"<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: page(3),
+        9: b"10 0 R",
+        10: b"<< /Type /Outlines /First 11 0 R >>",
+        11: b"<< /Title (Under a chained root) >>",
+    },
 }
 
 LABELS_CASES = {
@@ -463,6 +599,29 @@ LABELS_CASES = {
         2: b"<< /Type /Pages /Kids [3 0 R 3 0 R 3 0 R 3 0 R 3 0 R 3 0 R 3 0 R 3 0 R] /Count 8 >>",
         3: page(3),
     },
+    # /PageLabels and its entries through references, and of other types:
+    # PDFium reads /PageLabels as a dictionary (GetDictFor), a range's value
+    # through two references, /S as a byte string (GetByteStringFor), /P as
+    # text where it's held (GetUnicodeTextFor) and /St as an integer
+    # (GetIntegerFor).
+    "page-labels-by-a-chain": labelled(b"9 0 R", o9=b"10 0 R", o10=b"<< /Nums [0 << /S /R >>] >>"),
+    "page-labels-by-a-chain-of-three": labelled(b"9 0 R", o9=b"10 0 R", o10=b"11 0 R", o11=b"<< /Nums [0 << /S /R >>] >>"),
+    "range-by-reference": labelled(b"<< /Nums [0 9 0 R] >>", o9=b"<< /S /a >>"),
+    "range-by-a-chain": labelled(b"<< /Nums [0 9 0 R] >>", o9=b"10 0 R", o10=b"<< /S /a >>"),
+    "range-by-a-chain-of-three": labelled(b"<< /Nums [0 9 0 R] >>", o9=b"10 0 R", o10=b"11 0 R", o11=b"<< /S /a >>"),
+    "style-by-reference": labelled(b"<< /Nums [0 << /S 9 0 R >>] >>", o9=b"/R"),
+    "style-by-a-chain": labelled(b"<< /Nums [0 << /S 9 0 R >>] >>", o9=b"10 0 R", o10=b"/R"),
+    "style-a-string": labelled(b"<< /Nums [0 << /S (R) >>] >>"),
+    "prefix-by-reference": labelled(b"<< /Nums [0 << /S /D /P 9 0 R >>] >>", o9=b"(p-)"),
+    "prefix-by-a-chain": labelled(b"<< /Nums [0 << /S /D /P 9 0 R >>] >>", o9=b"10 0 R", o10=b"(p-)"),
+    "prefix-a-name": labelled(b"<< /Nums [0 << /S /D /P /Pre >>] >>"),
+    "prefix-a-number": labelled(b"<< /Nums [0 << /S /D /P 7 >>] >>"),
+    "prefix-null": labelled(b"<< /Nums [0 << /S /D /P null >>] >>"),
+    "start-by-reference": labelled(b"<< /Nums [0 << /S /D /St 9 0 R >>] >>", o9=b"5"),
+    "start-by-a-chain": labelled(b"<< /Nums [0 << /S /D /St 9 0 R >>] >>", o9=b"10 0 R", o10=b"5"),
+    "start-a-real": labelled(b"<< /Nums [0 << /S /D /St 2.7 >>] >>"),
+    "start-a-string": labelled(b"<< /Nums [0 << /S /D /St (5) >>] >>"),
+    "start-null": labelled(b"<< /Nums [0 << /S /D /St null >>] >>"),
 }
 
 ATTACHMENTS_CASES = {
@@ -484,6 +643,26 @@ ATTACHMENTS_CASES = {
         5: b"<< /Type /Filespec /F (external.bin) /Desc (No stream) >>",
         6: b"<< /Type /EmbeddedFile /Length 3 >>\nstream\nxyz\nendstream",
     },
+    # A file specification's entries through references, and of other
+    # types: PDFium reads /UF, /F and /DOS through one reference as strings
+    # alone (GetDirectObjectFor), /Desc in place (GetObjectFor), /EF as a
+    # dictionary (GetDictFor, two references), each of its streams through
+    # one (GetStreamFor), and /Subtype and /AFRelationship as names in place
+    # (GetNameFor).
+    "uf-by-reference": attached(b"<< /Type /Filespec /UF 9 0 R /EF << /UF 5 0 R >> >>", o5=EMBEDDED, o9=b"(by-reference.txt)"),
+    "uf-by-a-chain": attached(b"<< /Type /Filespec /UF 9 0 R /F (plain.txt) /EF << /F 5 0 R >> >>", o5=EMBEDDED, o9=b"10 0 R", o10=b"(chained.txt)"),
+    "uf-a-name": attached(b"<< /Type /Filespec /UF /named.txt /F (plain.txt) /EF << /F 5 0 R >> >>", o5=EMBEDDED),
+    "f-by-a-chain": attached(b"<< /Type /Filespec /F 9 0 R /DOS (DOS.TXT) /EF << /DOS 5 0 R >> >>", o5=EMBEDDED, o9=b"10 0 R", o10=b"(chained.txt)"),
+    "desc-by-reference": attached(b"<< /Type /Filespec /F (a.txt) /Desc 9 0 R /EF << /F 5 0 R >> >>", o5=EMBEDDED, o9=b"(Described)"),
+    "desc-a-name": attached(b"<< /Type /Filespec /F (a.txt) /Desc /Described /EF << /F 5 0 R >> >>", o5=EMBEDDED),
+    "ef-by-reference": attached(b"<< /Type /Filespec /F (a.txt) /EF 9 0 R >>", o5=EMBEDDED, o9=b"<< /F 5 0 R >>"),
+    "ef-by-a-chain": attached(b"<< /Type /Filespec /F (a.txt) /EF 9 0 R >>", o5=EMBEDDED, o9=b"10 0 R", o10=b"<< /F 5 0 R >>"),
+    "ef-by-a-chain-of-three": attached(b"<< /Type /Filespec /F (a.txt) /EF 9 0 R >>", o5=EMBEDDED, o9=b"10 0 R", o10=b"11 0 R", o11=b"<< /F 5 0 R >>"),
+    "ef-stream-by-a-chain": attached(b"<< /Type /Filespec /F (a.txt) /EF << /F 9 0 R >> >>", o9=b"5 0 R", o5=EMBEDDED),
+    "subtype-by-reference": attached(b"<< /Type /Filespec /F (a.txt) /EF << /F 5 0 R >> >>", o5=b"<< /Type /EmbeddedFile /Subtype 9 0 R /Length 5 >>\nstream\nhello\nendstream", o9=b"/text#2Fplain"),
+    "subtype-a-string": attached(b"<< /Type /Filespec /F (a.txt) /EF << /F 5 0 R >> >>", o5=b"<< /Type /EmbeddedFile /Subtype (text/plain) /Length 5 >>\nstream\nhello\nendstream"),
+    "relationship-by-reference": attached(b"<< /Type /Filespec /F (a.txt) /AFRelationship 9 0 R /EF << /F 5 0 R >> >>", o5=EMBEDDED, o9=b"/Data"),
+    "relationship-a-string": attached(b"<< /Type /Filespec /F (a.txt) /AFRelationship (Data) /EF << /F 5 0 R >> >>", o5=EMBEDDED),
 }
 
 VIEWER_CASES = {
@@ -498,6 +677,50 @@ VIEWER_CASES = {
         2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         3: page(3),
     },
+    # The catalog's /ViewerPreferences and its entries through references
+    # and of other types: PDFium reads the dictionary through two references
+    # (GetDictFor), /NumCopies as an integer (GetIntegerFor), /PrintScaling,
+    # /Duplex and /Direction as byte strings (GetByteStringFor, one
+    # reference), the other names in place (GetObjectFor), /PrintPageRange
+    # as an array (GetArrayFor) of integers (GetIntegerAt) and /Lang as text
+    # (GetUnicodeTextFor).
+    "copies-by-reference": viewed(preferences(b"/NumCopies 4 0 R"), b"3"),
+    "copies-chained": viewed(preferences(b"/NumCopies 4 0 R"), b"5 0 R", b"3"),
+    "copies-dangling": viewed(preferences(b"/NumCopies 9 0 R")),
+    "copies-damaged": viewed(preferences(b"/NumCopies 4 0 R"), DAMAGED),
+    "copies-real": viewed(preferences(b"/NumCopies 3.9")),
+    "copies-true": viewed(preferences(b"/NumCopies true")),
+    "copies-name": viewed(preferences(b"/NumCopies /Three")),
+    "copies-null": viewed(preferences(b"/NumCopies null")),
+    "copies-absent": viewed(preferences(b"/Duplex /Simplex")),
+    "preferences-by-reference": viewed(b" /ViewerPreferences 4 0 R", b"<< /NumCopies 2 >>"),
+    "preferences-chain-of-two": viewed(b" /ViewerPreferences 4 0 R", b"5 0 R", b"<< /NumCopies 2 >>"),
+    "preferences-chain-of-three": viewed(b" /ViewerPreferences 4 0 R", b"5 0 R", b"6 0 R", b"<< /NumCopies 2 /PrintScaling /None >>"),
+    "preferences-loop": viewed(b" /ViewerPreferences 4 0 R", b"5 0 R", b"4 0 R"),
+    "preferences-stream": viewed(b" /ViewerPreferences 4 0 R", stream(b"/NumCopies 2 /PrintScaling /None")),
+    "preferences-stream-chained": viewed(b" /ViewerPreferences 4 0 R", b"5 0 R", stream(b"/NumCopies 2 /PrintScaling /None")),
+    "preferences-damaged": viewed(b" /ViewerPreferences 4 0 R", DAMAGED),
+    "preferences-array": viewed(b" /ViewerPreferences [/NumCopies 2]"),
+    "scaling-string": viewed(preferences(b"/PrintScaling (None)")),
+    "scaling-by-reference": viewed(preferences(b"/PrintScaling 4 0 R"), b"/None"),
+    "scaling-chained": viewed(preferences(b"/PrintScaling 4 0 R"), b"5 0 R", b"/None"),
+    "duplex-string": viewed(preferences(b"/Duplex (Simplex)")),
+    "duplex-by-reference": viewed(preferences(b"/Duplex 4 0 R"), b"/DuplexFlipLongEdge"),
+    "duplex-chained": viewed(preferences(b"/Duplex 4 0 R"), b"5 0 R", b"/DuplexFlipLongEdge"),
+    "direction-by-reference": viewed(preferences(b"/Direction 4 0 R"), b"/R2L"),
+    "direction-string": viewed(preferences(b"/Direction (R2L)")),
+    "view-area-by-reference": viewed(preferences(b"/ViewArea 4 0 R"), b"/TrimBox"),
+    "non-full-screen-by-reference": viewed(preferences(b"/NonFullScreenPageMode 4 0 R"), b"/UseThumbs"),
+    "range-by-reference": viewed(preferences(b"/PrintPageRange 4 0 R"), b"[2 4]"),
+    "range-chained": viewed(preferences(b"/PrintPageRange 4 0 R"), b"5 0 R", b"[2 4]"),
+    "range-element-by-reference": viewed(preferences(b"/PrintPageRange [1 4 0 R]"), b"3"),
+    "range-element-chained": viewed(preferences(b"/PrintPageRange [1 4 0 R]"), b"5 0 R", b"3"),
+    "range-element-real": viewed(preferences(b"/PrintPageRange [1 2.9]")),
+    "range-element-name": viewed(preferences(b"/PrintPageRange [/One 2]")),
+    "lang-by-reference": viewed(b" /Lang 4 0 R", b"(de)"),
+    "lang-chained": viewed(b" /Lang 4 0 R", b"5 0 R", b"(de)"),
+    "lang-name": viewed(b" /Lang /fr"),
+    "lang-true": viewed(b" /Lang true"),
 }
 
 

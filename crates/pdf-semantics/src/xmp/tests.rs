@@ -1074,15 +1074,12 @@ fn the_catalog_s_metadata_stream_is_found_or_says_why_not() {
     assert_eq!(of(Some(Object::reference(9))), Ok(None), "no object");
     assert_eq!(of(Some(Object::from(3))), Ok(None));
 
-    // A loop of references is a limit; the same over a reading and its
+    // A loop of references names no stream; the same over a reading and its
     // document, whose stream it reads by number.
     let looped = std::collections::BTreeMap::from([(ObjectId::new(4, 0), Object::reference(4))]);
     let resolve = &looped;
     let catalog = dict! { "Metadata" => Object::reference(4) };
-    assert_eq!(
-        metadata_stream(resolve, &catalog).unwrap_err().why,
-        Why::Capped
-    );
+    assert_eq!(metadata_stream(resolve, &catalog), Ok(None));
 
     let file = with_xmp("<d/>", false);
     let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
@@ -1606,12 +1603,26 @@ fn the_way_to_a_file_s_packet_is_metadata_stream_s() {
         );
     }
 
-    // A loop of references, past the hops followed.
+    // A loop of references names no stream: none, the loop told.
     let looped = [
         (1, catalog_with(Object::reference(4))),
         (4, Body::from(Object::reference(4))),
     ];
     let (read, faults) = read_each(&file_of(&looped), &[], &Lim::DEFAULT);
+    assert_eq!(read, Ok(None));
+    let looped = Fault::ReferenceLoop {
+        id: ObjectId::new(4, 0),
+    };
+    assert_eq!(
+        faults.iter().map(|(_, fault)| fault).collect::<Vec<_>>(),
+        [&looped]
+    );
+    // A chain past the hops followed is a limit.
+    let mut chain = vec![(1, catalog_with(Object::reference(2)))];
+    let last = u32::try_from(HOPS).unwrap() + 2;
+    chain.extend((2..last).map(|n| (n, Body::from(Object::reference(n + 1)))));
+    chain.push((last, Body::Stream(metadata(), xml.clone().into_bytes())));
+    let (read, faults) = read_each(&file_of(&chain), &[], &Lim::DEFAULT);
     let error = read.unwrap_err();
     assert!(matches!(&error.why, XmpWhy::Unreadable(unread) if unread.why == Why::Capped));
     assert_eq!(
@@ -1620,7 +1631,7 @@ fn the_way_to_a_file_s_packet_is_metadata_stream_s() {
     );
     let words = pdf_objects::chain(&error).to_string();
     assert!(
-        words.starts_with("XMP metadata reads no further than byte 0: 4 0 R is past"),
+        words.starts_with("XMP metadata reads no further than byte 0: 34 0 R is past"),
         "{words}"
     );
 }

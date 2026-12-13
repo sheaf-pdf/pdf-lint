@@ -833,22 +833,32 @@ fn a_parent_chain_that_goes_round_or_is_in_place_is_refused() {
     laid_out(&bytes).unwrap();
 }
 
-#[test]
-fn a_null_nearer_a_page_than_a_value_is_refused_as_the_family_s_is() {
-    let node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] /Rotate 90 >>";
-    let attribute = |objects: &[&str], wanted: &'static str| {
-        let tree = file(objects, ROOT);
-        assert!(matches!(
+/// `objects` as a file whose page 0's `wanted` attribute is refused, by the
+/// adapter and by `family`, as PDFium's rules read it otherwise than ISO
+/// 32000-2's.
+fn attribute(objects: &[&str], wanted: &'static str) {
+    let tree = file(objects, ROOT);
+    assert!(
+        matches!(
             laid_out(&tree),
             Err(Error::PageTree(PageTree::Attribute { page: 0, attribute })) if attribute == wanted
-        ));
-        let family = family::linearize_bytes(&tree, &Options::DEFAULT);
-        assert!(matches!(
+        ),
+        "{objects:?}"
+    );
+    let family = family::linearize_bytes(&tree, &Options::DEFAULT);
+    assert!(
+        matches!(
             family,
             Err(family::Error::PageTree(family::PageTree::Attribute { page: 0, attribute }))
                 if attribute.key() == wanted.as_bytes()
-        ));
-    };
+        ),
+        "{objects:?}"
+    );
+}
+
+#[test]
+fn a_null_nearer_a_page_than_a_value_is_refused_as_the_family_s_is() {
+    let node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] /Rotate 90 >>";
     let page = "<< /Type /Page /Parent 2 0 R /Rotate null /Resources << >> >>";
     attribute(&[CATALOG, node, page], "Rotate");
     // By a reference to a null object, too.
@@ -869,6 +879,61 @@ fn a_null_nearer_a_page_than_a_value_is_refused_as_the_family_s_is() {
     let tree = file(&[CATALOG, node, page], ROOT);
     holds(&laid_out(&tree).unwrap());
     same_numbers_as_the_family(&tree);
+}
+
+/// An inheritable attribute written as a chain of references, or a loop of
+/// them, is a reference by PDFium's rules, which go through one, where ISO
+/// 32000-2's follow the chain, or go past a loop, which names no object
+/// (7.3.10): a page that takes one, its own or inherited, is refused as the
+/// family refuses it.
+#[test]
+fn an_attribute_written_as_a_chain_or_a_loop_is_refused_as_the_family_s_is() {
+    let own = "/MediaBox [0 0 9 9] /Resources << >>";
+    let root = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+    // A page's own value, in a loop, of itself and by way of another.
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources 4 0 R >>";
+    attribute(&[CATALOG, root, page, "4 0 R"], "Resources");
+    attribute(&[CATALOG, root, page, "5 0 R", "4 0 R"], "Resources");
+    // And through a chain of two, to a value.
+    attribute(&[CATALOG, root, page, "5 0 R", "<< >>"], "Resources");
+    // A node's, with nothing above it.
+    let node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate 4 0 R >>";
+    let page = format!("<< /Type /Page /Parent 2 0 R {own} >>");
+    attribute(&[CATALOG, node, &page, "4 0 R"], "Rotate");
+    // A page's, over a node's value: a loop, and a chain to nothing.
+    let node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 5 5] /Rotate 90 >>";
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox 4 0 R /Resources << >> >>";
+    attribute(&[CATALOG, node, page, "4 0 R"], "MediaBox");
+    let page = format!("<< /Type /Page /Parent 2 0 R {own} /Rotate 4 0 R >>");
+    attribute(&[CATALOG, node, &page, "4 0 R"], "Rotate");
+    attribute(&[CATALOG, node, &page, "5 0 R"], "Rotate");
+}
+
+/// What a loop of references is, where both rules read the page alike past
+/// it, is absent, and the tree is laid out as the family lays it out.
+#[test]
+fn a_loop_both_rules_read_a_page_alike_past_is_laid_out_as_the_family_s_is() {
+    let own = "/MediaBox [0 0 9 9] /Resources << >>";
+    let root = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+    let node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate 4 0 R >>";
+    let rotated = format!("<< /Type /Page /Parent 2 0 R {own} /Rotate 90 >>");
+    let nulled = format!("<< /Type /Page /Parent 2 0 R {own} /Rotate null >>");
+    let parent = format!("<< /Type /Page /Parent 4 0 R {own} >>");
+    let corner = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 4 0 R] /Resources << >> >>";
+    let unit = format!("<< /Type /Page /Parent 2 0 R {own} /UserUnit 4 0 R >>");
+    let shapes: [[&str; 4]; 5] = [
+        // A node's, under a page's own value, and under a page's own null.
+        [CATALOG, node, &rotated, "4 0 R"],
+        [CATALOG, node, &nulled, "4 0 R"],
+        // A /Parent, a box's corner, and a unit, which a reader goes on to
+        // read.
+        [CATALOG, root, &parent, "4 0 R"],
+        [CATALOG, root, corner, "4 0 R"],
+        [CATALOG, root, &unit, "4 0 R"],
+    ];
+    for objects in shapes {
+        same_numbers_as_the_family(&file(&objects, ROOT));
+    }
 }
 
 #[test]
@@ -999,51 +1064,48 @@ fn refused_as_the_family_refuses(objects: &[&str]) -> Error {
     why
 }
 
+/// A chain of more references than are followed doesn't read, where lopdf's
+/// own limit is further, and is refused as the family refuses it; so is a tree
+/// whose kid, `/Kids` or a kid's `/Type` is a loop of them, which names no
+/// object (7.3.10), so has no page there.
 #[test]
 fn what_the_tree_is_read_by_that_doesn_t_read_is_refused_as_the_family_s_is() {
-    let unread = |objects: &[&str]| {
-        assert!(
-            matches!(
-                refused_as_the_family_refuses(objects),
-                Error::PageTree(PageTree::Unread { .. })
-            ),
-            "{objects:?}"
-        );
-    };
     let own = "/MediaBox [0 0 9 9] /Resources << >>";
     let root = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
-    // A page's own value, in a loop, of itself and by way of another.
+    // Past the chain's limit, and one that comes back only past it.
     let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources 4 0 R >>";
-    unread(&[CATALOG, root, page, "4 0 R"]);
-    unread(&[CATALOG, root, page, "5 0 R", "4 0 R"]);
-    // Past the chain's limit, where lopdf's own limit is further.
-    let mut chain: Vec<String> = (4..4 + 40)
-        .map(|number| format!("{} 0 R", number + 1))
-        .collect();
-    chain.push("<< >>".to_string());
-    let mut objects = vec![CATALOG, root, page];
-    objects.extend(chain.iter().map(String::as_str));
-    unread(&objects);
-    // A node's, whether or not a page takes it.
-    let node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate 4 0 R >>";
+    for (length, last) in [(40, "<< >>"), (32, "4 0 R")] {
+        let mut chain: Vec<String> = (4..4 + length)
+            .map(|number| format!("{} 0 R", number + 1))
+            .collect();
+        chain.push(last.to_string());
+        let mut objects = vec![CATALOG, root, page];
+        objects.extend(chain.iter().map(String::as_str));
+        assert!(
+            matches!(
+                refused_as_the_family_refuses(&objects),
+                Error::PageTree(PageTree::Unread { id }) if id == ObjectId::new(36, 0)
+            ),
+            "{length}"
+        );
+    }
+    // A loop for a kid, /Kids, or a kid's /Type.
     let page = format!("<< /Type /Page /Parent 2 0 R {own} >>");
-    unread(&[CATALOG, node, &page, "4 0 R"]);
-    let root = "<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate 4 0 R >>";
-    let page = format!("<< /Type /Page /Parent 2 0 R {own} /Rotate 90 >>");
-    unread(&[CATALOG, root, &page, "4 0 R"]);
-    let root = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
-    // /Kids, /Type and a /Parent.
+    let kid = "<< /Type /Pages /Kids [4 0 R] /Count 1 >>";
+    assert!(matches!(
+        refused_as_the_family_refuses(&[CATALOG, kid, &page, "4 0 R"]),
+        Error::PageTree(PageTree::NoPage { page: 0 })
+    ));
     let kids = "<< /Type /Pages /Kids 4 0 R /Count 1 >>";
-    unread(&[CATALOG, kids, &page, "4 0 R"]);
+    assert!(matches!(
+        refused_as_the_family_refuses(&[CATALOG, kids, &page, "4 0 R"]),
+        Error::Plan(plan::Error::NoPages)
+    ));
     let kind = format!("<< /Type 4 0 R /Parent 2 0 R {own} >>");
-    unread(&[CATALOG, root, &kind, "4 0 R"]);
-    let parent = format!("<< /Type /Page /Parent 4 0 R {own} >>");
-    unread(&[CATALOG, root, &parent, "4 0 R"]);
-    // A box's corner, and a unit, which a reader goes on to read.
-    let corner = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 4 0 R] /Resources << >> >>";
-    unread(&[CATALOG, root, corner, "4 0 R"]);
-    let unit = format!("<< /Type /Page /Parent 2 0 R {own} /UserUnit 4 0 R >>");
-    unread(&[CATALOG, root, &unit, "4 0 R"]);
+    assert!(matches!(
+        refused_as_the_family_refuses(&[CATALOG, root, &kind, "4 0 R"]),
+        Error::PageTree(PageTree::Listed { page: 0 })
+    ));
     // Naming nothing isn't that: it's absent.
     let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources 9 0 R >>";
     let bytes = file(&[CATALOG, root, page], ROOT);

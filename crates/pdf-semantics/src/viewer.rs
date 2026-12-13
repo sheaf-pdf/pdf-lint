@@ -11,11 +11,11 @@ use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, dict};
 
 use crate::info::len;
 use crate::phases::phase;
-use crate::{Fault, reached};
+use crate::{Entries, Fault};
 
 /// Catalog `/PageLayout` page arrangement (ISO 32000-2 §7.7.2 Table 29).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -357,8 +357,10 @@ impl ViewerPrefs {
         self.print_scaling != Some(PrintScaling::None)
     }
 
-    /// Effective copy count (`1` when `/NumCopies` is absent), matching
-    /// `FPDF_VIEWERREF_GetNumCopies`.
+    /// Effective copy count: `1`, the usual default, when `/NumCopies` is
+    /// absent. `FPDF_VIEWERREF_GetNumCopies` gives `0` there, where the
+    /// catalog has a `/ViewerPreferences` dictionary, and `1` where it has
+    /// none.
     #[must_use]
     pub fn effective_num_copies(&self) -> i32 {
         self.num_copies.unwrap_or(1)
@@ -409,62 +411,30 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
     sink: &mut S,
 ) -> Result<CatalogView, Unreadable> {
+    let mut read = Entries {
+        objects,
+        rules,
+        sink,
+    };
     let page_layout = enum_entry(
-        &objects,
+        &mut read,
         catalog,
         None,
         "PageLayout",
         PageLayout::from_name,
-        sink,
     )?;
-    let page_mode = enum_entry(
-        &objects,
+    let page_mode = enum_entry(&mut read, catalog, None, "PageMode", PageMode::from_name)?;
+    let lang = read.text(
         catalog,
         None,
-        "PageMode",
-        PageMode::from_name,
-        sink,
+        "Lang",
+        Fault::ViewerPrefWrongType { key: "Lang" },
     )?;
-    let lang = match catalog.get(b"Lang") {
-        Some(raw) => match reached(&objects, raw, None, sink)? {
-            Some((obj, lid)) => match obj.value() {
-                Value::String(Str::Bytes(bytes), _) => Some(text::decode_str(bytes, rules)),
-                Value::String(Str::Encrypted(_), _) => {
-                    let oid = lid.unwrap_or(ObjectId::new(0, 0));
-                    return Err(Unreadable::new(
-                        oid,
-                        Why::Locked,
-                        format!("{oid} R holds /Lang as ciphertext: it takes a password"),
-                    ));
-                }
-                _ => {
-                    say(
-                        sink,
-                        lid,
-                        obj.at(),
-                        Fault::ViewerPrefWrongType { key: "Lang" },
-                    );
-                    None
-                }
-            },
+    let viewer_prefs =
+        match read.dict(catalog, None, "ViewerPreferences", Fault::ViewerPrefInvalid)? {
+            Some((dict, id)) => Some(read_prefs(&mut read, dict, id)?),
             None => None,
-        },
-        None => None,
-    };
-
-    let viewer_prefs = match catalog.get(b"ViewerPreferences") {
-        Some(raw_vp) => match reached(&objects, raw_vp, None, sink)? {
-            Some((vp_obj, vp_id)) => match vp_obj.as_dict() {
-                Some(vp_dict) => Some(read_prefs(&objects, vp_dict, vp_id, sink)?),
-                None => {
-                    say(sink, vp_id, vp_obj.at(), Fault::ViewerPrefInvalid);
-                    None
-                }
-            },
-            None => None,
-        },
-        None => None,
-    };
+        };
 
     phase!(DEBUG, "viewer::read", has_prefs = viewer_prefs.is_some());
     Ok(CatalogView {
@@ -475,155 +445,72 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     })
 }
 
+/// The entries of `/ViewerPreferences`, `dict`, each read as PDFium reads
+/// it by its rules: the names it gives by `FPDF_VIEWERREF_GetName` in place
+/// (`GetObjectFor`), `/PrintScaling` and `/Duplex` as byte strings
+/// (`GetByteStringFor`, one reference), `/NumCopies` and each page of
+/// `/PrintPageRange` as integers (`GetIntegerFor`, `GetIntegerAt`), and the
+/// range as an array (`GetArrayFor`). PDFium reads none of the booleans, so
+/// each is read as ISO 32000-2 reads it, through its references, by either
+/// rules.
 fn read_prefs<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
+    read: &mut Entries<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
-    sink: &mut S,
 ) -> Result<ViewerPrefs, Unreadable> {
-    let hide_toolbar = bool_entry(objects, dict, within, "HideToolbar", sink)?.unwrap_or(false);
-    let hide_menubar = bool_entry(objects, dict, within, "HideMenubar", sink)?.unwrap_or(false);
-    let hide_window_ui = bool_entry(objects, dict, within, "HideWindowUI", sink)?.unwrap_or(false);
-    let fit_window = bool_entry(objects, dict, within, "FitWindow", sink)?.unwrap_or(false);
-    let center_window = bool_entry(objects, dict, within, "CenterWindow", sink)?.unwrap_or(false);
-    let display_doc_title =
-        bool_entry(objects, dict, within, "DisplayDocTitle", sink)?.unwrap_or(false);
+    let flag = |read: &mut Entries<'_, R, S>, key| {
+        let wrong = Fault::ViewerPrefWrongType { key };
+        read.bool_by(dict, within, key, Rules::Iso, wrong)
+    };
+    let hide_toolbar = flag(read, "HideToolbar")?.unwrap_or(false);
+    let hide_menubar = flag(read, "HideMenubar")?.unwrap_or(false);
+    let hide_window_ui = flag(read, "HideWindowUI")?.unwrap_or(false);
+    let fit_window = flag(read, "FitWindow")?.unwrap_or(false);
+    let center_window = flag(read, "CenterWindow")?.unwrap_or(false);
+    let display_doc_title = flag(read, "DisplayDocTitle")?.unwrap_or(false);
+    let pick_tray_by_pdf_size = flag(read, "PickTrayByPDFSize")?;
     let non_full_screen_page_mode = enum_entry(
-        objects,
+        read,
         dict,
         within,
         "NonFullScreenPageMode",
         NonFullScreenPageMode::from_name,
-        sink,
     )?;
-    let direction = enum_entry(
-        objects,
-        dict,
-        within,
-        "Direction",
-        Direction::from_name,
-        sink,
-    )?;
-    let view_area = enum_entry(
-        objects,
-        dict,
-        within,
-        "ViewArea",
-        PageBoundary::from_name,
-        sink,
-    )?;
-    let view_clip = enum_entry(
-        objects,
-        dict,
-        within,
-        "ViewClip",
-        PageBoundary::from_name,
-        sink,
-    )?;
-    let print_area = enum_entry(
-        objects,
-        dict,
-        within,
-        "PrintArea",
-        PageBoundary::from_name,
-        sink,
-    )?;
-    let print_clip = enum_entry(
-        objects,
-        dict,
-        within,
-        "PrintClip",
-        PageBoundary::from_name,
-        sink,
-    )?;
-    let print_scaling = enum_entry(
-        objects,
-        dict,
-        within,
-        "PrintScaling",
-        PrintScaling::from_name,
-        sink,
-    )?;
-    let duplex = enum_entry(objects, dict, within, "Duplex", Duplex::from_name, sink)?;
-    let pick_tray_by_pdf_size = bool_entry(objects, dict, within, "PickTrayByPDFSize", sink)?;
+    let direction = enum_entry(read, dict, within, "Direction", Direction::from_name)?;
+    let view_area = enum_entry(read, dict, within, "ViewArea", PageBoundary::from_name)?;
+    let view_clip = enum_entry(read, dict, within, "ViewClip", PageBoundary::from_name)?;
+    let print_area = enum_entry(read, dict, within, "PrintArea", PageBoundary::from_name)?;
+    let print_clip = enum_entry(read, dict, within, "PrintClip", PageBoundary::from_name)?;
+    let print_scaling = word_entry(read, dict, within, "PrintScaling", PrintScaling::from_name)?;
+    let duplex = word_entry(read, dict, within, "Duplex", Duplex::from_name)?;
 
     let mut print_page_range = Vec::new();
-    if let Some(raw_ppr) = dict.get(b"PrintPageRange")
-        && let Some((ppr_obj, ppr_id)) = reached(objects, raw_ppr, within, sink)?
-    {
-        if let Some(arr) = ppr_obj.as_array() {
-            if arr.is_empty() || arr.len() % 2 != 0 {
-                say(sink, ppr_id, ppr_obj.at(), Fault::ViewerPrefInvalid);
+    let wrong = Fault::ViewerPrefWrongType {
+        key: "PrintPageRange",
+    };
+    if let Some((items, id, at)) = read.array(dict, within, "PrintPageRange", wrong)? {
+        if items.is_empty() || items.len() % 2 != 0 {
+            say(read.sink, id, at, Fault::ViewerPrefInvalid);
+        }
+        for item in items.iter().take(MAX_PRINT_RANGE_ELEMENTS) {
+            let Some(n) = read.integer_of(item, id, wrong)? else {
+                continue;
+            };
+            if n < 1 {
+                say(read.sink, id, item.at(), Fault::ViewerPrefInvalid);
             }
-            for item in arr.iter().take(MAX_PRINT_RANGE_ELEMENTS) {
-                let Some((io, iid)) = reached(objects, item, ppr_id, sink)? else {
-                    say(
-                        sink,
-                        ppr_id,
-                        item.at(),
-                        Fault::ViewerPrefWrongType {
-                            key: "PrintPageRange",
-                        },
-                    );
-                    continue;
-                };
-                match io.as_integer().and_then(|n| i32::try_from(n).ok()) {
-                    Some(n) => {
-                        if n < 1 {
-                            say(sink, iid, io.at(), Fault::ViewerPrefInvalid);
-                        }
-                        print_page_range.push(n);
-                    }
-                    None => say(
-                        sink,
-                        iid,
-                        io.at(),
-                        Fault::ViewerPrefWrongType {
-                            key: "PrintPageRange",
-                        },
-                    ),
-                }
-            }
-        } else {
-            say(
-                sink,
-                ppr_id,
-                ppr_obj.at(),
-                Fault::ViewerPrefWrongType {
-                    key: "PrintPageRange",
-                },
-            );
+            print_page_range.push(n);
         }
     }
 
-    let num_copies = match dict.get(b"NumCopies") {
-        Some(raw) => match reached(objects, raw, within, sink)? {
-            Some((o, nid)) => match o.as_integer().and_then(|n| i32::try_from(n).ok()) {
-                Some(n) => {
-                    if n < 1 {
-                        say(
-                            sink,
-                            nid,
-                            o.at(),
-                            Fault::ViewerPrefWrongType { key: "NumCopies" },
-                        );
-                    }
-                    Some(n)
-                }
-                None => {
-                    say(
-                        sink,
-                        nid,
-                        o.at(),
-                        Fault::ViewerPrefWrongType { key: "NumCopies" },
-                    );
-                    None
-                }
-            },
-            None => None,
-        },
-        None => None,
-    };
+    let wrong = Fault::ViewerPrefWrongType { key: "NumCopies" };
+    let num_copies = read.integer(dict, within, "NumCopies", wrong)?;
+    if let Some(n) = num_copies
+        && n < 1
+    {
+        let at = dict.get(b"NumCopies").and_then(Object::at);
+        say(read.sink, within, at, wrong);
+    }
 
     Ok(ViewerPrefs {
         hide_toolbar,
@@ -646,49 +533,51 @@ fn read_prefs<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     })
 }
 
-fn bool_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
-    dict: &'o Dict,
-    within: Option<ObjectId>,
-    key: &'static str,
-    sink: &mut S,
-) -> Result<Option<bool>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
-        return Ok(None);
-    };
-    let Some((obj, id)) = reached(objects, raw, within, sink)? else {
-        return Ok(None);
-    };
-    match obj.as_bool() {
-        Some(b) => Ok(Some(b)),
-        None => {
-            say(sink, id, obj.at(), Fault::ViewerPrefWrongType { key });
-            Ok(None)
-        }
-    }
-}
-
+/// `key` as a name ([`Entries::name`]: in place by PDFium's rules, as
+/// `FPDF_VIEWERREF_GetName` reads it) and what `parse` makes of it; none
+/// where it's no name `parse` knows, which is told.
 fn enum_entry<'o, T, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
+    read: &mut Entries<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &'static str,
     parse: fn(&[u8]) -> Option<T>,
-    sink: &mut S,
 ) -> Result<Option<T>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
+    let wrong = Fault::ViewerPrefWrongType { key };
+    let Some(name) = read.name(dict, within, key, wrong)? else {
         return Ok(None);
     };
-    let Some((obj, id)) = reached(objects, raw, within, sink)? else {
-        return Ok(None);
-    };
-    match obj.as_name().and_then(parse) {
-        Some(v) => Ok(Some(v)),
-        None => {
-            say(sink, id, obj.at(), Fault::ViewerPrefWrongType { key });
-            Ok(None)
-        }
+    let parsed = parse(name);
+    if parsed.is_none() {
+        let at = dict.get(key.as_bytes()).and_then(Object::at);
+        say(read.sink, within, at, wrong);
     }
+    Ok(parsed)
+}
+
+/// `key` as a word, a name's by ISO's rules and a byte string's by PDFium's
+/// ([`Entries::byte_string`], as `GetByteStringFor` reads it), and what
+/// `parse` makes of it; none where it's no word `parse` knows, which is told.
+fn word_entry<'o, T, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    read: &mut Entries<'_, R, S>,
+    dict: &'o Dict,
+    within: Option<ObjectId>,
+    key: &'static str,
+    parse: fn(&[u8]) -> Option<T>,
+) -> Result<Option<T>, Unreadable> {
+    if read.rules == Rules::Iso {
+        return enum_entry(read, dict, within, key, parse);
+    }
+    let wrong = Fault::ViewerPrefWrongType { key };
+    let Some(word) = read.byte_string(dict, within, key, wrong)? else {
+        return Ok(None);
+    };
+    let parsed = parse(&word);
+    if parsed.is_none() {
+        let at = dict.get(key.as_bytes()).and_then(Object::at);
+        say(read.sink, within, at, wrong);
+    }
+    Ok(parsed)
 }
 
 fn say<S: Sink<Fault> + ?Sized>(
@@ -802,6 +691,7 @@ mod tests {
         CatalogView, Direction, Duplex, PageLayout, PageMode, PrintScaling, ViewerPrefs,
         apply_catalog, read,
     };
+    use crate::Fault;
 
     #[test]
     fn round_trip_catalog_view_and_debug_hygiene() {
@@ -852,5 +742,34 @@ mod tests {
             ..decoded
         };
         crate::hygiene::bounded("CatalogView", &format!("{long:?}"));
+    }
+
+    /// PDFium reads none of the booleans, so each is read through its
+    /// references by either rules, as ISO 32000-2 reads it (7.3.10), and one
+    /// of another type is told.
+    #[test]
+    fn a_boolean_by_reference_is_read_through_it_by_either_rules() {
+        let id = |number| ObjectId::new(number, 0);
+        let objects = BTreeMap::from([
+            (id(5), Object::from(true)),
+            (id(6), Object::reference(5)),
+            (id(7), Object::from(1)),
+        ]);
+        let prefs = dict! {
+            "DisplayDocTitle" => id(5),
+            "HideToolbar" => id(6),
+            "FitWindow" => id(7),
+        };
+        let catalog = dict! { "ViewerPreferences" => prefs };
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut faults = Vec::new();
+            let view = read(&objects, &catalog, rules, &mut faults).unwrap();
+            let prefs = view.viewer_prefs.unwrap();
+            assert!(prefs.display_doc_title && prefs.hide_toolbar, "{rules:?}");
+            assert!(!prefs.fit_window, "{rules:?}");
+            let told: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            let wrong = Fault::ViewerPrefWrongType { key: "FitWindow" };
+            assert_eq!(told, [wrong], "{rules:?}");
+        }
     }
 }

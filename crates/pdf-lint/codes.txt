@@ -188,7 +188,6 @@ packed/encryption
 packed/linearization
 packed/page
 packed/stream
-page-tree/page-tree-chain
 page-tree/page-tree-count
 page-tree/page-tree-cycle
 page-tree/page-tree-empty

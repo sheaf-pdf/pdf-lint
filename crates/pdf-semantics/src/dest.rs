@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
@@ -27,6 +28,7 @@ use crate::info::Len;
 use crate::pages::Pages;
 use crate::phases::phase;
 use crate::tree;
+use crate::{ByRef, Entries, telling};
 
 /// Target page of an explicit destination array (ISO 32000-2, 12.3.2.2, Table
 /// 149).
@@ -548,33 +550,47 @@ pub(crate) struct Walk<'s, R, S: ?Sized> {
 }
 
 impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, R, S> {
+    /// `value`, written in object `within`, followed as the rules follow a
+    /// destination's or an action's parts: by ISO's its chain
+    /// ([`crate::reached`]), by PDFium's one reference
+    /// ([`access::direct_with`], as `GetDirectObjectFor` and
+    /// `GetDirectObjectAt` read them), a second none. What it comes to and
+    /// the numbered object that is; none for null, or what doesn't read for
+    /// the file's damage, which is told.
     pub(crate) fn reached(
         &mut self,
         value: &'o Object,
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-        crate::reached(&self.objects, value, within, &mut *self.sink)
+        if self.rules == Rules::Iso {
+            return crate::reached(&self.objects, value, within, &mut *self.sink);
+        }
+        let mut sink = telling(&mut *self.sink, None);
+        let found = access::direct_with(ByRef(&self.objects), value, within, &mut sink)?;
+        Ok(found
+            .filter(|found| !found.object.is_null())
+            .map(|found| (found.object, found.owner)))
     }
 
+    /// The entries of the dictionaries the walk reads, through `access`.
+    pub(crate) fn entries(&mut self) -> Entries<'_, ByRef<'_, R>, S> {
+        Entries {
+            objects: ByRef(&self.objects),
+            rules: self.rules,
+            sink: &mut *self.sink,
+        }
+    }
+
+    /// `key` as a dictionary ([`Entries::dict`]: `GetDictFor` by PDFium's
+    /// rules), and the object it's in.
     pub(crate) fn dict_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Option<(&'o Dict, Option<ObjectId>)>, Unreadable> {
-        let Some(raw) = dict.get(key.as_bytes()) else {
-            return Ok(None);
-        };
-        let Some((obj, id)) = self.reached(raw, within)? else {
-            return Ok(None);
-        };
-        match obj.as_dict() {
-            Some(d) => Ok(Some((d, id))),
-            None => {
-                self.say(id, obj.at(), Fault::ActionWrongType { key });
-                Ok(None)
-            }
-        }
+        self.entries()
+            .dict(dict, within, key, Fault::ActionWrongType { key })
     }
 
     pub(crate) fn say(&mut self, object: Option<ObjectId>, span: Option<Span>, fault: Fault) {

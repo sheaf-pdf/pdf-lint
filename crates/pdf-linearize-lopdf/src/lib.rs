@@ -57,8 +57,8 @@ const INHERITED: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
 /// page's `/Parent`s are followed: a tree deeper than this is refused.
 const DEPTH: usize = 1024;
 
-/// How many references a value of the tree is followed through: one past them,
-/// or going round, is refused.
+/// How many references a value of the tree is followed through: one past them
+/// is refused. One that comes back to a reference passed names no object.
 const HOPS: usize = 32;
 
 /// How many kids a walk looks at for each page it may list, as one that's no
@@ -132,9 +132,9 @@ pub enum PageTree {
         /// The place.
         page: usize,
     },
-    /// A value the tree is read by that's a chain of references past 32, or in
-    /// a loop of them, so nothing can say what it reads as.
-    #[error("{id} R is past {HOPS} references, or in a loop of them")]
+    /// A value the tree is read by that's a chain of more than 32 references,
+    /// which ISO 32000-2 allows and nothing here reads.
+    #[error("{id} R is past a chain of {HOPS} references")]
     Unread {
         /// What the last it followed names.
         id: ObjectId,
@@ -164,9 +164,13 @@ pub enum PageTree {
         /// The attribute's key.
         attribute: &'static str,
     },
-    /// An inheritable attribute with a null nearer the page than a value: ISO
-    /// 32000-2's rules go past a null to the value, and PDFium's stop at it, so
-    /// pushing the value down would change one reader's page.
+    /// An inheritable attribute PDFium's rules read otherwise than ISO
+    /// 32000-2's, as the family's adapter refuses it. With a null nearer the
+    /// page than a value, ISO's rules go past the null to the value, and
+    /// PDFium's stop at it, so pushing the value down would change one
+    /// reader's page. Written as a chain of references, or a loop of them,
+    /// PDFium's rules find a reference through the one they go through, where
+    /// ISO's follow the chain, or go past what names no object.
     #[error("/{attribute} of page {page} reads otherwise by PDFium's rules than by ISO 32000-2's")]
     Attribute {
         /// The place.
@@ -863,13 +867,19 @@ fn font_files(bodies: &Bodies<'_>) -> HashSet<ObjectId> {
 }
 
 /// An attribute a page inherited: as written, the object that holds it, none
-/// where that's written in place, and whether a null nearer the page goes
-/// before it.
+/// where that's written in place, whether ISO 32000-2's rules read it as a
+/// value, and where PDFium's rules, which stop at the first entry that names
+/// anything through one reference, read it otherwise: whether a null nearer
+/// the page goes before it, and whether they find a reference, nearer the page
+/// or its own (a chain of them, or a loop). Where ISO's rules read nothing,
+/// it's the reference PDFium's stop at.
 #[derive(Clone, Copy)]
 struct Held<'d> {
     written: &'d Object,
     holder: Option<ObjectId>,
+    valued: bool,
     nulled: bool,
+    chained: bool,
 }
 
 type Attributes<'d> = [Option<Held<'d>>; 4];
@@ -905,18 +915,23 @@ struct Tree<'d> {
 }
 
 /// `written`, through the references it is, with the last it followed: none
-/// where one names no object. Past [`HOPS`], where one going round comes to as
-/// well, it doesn't read: a tree that takes that for nothing lists what a
-/// reader doesn't.
+/// where one names no object, or comes back to one it passed, as a loop names
+/// none (7.3.10). A chain of more than [`HOPS`] doesn't read: a tree that took
+/// that for nothing would list what a reader doesn't.
 fn read<'d>(
     doc: &'d Document,
     written: &'d Object,
 ) -> Result<Option<(Option<ObjectId>, &'d Object)>, PageTree> {
-    let (mut last, mut at, mut followed) = (None, written, 0);
+    let (mut last, mut at) = (None, written);
+    let (mut passed, mut followed) = ([(0, 0); HOPS], 0);
     while let Object::Reference(id) = at {
+        if passed[..followed].contains(id) {
+            return Ok(None);
+        }
         if followed == HOPS {
             return Err(PageTree::Unread { id: (*id).into() });
         }
+        passed[followed] = *id;
         followed += 1;
         last = Some(ObjectId::from(*id));
         match doc.objects.get(id) {
@@ -928,7 +943,7 @@ fn read<'d>(
 }
 
 /// What `dict`'s `key` holds, where it's there and reads as something: a null,
-/// or a reference to nothing, is absent (7.3.10).
+/// a reference to nothing, or a loop of them, is absent (7.3.10).
 fn found<'d>(
     doc: &'d Document,
     dict: &'d Dictionary,
@@ -944,7 +959,8 @@ fn found<'d>(
 }
 
 /// `attributes`, past the node or page `dict`, numbered `holder`: what it holds
-/// takes the place of what's above, and a null goes before it.
+/// takes the place of what's above, and a null or a reference that PDFium's
+/// rules stop at and ISO's go past goes before it.
 fn through<'d>(
     doc: &'d Document,
     dict: &'d Dictionary,
@@ -953,25 +969,62 @@ fn through<'d>(
 ) -> Result<(), PageTree> {
     for (slot, key) in attributes.iter_mut().zip(INHERITED) {
         let key = key.as_bytes();
+        let stop = stop(doc, dict, key);
         if let Some(written) = found(doc, dict, key)? {
             *slot = Some(Held {
                 written,
                 holder,
+                valued: true,
                 nulled: false,
+                chained: stop == Some(Stop::Reference),
             });
-        } else if let (Some(held), true) = (slot, is_null(doc, dict, key)?) {
-            held.nulled = true;
+            continue;
+        }
+        match (slot.as_mut(), stop) {
+            (Some(held), Some(Stop::Reference)) => held.chained = true,
+            (None, Some(Stop::Reference)) => {
+                *slot = dict.get(key).ok().map(|written| Held {
+                    written,
+                    holder,
+                    valued: false,
+                    nulled: false,
+                    chained: true,
+                });
+            }
+            (Some(held), Some(Stop::Null)) if held.valued => held.nulled = true,
+            // A null nearer than a reference ISO's rules read nothing of is
+            // none by either rule.
+            (Some(_), Some(Stop::Null)) => *slot = None,
+            _ => {}
         }
     }
     Ok(())
 }
 
-/// Whether `dict`'s `key` reads as the null object, not as nothing.
-fn is_null(doc: &Document, dict: &Dictionary, key: &[u8]) -> Result<bool, PageTree> {
-    let Ok(written) = dict.get(key) else {
-        return Ok(false);
-    };
-    Ok(matches!(read(doc, written)?, Some((_, Object::Null))))
+/// What PDFium's rules find of an entry, through the one reference they go
+/// through.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The null object.
+    Null,
+    /// A reference: the entry is a chain of them, or a loop.
+    Reference,
+    /// Anything else.
+    Value,
+}
+
+/// What PDFium's rules find of `dict`'s `key`: none where it's not there, or
+/// names no object.
+fn stop(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<Stop> {
+    let mut found = dict.get(key).ok()?;
+    if let Object::Reference(id) = found {
+        found = doc.objects.get(id)?;
+    }
+    Some(match found {
+        Object::Null => Stop::Null,
+        Object::Reference(_) => Stop::Reference,
+        _ => Stop::Value,
+    })
 }
 
 /// The tree's pages by ISO 32000-2's rules, each a page of its own, numbered,
@@ -1213,19 +1266,23 @@ fn inherited<'d>(
 }
 
 /// Each page lacking an attribute it inherits given it as written, in a copy:
-/// the rest stay as they are.
+/// the rest stay as they are. One PDFium's rules read otherwise than ISO
+/// 32000-2's, its own or inherited, is refused.
 fn pushed_down(bodies: &mut Bodies<'_>, table: &[Listed<'_>]) -> Result<(), Error> {
     for (page, listed) in table.iter().enumerate() {
         let Some(body) = bodies.get_mut(&listed.id) else {
             continue;
         };
         for (at, key) in INHERITED.into_iter().enumerate() {
-            let Some(held) = listed.up[at].filter(|_| !listed.own[at]) else {
+            let Some(held) = listed.up[at] else {
                 continue;
             };
-            if held.nulled {
+            if held.nulled || held.chained {
                 let attribute = key;
                 return Err(Error::PageTree(PageTree::Attribute { page, attribute }));
+            }
+            if listed.own[at] {
+                continue;
             }
             if held.holder.is_none() {
                 return Err(Error::PageTree(PageTree::DirectNode { page }));

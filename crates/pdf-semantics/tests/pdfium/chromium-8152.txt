@@ -214,6 +214,19 @@ pages-rotate-null-over-inherited	count 1 : 3 200 0 ; null ; null
 pages-rotate-names-nothing-over-inherited	count 1 : 200 3 1 ; null ; null
 pages-rotate-name-over-inherited	count 1 : 3 200 0 ; null ; null
 pages-user-unit-not-applied	count 1 : 3 200 0 ; null ; null
+pages-kid-by-a-loop-of-references	count 3 : 3 200 0 ; null ; 5 200 0 ; null ; null
+pages-catalog-pages-by-a-loop-of-references	count 0 : null ; null
+pages-count-by-a-loop-of-references	count 3 : 3 200 0 ; 4 200 0 ; 5 200 0 ; null ; null
+pages-parent-by-a-loop-of-references	count 1 : 612 792 0 ; null ; null
+pages-box-by-a-loop-over-inherited	count 1 : 612 792 0 ; null ; null
+pages-rotate-by-a-loop-over-inherited	count 1 : 3 200 0 ; null ; null
+pages-crop-by-a-chain-over-inherited	count 1 : 3 200 0 ; null ; null
+pages-crop-by-reference	count 1 : 1 100 0 ; null ; null
+pages-rotate-by-a-chain-over-inherited	count 1 : 200 3 1 ; null ; null
+pages-rotate-by-a-chain-of-three-over-inherited	count 1 : 3 200 0 ; null ; null
+pages-rotate-a-string-over-inherited	count 1 : 3 200 0 ; null ; null
+pages-box-element-by-a-loop	count 1 : 612 792 0 ; null ; null
+pages-type-by-a-loop-of-references	count 1 : null ; null ; null
 pages-depth-1024	count 1 : 3 200 0 ; null ; null
 pages-depth-1025	count 1 : null ; null ; null
 pages-depth-past-the-count	count 1 : 3 200 0 ; null ; null
@@ -225,13 +238,111 @@ outlines-absent	none
 outlines-nested-dest-action-color-style	bm depth 0 title Part%201 count -1 style 3 color 0.25 0.5 1 dest_page 0 ; bm depth 1 title Child%201.1 count 0 style 1 dest_page 1 ; bm depth 0 title Web%20Link count 0 style 2 act 3 uri https://example.org/doc
 outlines-missing-title-and-bad-count	bm depth 0 title % count 0 style 0 ; bm depth 1 title Sub count 0 style 0 dest_page 0 act 1 ; bm depth 0 title Leaf count 5 style 0
 outlines-sibling-cycle	bm depth 0 title First count 0 style 0 ; bm depth 0 title Second count 0 style 0
+outlines-title-by-reference	bm depth 0 title By%20reference count 0 style 0
+outlines-title-by-a-chain	bm depth 0 title % count 0 style 0
+outlines-title-a-name	bm depth 0 title % count 0 style 0
+outlines-title-null	bm depth 0 title % count 0 style 0
+outlines-title-dangling	bm depth 0 title % count 0 style 0
+outlines-count-by-reference	bm depth 0 title T count -4 style 0
+outlines-count-by-a-chain	bm depth 0 title T count 0 style 0
+outlines-count-a-real	bm depth 0 title T count 2 style 0
+outlines-count-a-string	bm depth 0 title T count 0 style 0
+outlines-flags-by-reference	bm depth 0 title T count 0 style 2
+outlines-flags-by-a-chain	bm depth 0 title T count 0 style 0
+outlines-flags-a-real	bm depth 0 title T count 0 style 3
+outlines-flags-a-name	bm depth 0 title T count 0 style 0
+outlines-color-by-reference	bm depth 0 title T count 0 style 0 color 0 0.5 1
+outlines-color-by-a-chain	bm depth 0 title T count 0 style 0
+outlines-color-four-numbers	bm depth 0 title T count 0 style 0
+outlines-dest-by-reference	bm depth 0 title T count 0 style 0 dest_page 0
+outlines-dest-by-a-chain	bm depth 0 title T count 0 style 0
+outlines-action-by-a-chain	bm depth 0 title T count 0 style 0 act 3 uri https://example.org/a
+outlines-action-by-a-chain-of-three	bm depth 0 title T count 0 style 0
+outlines-action-uri-by-reference	bm depth 0 title T count 0 style 0 act 3 uri https://example.org/r
+outlines-action-uri-by-a-chain	bm depth 0 title T count 0 style 0 act 3
+outlines-action-type-by-reference	bm depth 0 title T count 0 style 0 act 0
+outlines-first-by-a-chain	bm depth 0 title Through%20a%20chain count 0 style 0
+outlines-first-by-a-chain-of-three	none
+outlines-next-by-a-chain	bm depth 0 title First count 0 style 0 ; bm depth 0 title Second count 0 style 0
+outlines-next-by-a-chain-of-three	bm depth 0 title First count 0 style 0
+outlines-next-by-a-loop-of-references	bm depth 0 title First count 0 style 0
+outlines-outlines-by-a-chain	bm depth 0 title Under%20a%20chained%20root count 0 style 0
 labels-absent	count 2 : null ; null ; null
 labels-styles-roman-alpha-decimal-prefix	count 7 : i ; ii ; Ch-10 ; Ch-11 ; Z ; AA ; Cover ; null
 labels-missing-zero-and-negative-key	count 4 : III ; IV ; IV ; V ; null
 labels-zero-start-and-high-caps	count 8 : 0 ; % ; % ; X ; MMMCMXCIX ; MMMM ; % ; I ; null
+labels-page-labels-by-a-chain	count 3 : I ; II ; III ; null
+labels-page-labels-by-a-chain-of-three	count 3 : null ; null ; null ; null
+labels-range-by-reference	count 3 : a ; b ; c ; null
+labels-range-by-a-chain	count 3 : a ; b ; c ; null
+labels-range-by-a-chain-of-three	count 3 : 1 ; 2 ; 3 ; null
+labels-style-by-reference	count 3 : I ; II ; III ; null
+labels-style-by-a-chain	count 3 : % ; % ; % ; null
+labels-style-a-string	count 3 : I ; II ; III ; null
+labels-prefix-by-reference	count 3 : p-1 ; p-2 ; p-3 ; null
+labels-prefix-by-a-chain	count 3 : 1 ; 2 ; 3 ; null
+labels-prefix-a-name	count 3 : Pre1 ; Pre2 ; Pre3 ; null
+labels-prefix-a-number	count 3 : 1 ; 2 ; 3 ; null
+labels-prefix-null	count 3 : 1 ; 2 ; 3 ; null
+labels-start-by-reference	count 3 : 5 ; 6 ; 7 ; null
+labels-start-by-a-chain	count 3 : 0 ; 1 ; 2 ; null
+labels-start-a-real	count 3 : 2 ; 3 ; 4 ; null
+labels-start-a-string	count 3 : 0 ; 1 ; 2 ; null
+labels-start-null	count 3 : 0 ; 1 ; 2 ; null
 attachments-absent	none
 attachments-uf-desc-subtype-relationship	att 0 name unicode.txt desc Readme%20note sub text/plain rel Source data hello ; att 1 name data.xml desc % sub % rel Data data unreadable
 attachments-fallback-dos-and-missing-ef	att 0 name OLD.DAT desc % sub % rel % data xyz ; att 1 name external.bin desc No%20stream sub % rel % data unreadable
+attachments-uf-by-reference	att 0 name by-reference.txt desc % sub text/plain rel % data hello
+attachments-uf-by-a-chain	att 0 name plain.txt desc % sub text/plain rel % data hello
+attachments-uf-a-name	att 0 name plain.txt desc % sub text/plain rel % data hello
+attachments-f-by-a-chain	att 0 name DOS.TXT desc % sub text/plain rel % data hello
+attachments-desc-by-reference	att 0 name a.txt desc % sub text/plain rel % data hello
+attachments-desc-a-name	att 0 name a.txt desc % sub text/plain rel % data hello
+attachments-ef-by-reference	att 0 name a.txt desc % sub text/plain rel % data hello
+attachments-ef-by-a-chain	att 0 name a.txt desc % sub text/plain rel % data hello
+attachments-ef-by-a-chain-of-three	att 0 name a.txt desc % sub % rel % data unreadable
+attachments-ef-stream-by-a-chain	att 0 name a.txt desc % sub % rel % data unreadable
+attachments-subtype-by-reference	att 0 name a.txt desc % sub % rel % data hello
+attachments-subtype-a-string	att 0 name a.txt desc % sub % rel % data hello
+attachments-relationship-by-reference	att 0 name a.txt desc % sub text/plain rel % data hello
+attachments-relationship-a-string	att 0 name a.txt desc % sub text/plain rel % data hello
 viewer-defaults	scaling 1 copies 1 duplex 0 range none lang %
 viewer-print-duplex-direction-lang	scaling 0 copies 4 duplex 2 range 1,3,5,7 Direction R2L NonFullScreenPageMode UseOutlines ViewArea TrimBox PrintArea BleedBox lang fr-CA
 viewer-invalid-types-and-appdefault	scaling 1 copies -3 duplex 1 range none lang %
+viewer-copies-by-reference	scaling 1 copies 3 duplex 0 range none lang %
+viewer-copies-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-dangling	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-damaged	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-real	scaling 1 copies 3 duplex 0 range none lang %
+viewer-copies-true	scaling 1 copies 1 duplex 0 range none lang %
+viewer-copies-name	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-null	scaling 1 copies 0 duplex 0 range none lang %
+viewer-copies-absent	scaling 1 copies 0 duplex 1 range none lang %
+viewer-preferences-by-reference	scaling 1 copies 2 duplex 0 range none lang %
+viewer-preferences-chain-of-two	scaling 1 copies 2 duplex 0 range none lang %
+viewer-preferences-chain-of-three	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-loop	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-stream	scaling 0 copies 2 duplex 0 range none lang %
+viewer-preferences-stream-chained	scaling 0 copies 2 duplex 0 range none lang %
+viewer-preferences-damaged	scaling 1 copies 1 duplex 0 range none lang %
+viewer-preferences-array	scaling 1 copies 1 duplex 0 range none lang %
+viewer-scaling-string	scaling 0 copies 0 duplex 0 range none lang %
+viewer-scaling-by-reference	scaling 0 copies 0 duplex 0 range none lang %
+viewer-scaling-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-duplex-string	scaling 1 copies 0 duplex 1 range none lang %
+viewer-duplex-by-reference	scaling 1 copies 0 duplex 3 range none lang %
+viewer-duplex-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-direction-by-reference	scaling 1 copies 0 duplex 0 range none lang %
+viewer-direction-string	scaling 1 copies 0 duplex 0 range none lang %
+viewer-view-area-by-reference	scaling 1 copies 0 duplex 0 range none lang %
+viewer-non-full-screen-by-reference	scaling 1 copies 0 duplex 0 range none lang %
+viewer-range-by-reference	scaling 1 copies 0 duplex 0 range 2,4 lang %
+viewer-range-chained	scaling 1 copies 0 duplex 0 range none lang %
+viewer-range-element-by-reference	scaling 1 copies 0 duplex 0 range 1,3 lang %
+viewer-range-element-chained	scaling 1 copies 0 duplex 0 range 1,0 lang %
+viewer-range-element-real	scaling 1 copies 0 duplex 0 range 1,2 lang %
+viewer-range-element-name	scaling 1 copies 0 duplex 0 range 0,2 lang %
+viewer-lang-by-reference	scaling 1 copies 1 duplex 0 range none lang de
+viewer-lang-chained	scaling 1 copies 1 duplex 0 range none lang %
+viewer-lang-name	scaling 1 copies 1 duplex 0 range none lang fr
+viewer-lang-true	scaling 1 copies 1 duplex 0 range none lang %

@@ -37,7 +37,9 @@
 //! a page holds is borrowed from what the resolver keeps.
 //!
 //! An object that doesn't read for the file's damage ([`Why::Damaged`]) is
-//! one that isn't there, told as [`Fault::Damaged`]. One that doesn't read
+//! one that isn't there, told as [`Fault::Damaged`], and so is a chain of
+//! references that comes back to one it has passed, told as
+//! [`Fault::ReferenceLoop`]. One that doesn't read
 //! for the reader's own reason fails the walk ([`Error::Unreadable`]), never
 //! read as none: past the reading's bounds ([`Why::Bounds`]) or a cap it
 //! reads under ([`Why::Capped`]), in an object stream through a filter the
@@ -92,14 +94,16 @@ use std::iter::FusedIterator;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Triage, Unreadable, Value};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Value};
 
 use crate::fault::Fault;
 use crate::limits::Caps;
 use crate::phases::phase;
-use crate::{HOPS, too_long};
+use crate::{ByRef, Lost, telling};
 
 /// PDFium's cap on what it counts: past this, a file's page count is none.
 /// The root's or a node's `/Count` is counted by if it's positive and under.
@@ -931,7 +935,7 @@ enum Reached<'o> {
     Object(&'o Object, Option<ObjectId>),
     /// A reference to an object the file hasn't.
     Nothing,
-    /// An object that doesn't read, said.
+    /// An object that doesn't read, or a loop of references, said.
     Damaged,
 }
 
@@ -1000,40 +1004,45 @@ impl<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, 'r, R, S> {
         if self.pdfium { pdfium } else { HOPS }
     }
 
-    /// `written`, through up to `hops` references. By PDFium's rules a reference
-    /// past them is what's found, and by ISO's it's a chain too long, an error.
+    /// `written`, through up to `hops` references. By ISO's rules that's its
+    /// chain ([`access::follow_with`]), a chain past them an error; by
+    /// PDFium's, a reference at a time ([`access::resolve_with`]), and a
+    /// reference past them is what's found. An object that doesn't read for
+    /// the file's damage, or a chain that comes back to a reference it has
+    /// passed, is lost, and said.
     fn reach(&mut self, written: &'o Object, hops: usize) -> Result<Reached<'o>, Error> {
-        let (mut at, mut last, mut followed) = (written, None, 0);
-        while let Value::Ref(id) = at.value() {
-            if followed == hops {
-                if self.pdfium {
-                    break;
+        let mut sink = Lost::new(&mut *self.sink);
+        if !self.pdfium {
+            let reached =
+                access::follow_with(ByRef(&self.objects), written, self.object, hops, &mut sink)?;
+            return Ok(match reached {
+                Some(reached) => {
+                    let last = (reached.hops > 0).then_some(reached.owner).flatten();
+                    Reached::Object(reached.object, last)
                 }
-                return Err(too_long(*id).into());
-            }
-            followed += 1;
-            last = Some(*id);
-            match self.objects.resolve(*id).map_err(Unreadable::triage) {
-                Ok(Some(object)) => at = object,
-                Ok(None) => return Ok(Reached::Nothing),
-                Err(Triage::Damaged(_)) => {
-                    self.say(at.at(), Fault::Damaged { id: *id });
-                    return Ok(Reached::Damaged);
-                }
-                Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
-                    return Err(unreadable.into());
-                }
-            }
+                None if sink.lost => Reached::Damaged,
+                None => Reached::Nothing,
+            });
         }
-        if followed > 1 && !self.pdfium {
-            self.say(written.at(), Fault::PageTreeChain);
+        let (mut at, mut owner, mut last) = (written, self.object, None);
+        for _ in 0..hops {
+            let Some(id) = at.as_reference() else {
+                break;
+            };
+            match access::resolve_with(&self.objects, id, owner, at.at(), &mut sink)? {
+                Some(object) => (at, owner, last) = (object, Some(id), Some(id)),
+                None if sink.lost => return Ok(Reached::Damaged),
+                None => return Ok(Reached::Nothing),
+            }
         }
         Ok(Reached::Object(at, last))
     }
 
-    /// The entry `key` of `dict`, as written and as it reads: none where it's
-    /// missing, names nothing or doesn't read. By ISO's rules null is absent
-    /// too; by PDFium's it's found, and stops a climb up `/Parent`.
+    /// The entry `key` of `dict`, as written and as it reads
+    /// ([`access::entry_for_with`]: by ISO's rules its chain, by PDFium's
+    /// one reference, a second the value found): none where it's missing,
+    /// names nothing or doesn't read. By ISO's rules null is absent too; by
+    /// PDFium's it's found, and stops a climb up `/Parent`.
     fn found(
         &mut self,
         dict: &'o Dict,
@@ -1042,11 +1051,24 @@ impl<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, 'r, R, S> {
         let Some(written) = dict.get(key) else {
             return Ok(None);
         };
-        let hops = self.hops(1);
-        Ok(match self.reach(written, hops)? {
-            Reached::Object(value, _) if self.pdfium || !value.is_null() => Some((written, value)),
-            _ => None,
-        })
+        let rules = if self.pdfium {
+            Rules::Pdfium
+        } else {
+            Rules::Iso
+        };
+        let mut sink = telling(&mut *self.sink, None);
+        let found = access::entry_for_with(
+            ByRef(&self.objects),
+            dict,
+            self.object,
+            key,
+            rules,
+            HOPS,
+            &mut sink,
+        )?;
+        Ok(found
+            .filter(|found| self.pdfium || !found.object.is_null())
+            .map(|found| (written, found.object)))
     }
 
     /// A node's kids: none when its `/Kids` isn't an array.

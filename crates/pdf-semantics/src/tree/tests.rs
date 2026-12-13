@@ -14,8 +14,9 @@ use pdf_structure::source::Document;
 
 use super::*;
 use crate::catalog;
-use crate::follow;
 use crate::lim::{Lim, names, numbers};
+use crate::reached;
+use pdf_objects::limits::HOPS;
 
 /// Keeps what it's told.
 #[derive(Default)]
@@ -1350,10 +1351,10 @@ fn a_chain_of_references_too_long_ends_the_walk() {
         objects
     };
     let root = Object::reference(1);
-    let at = chain(31);
+    let at = chain(32);
     let mut walk = names(&at, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.next().unwrap().unwrap().0, b"a");
-    let past = chain(32);
+    let past = chain(33);
     let mut walk = names(&past, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.next().unwrap().unwrap_err().why, Why::Capped);
     assert!(walk.next().is_none());
@@ -1368,10 +1369,7 @@ fn a_chain_of_references_too_long_ends_the_walk() {
     assert_eq!(failed.why, Why::Capped);
     assert_eq!(
         failed.to_string(),
-        format!(
-            "{} 0 R is past 32 references, or in a loop of them",
-            failed.id.number
-        )
+        format!("{} 0 R is past a chain of 32 references", failed.id.number)
     );
 }
 
@@ -1478,23 +1476,44 @@ fn follow_goes_through_references_to_a_value() {
         Object::reference(5),
     );
     let (six, null) = (Object::from(6), Object::null());
-    let integer = |value| follow(resolve, value).map(|o| o.and_then(Object::as_integer));
+    let mut told = Vec::new();
+    let mut integer = |value| {
+        let read = reached(&resolve, value, None, &mut told);
+        read.map(|o| o.and_then(|(o, _)| o.as_integer()))
+    };
     assert_eq!(integer(&one), Ok(Some(5)));
     assert_eq!(integer(&two), Ok(Some(5)));
     assert_eq!(integer(&six), Ok(Some(6)));
     assert_eq!(integer(&null), Ok(None));
     assert_eq!(integer(&three), Ok(None));
     assert_eq!(integer(&four), Ok(None));
-    assert_eq!(integer(&five).unwrap_err().why, Why::Capped);
-    assert_eq!(follow(resolve, &null), Ok(None), "not the null object");
-    assert_eq!(follow(resolve, &three), Ok(None), "nor one it leads to");
+    // A loop is none, and told; a chain past `HOPS` the cap's error.
+    assert_eq!(integer(&five), Ok(None));
+    let looped = Fault::ReferenceLoop {
+        id: ObjectId::new(4, 0),
+    };
+    assert_eq!(
+        told.iter().map(|(_, fault)| *fault).collect::<Vec<_>>(),
+        [looped]
+    );
+    // Object `n + 1` a reference to object `n`, and object 1 the value.
+    let chain: Vec<String> = (1..=HOPS).map(|n| format!("{n} 0 R")).collect();
+    let mut chain: Vec<&str> = chain.iter().map(String::as_str).collect();
+    chain.insert(0, "5");
+    let long = file(&chain);
+    let at = |n: usize| Object::reference(u32::try_from(n).unwrap());
+    let (first, past) = (at(HOPS), at(HOPS + 1));
+    let read = reached(&&long, &first, None, &mut ());
+    assert_eq!(
+        read.map(|o| o.and_then(|(o, _)| o.as_integer())),
+        Ok(Some(5))
+    );
+    let read = reached(&&long, &past, None, &mut ());
+    assert_eq!(read.unwrap_err().why, Why::Capped);
 
     let saying = Saying::new(&objects, &[(1, Why::Locked)]);
-    let reached = follow(&saying, &two).unwrap_err();
-    assert_eq!(
-        (reached.id, reached.why),
-        (ObjectId::new(1, 0), Why::Locked)
-    );
+    let read = reached(&&saying, &two, None, &mut ()).unwrap_err();
+    assert_eq!((read.id, read.why), (ObjectId::new(1, 0), Why::Locked));
 }
 
 #[test]

@@ -8,9 +8,13 @@
 //! Each entry is read as Table 349 types it: a text string decoded
 //! (7.9.2.2) by the [`Rules`] given, as pdf-objects'
 //! [`decode_str`](pdf_objects::text::decode_str) decodes it, a date read
-//! from its text ([`Date::read`]), and `/Trapped` a name. One that's absent
-//! or null is none. One of another type is told and read as none, and a
-//! date that doesn't read is told and kept as its text ([`Dated::Text`]).
+//! from its text ([`Date::read`]), and `/Trapped` a name. By ISO's rules each
+//! is read through its chain of references; by PDFium's as its getters read
+//! them (`FPDF_GetMetaText`'s `GetUnicodeTextFor`): text through one
+//! reference, a name taken for text, and a name where it's written, the
+//! dictionary itself through two. One that's absent or null is none. One of
+//! another type is told and read as none, and a date that doesn't read is
+//! told and kept as its text ([`Dated::Text`]).
 //! Entries other than Table 349's, which 14.3.3 has as text strings too,
 //! aren't read: they're the dictionary's, for a caller to read.
 //!
@@ -46,12 +50,15 @@
 
 use std::fmt;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, Why, dict, text};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, dict};
 
 use crate::date::Date;
 use crate::fault::Fault;
+use crate::{ByRef, Entries};
 
 #[cfg(test)]
 mod tests;
@@ -134,52 +141,50 @@ pub enum Trapped {
 /// [`Fault::InfoTrapped`]), and a date that doesn't read
 /// ([`Fault::InfoDate`]). What's read is the same whatever the sink.
 ///
-/// An object that doesn't read ([`Why::Damaged`]) is one that isn't there,
-/// told as [`Fault::Damaged`]. A string the reader gave as ciphertext, in a
-/// file no password opened, isn't read as no entry: it fails the read, as
-/// an object that takes a password does.
+/// An object that doesn't read ([`Why::Damaged`](pdf_objects::Why::Damaged))
+/// is one that isn't there, told as [`Fault::Damaged`], and so is a loop of
+/// references, told as [`Fault::ReferenceLoop`]. A string the reader gave
+/// as ciphertext, in a file no password opened, isn't read as no entry: it
+/// fails the read, as an object that takes a password does.
 ///
 /// # Errors
 ///
 /// An [`Unreadable`], and nothing read, where an object on the way is past
 /// a cap the reader reads under, takes a password, or wasn't given by the
 /// source, as `objects` say, or a chain of references is too long to
-/// follow ([`Why::Capped`]); and of [`Why::Locked`] for a string the reader
-/// gave as ciphertext, in the object that holds it.
+/// follow ([`Why::Capped`](pdf_objects::Why::Capped)); and of
+/// [`Why::Locked`](pdf_objects::Why::Locked) for a string the reader gave as
+/// ciphertext, in the object that holds it.
 pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     info: &'o Object,
     rules: Rules,
     sink: &mut S,
 ) -> Result<Option<Info>, Unreadable> {
-    let mut read = Read {
+    let mut read = Entries {
         objects,
         rules,
         sink,
     };
-    let (dict, id) = match read.reached(info, None)? {
-        Some((object, id)) => match object.value() {
-            Value::Dict(dict) => (dict, id),
-            _ => {
-                read.say(Place::new(id, object.at()), Fault::InfoNotDictionary);
-                return Ok(None);
-            }
-        },
-        None => return Ok(None),
+    // A dictionary as `GetDictFor` reads the trailer's `/Info` by PDFium's
+    // rules: through two references, or a stream's.
+    let Some((dict, id)) = read.dict_of(info, None, Fault::InfoNotDictionary)? else {
+        return Ok(None);
     };
-    let mut text = |key: &'static str| match dict.get(key.as_bytes()) {
-        Some(value) => Ok(read.text(value, id, key)?.map(|(text, _)| text)),
-        None => Ok(None),
-    };
+    let mut text = |key: &'static str| read.text(dict, id, key, Fault::InfoNotText { key });
     let (title, author, subject) = (text("Title")?, text("Author")?, text("Subject")?);
     let (keywords, creator, producer) = (text("Keywords")?, text("Creator")?, text("Producer")?);
-    let mut dated = |key: &'static str| match dict.get(key.as_bytes()) {
-        Some(value) => read.dated(value, id, key),
-        None => Ok(None),
-    };
+    let mut dated = |key: &'static str| dated(&mut read, dict, id, key);
     let (created, modified) = (dated("CreationDate")?, dated("ModDate")?);
-    let trapped = match dict.get(b"Trapped") {
-        Some(value) => read.trapped(value, id)?,
+    let trapped = match read.name(dict, id, "Trapped", Fault::InfoTrapped)? {
+        Some(b"True") => Some(Trapped::True),
+        Some(b"False") => Some(Trapped::False),
+        Some(b"Unknown") => Some(Trapped::Unknown),
+        Some(_) => {
+            let at = dict.get(b"Trapped").and_then(Object::at);
+            say(read.sink, Place::new(id, at), Fault::InfoTrapped);
+            None
+        }
         None => None,
     };
     Ok(Some(Info {
@@ -195,101 +200,50 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     }))
 }
 
-/// A read of one dictionary: what gives its objects, how its text strings
-/// are decoded, and where what departs is told.
-struct Read<'s, R, S: ?Sized> {
-    objects: R,
-    rules: Rules,
-    sink: &'s mut S,
+/// The date `key` of `dict`, in `within`: its text (`GetUnicodeTextFor` by
+/// PDFium's rules) read as one, or kept where it doesn't read, which is
+/// told.
+fn dated<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    read: &mut Entries<'_, R, S>,
+    dict: &'o Dict,
+    within: Option<ObjectId>,
+    key: &'static str,
+) -> Result<Option<Dated>, Unreadable> {
+    let Some(text) = read.text(dict, within, key, Fault::InfoNotText { key })? else {
+        return Ok(None);
+    };
+    Ok(Some(match Date::read(&text) {
+        Ok(date) => Dated::Date(date),
+        Err(error) => {
+            // Told in the object that holds the string, where it's by
+            // reference: found again, quietly, as the read found it.
+            let objects = ByRef(&read.objects);
+            let found = access::entry_for_with(
+                objects,
+                dict,
+                within,
+                key.as_bytes(),
+                read.rules,
+                HOPS,
+                &mut (),
+            );
+            let (owner, at) = match found {
+                Ok(Some(found)) => (found.owner, found.object.at()),
+                _ => (within, dict.get(key.as_bytes()).and_then(Object::at)),
+            };
+            say(
+                read.sink,
+                Place::new(owner, at),
+                Fault::InfoDate { key, error },
+            );
+            Dated::Text(text)
+        }
+    }))
 }
 
-impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Read<'_, R, S> {
-    /// `value`, written in object `within`, followed: what it comes to and
-    /// the numbered object that is, `within` where it's written in place;
-    /// none for null, a reference to nothing, or an object that doesn't read,
-    /// which is told.
-    fn reached(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-        crate::reached(&self.objects, value, within, &mut *self.sink)
-    }
-
-    /// The text string `value` is, under `key` of a dictionary in object
-    /// `within`, decoded, and where it's written; none where it isn't one,
-    /// which is told.
-    fn text(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-        key: &'static str,
-    ) -> Result<Option<(String, Place)>, Unreadable> {
-        let Some((object, id)) = self.reached(value, within)? else {
-            return Ok(None);
-        };
-        let place = Place::new(id, object.at());
-        let text = match object.value() {
-            Value::String(Str::Bytes(bytes), _) => text::decode_str(bytes, self.rules),
-            Value::String(Str::Encrypted(_), _) => {
-                let id = id.unwrap_or(ObjectId::new(0, 0));
-                let message = format!("{id} R holds /{key} as ciphertext: it takes a password");
-                return Err(Unreadable::new(id, Why::Locked, message));
-            }
-            _ => {
-                self.say(place, Fault::InfoNotText { key });
-                return Ok(None);
-            }
-        };
-        Ok(Some((text, place)))
-    }
-
-    /// The date `value` is, under `key`: its text read as one, or kept where
-    /// it doesn't read, which is told.
-    fn dated(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-        key: &'static str,
-    ) -> Result<Option<Dated>, Unreadable> {
-        let Some((text, place)) = self.text(value, within, key)? else {
-            return Ok(None);
-        };
-        Ok(Some(match Date::read(&text) {
-            Ok(date) => Dated::Date(date),
-            Err(error) => {
-                self.say(place, Fault::InfoDate { key, error });
-                Dated::Text(text)
-            }
-        }))
-    }
-
-    /// What `/Trapped`, `value`, names; none where it's no name of Table
-    /// 349's, which is told.
-    fn trapped(
-        &mut self,
-        value: &'o Object,
-        within: Option<ObjectId>,
-    ) -> Result<Option<Trapped>, Unreadable> {
-        let Some((object, id)) = self.reached(value, within)? else {
-            return Ok(None);
-        };
-        let trapped = match object.as_name() {
-            Some(b"True") => Trapped::True,
-            Some(b"False") => Trapped::False,
-            Some(b"Unknown") => Trapped::Unknown,
-            _ => {
-                self.say(Place::new(id, object.at()), Fault::InfoTrapped);
-                return Ok(None);
-            }
-        };
-        Ok(Some(trapped))
-    }
-
-    fn say(&mut self, place: Place, fault: Fault) {
-        if self.sink.wants() {
-            self.sink.fault(place, fault);
-        }
+fn say<S: Sink<Fault> + ?Sized>(sink: &mut S, place: Place, fault: Fault) {
+    if sink.wants() {
+        sink.fault(place, fault);
     }
 }
 

@@ -6,11 +6,12 @@
 
 use std::collections::BTreeMap;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
-    Dict, Object, ObjectId, Resolve, Unreadable, Value, Why, WithStreams, dict, resolve_fn,
+    Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, Why, WithStreams, dict, resolve_fn,
     serialize,
 };
 
@@ -25,7 +26,7 @@ use crate::pages::{Error, Inheritable, Origin, Page, Pages, PdfBox};
 use crate::tree;
 use crate::viewer;
 use crate::xmp::{self, Claims, WriteError, XmpWhy, metadata_stream};
-use crate::{Fault, FaultKind, HOPS, catalog, follow};
+use crate::{Fault, FaultKind, HOPS, Lost, catalog};
 
 /// How many values of an input are read as objects.
 const OBJECTS: usize = 4096;
@@ -254,9 +255,10 @@ impl<'o, R: Resolve<'o> + Copy> Plain<'o, R> {
                 self.out.whole = false;
                 break;
             };
-            let read = match follow(self.objects, key) {
-                Ok(read) => read,
-                Err(unreadable) if unreadable.why == Why::Damaged => None,
+            // An object the file damaged, or a loop, is none, as the walk
+            // reads it.
+            let read = match access::follow_non_null(self.objects, key, HOPS) {
+                Ok(read) => read.map(|read| read.object),
                 Err(unreadable) => {
                     self.failed(&unreadable);
                     return false;
@@ -299,8 +301,15 @@ impl<'o, R: Resolve<'o> + Copy> Plain<'o, R> {
             Kind::Names => b"Names",
             Kind::Numbers => b"Nums",
         };
+        // Held where it reads as something, doesn't read, or is lost on the
+        // way, for the walk's own read of it to say so.
         let held = |key: &[u8]| {
-            (node.get(key)).is_some_and(|o| !matches!(follow(self.objects, o), Ok(None)))
+            node.get(key).is_some_and(|o| {
+                let mut quiet = ();
+                let mut lost = Lost::new(&mut quiet);
+                let read = access::follow_non_null_with(self.objects, o, None, HOPS, &mut lost);
+                !matches!(read, Ok(None)) || lost.lost
+            })
         };
         match (held(b"Kids"), held(key)) {
             (false, false) => self.shapes[0] += 1,
@@ -479,7 +488,12 @@ fn written_back(walk: &Walked, kind: Kind) {
 /// and its structure tree's `/ParentTree` and `/IDTree`, each with the kind
 /// it is. An object that doesn't read has none.
 fn roots<'o, R: Resolve<'o> + Copy>(objects: R, catalog: &'o Dict) -> Vec<(Kind, &'o Object)> {
-    let dict = |value: &'o Object| follow(objects, value).ok().flatten()?.as_dict();
+    let dict = |value: &'o Object| {
+        let read = access::follow_non_null(objects, value, HOPS)
+            .ok()
+            .flatten()?;
+        read.object.as_dict()
+    };
     let entry = |dictionary: &'o Dict, key: &[u8]| dictionary.get(key);
     let mut roots = Vec::new();
     if let Some(trees) = entry(catalog, b"Names").and_then(dict) {
@@ -718,8 +732,9 @@ pub type Informed = Result<Option<Info>, Why>;
 /// - a date kept as its text is one that doesn't read, told at its key, and
 ///   a date told is one kept as its text; an entry told as no text string,
 ///   and a `/Trapped` told as no name of the three, are none;
-/// - and by PDFium's rules, which decode text otherwise, the same entries
-///   are there, and it fails alike.
+/// - and a text string written in place, in a dictionary each rules read,
+///   is there by both, though PDFium's decode it otherwise, follow one
+///   reference where ISO's follow a chain, and take a name for text.
 fn an_info<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) -> [Informed; 2] {
     let read = |rules| {
         let mut kept = Kept::default();
@@ -769,23 +784,40 @@ fn an_info<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) -> [Informe
         read.map_err(|unreadable| unreadable.why)
     };
     let [iso, pdfium] = [read(Rules::Iso), read(Rules::Pdfium)];
-    let there = |read: &Informed| {
-        read.clone().map(|info| {
-            info.map(|info| {
-                let texts = [
-                    &info.title,
-                    &info.author,
-                    &info.subject,
-                    &info.keywords,
-                    &info.creator,
-                    &info.producer,
-                ];
-                let dates = [info.created.is_some(), info.modified.is_some()];
-                (texts.map(Option::is_some), dates, info.trapped)
-            })
-        })
-    };
-    assert_eq!(there(&iso), there(&pdfium));
+    let held = access::follow_non_null(objects, value, HOPS).ok().flatten();
+    if let (Ok(Some(by_iso)), Ok(Some(by_pdfium)), Some(dict)) =
+        (&iso, &pdfium, held.and_then(|held| held.object.as_dict()))
+    {
+        let texts = |info: &Info| {
+            [
+                info.title.is_some(),
+                info.author.is_some(),
+                info.subject.is_some(),
+                info.keywords.is_some(),
+                info.creator.is_some(),
+                info.producer.is_some(),
+                info.created.is_some(),
+                info.modified.is_some(),
+            ]
+        };
+        let keys = [
+            "Title",
+            "Author",
+            "Subject",
+            "Keywords",
+            "Creator",
+            "Producer",
+            "CreationDate",
+            "ModDate",
+        ];
+        let (iso, pdfium) = (texts(by_iso), texts(by_pdfium));
+        for (i, key) in keys.iter().enumerate() {
+            let written = dict.get(key.as_bytes()).map(Object::value);
+            if matches!(written, Some(Value::String(Str::Bytes(_), _))) {
+                assert!(iso[i] && pdfium[i], "{key}");
+            }
+        }
+    }
     [iso, pdfium]
 }
 

@@ -373,9 +373,11 @@ fn ours_viewer(bytes: &[u8]) -> String {
     let Ok(view) = viewer::read(&reading, cat, Rules::Pdfium, &mut ()) else {
         return "no-document".to_string();
     };
+    // `FPDF_VIEWERREF_GetNumCopies`: 1 with no preferences, and with them
+    // their `/NumCopies` as `GetIntegerFor` reads it, 0 where it's none.
+    let copies = (view.viewer_prefs.as_ref()).map_or(1, |vp| vp.num_copies.unwrap_or(0));
     let vp = view.viewer_prefs.unwrap_or_default();
     let scaling = i32::from(vp.print_scaling_enabled());
-    let copies = vp.effective_num_copies();
     let duplex = vp.duplex.map_or(0, viewer::Duplex::pdfium_code);
     let range = if vp.print_page_range.is_empty() {
         "none".to_string()
