@@ -3,11 +3,57 @@
 
 use std::borrow::Cow;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, WORK_BYTES};
-use pdf_objects::{Object, ObjectId, Resolve, Span, Stream, Streams, Triage, Unreadable, Why};
+use pdf_objects::{Object, ObjectId, Resolve, Rules, Span, Stream, Streams, Unreadable, Why};
 
 use crate::fault::Fault;
+
+/// What a fault of `pdf_objects::access` is told as here: a damaged object as
+/// [`Fault::Damaged`], a loop of references as [`Fault::Loop`], a reference to
+/// a reference as [`Fault::Chained`], and a value that is no value of the type
+/// read (another type, a number out of range, a stream read as a dictionary)
+/// as nothing, the reader telling its own fault for it. Every read of the crate
+/// that tells `access`' faults tells them through it.
+pub(crate) fn told(fault: access::Fault) -> Option<Fault> {
+    match fault {
+        access::Fault::Damaged { id } => Some(Fault::Damaged { id }),
+        access::Fault::Loop { .. } => Some(Fault::Loop),
+        access::Fault::Chained { .. } => Some(Fault::Chained),
+        access::Fault::WrongType | access::Fault::OutOfRange | access::Fault::StreamAsDict => None,
+        // A kind `access` gains is told nowhere until it's placed above,
+        // which the test over every kind asks for.
+        _ => None,
+    }
+}
+
+/// A sink as `access` tells it, its faults the crate's ([`told`]), each at the
+/// place `access` gives it, that keeps whether an object on the way was lost:
+/// damaged, or on a loop of references. It wants every fault, to know that,
+/// whatever its own sink wants, and gives its own sink those it wants.
+struct Lost<'s, S: ?Sized> {
+    sink: &'s mut S,
+    lost: bool,
+}
+
+impl<S: Sink<Fault> + ?Sized> Sink<access::Fault> for Lost<'_, S> {
+    fn fault(&mut self, at: Place, fault: access::Fault) {
+        self.lost |= matches!(
+            fault,
+            access::Fault::Damaged { .. } | access::Fault::Loop { .. }
+        );
+        if self.sink.wants()
+            && let Some(fault) = told(fault)
+        {
+            self.sink.fault(at, fault);
+        }
+    }
+
+    fn wants(&self) -> bool {
+        true
+    }
+}
 
 /// Outcome of following a chain of indirect object references.
 pub(crate) enum Reached<'o> {
@@ -47,12 +93,16 @@ impl Purse<'_> {
 }
 
 /// Follows indirect references starting from `written`, pushing resolved `ObjectId`s onto `path`,
-/// each lookup a visit spent from `purse`.
+/// each lookup a visit spent from `purse` and each reference taken by the read triage
+/// ([`access::resolve_with`]), a damaged object told and stopped at. Under [`Rules::Iso`] a chain
+/// of references is followed (7.3.10), as far as `path` and `max_depth` let it be; under PDFium's,
+/// its second reference is told as [`Fault::Chained`] and leads to nothing, as a function's
+/// reading stops at one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn through_refs<'o, R, S>(
     objects: &R,
     written: &'o Object,
-    stop_on_chain: bool,
+    rules: Rules,
     max_depth: usize,
     purse: &mut Purse<'_>,
     visits_told: &mut bool,
@@ -73,11 +123,9 @@ where
     let mut followed = 0_usize;
     while let Some(id) = object.as_reference() {
         followed += 1;
-        if followed == 2 {
+        if followed == 2 && rules != Rules::Iso {
             say(sink, path, object.at(), Fault::Chained);
-            if stop_on_chain {
-                return Ok(Reached::Nothing);
-            }
+            return Ok(Reached::Nothing);
         }
         if path.contains(&id) {
             say(sink, path, object.at(), Fault::Loop);
@@ -93,17 +141,15 @@ where
             }
             return Ok(Reached::Stopped);
         }
-        match objects.resolve(id).map_err(Unreadable::triage) {
-            Ok(Some(next)) => {
+        let mut lost = Lost { sink, lost: false };
+        let next = access::resolve_with(objects, id, path.last().copied(), object.at(), &mut lost)?;
+        match next {
+            Some(next) => {
                 path.push(id);
                 object = next;
             }
-            Ok(None) => return Ok(Reached::Nothing),
-            Err(Triage::Damaged(_)) => {
-                say(sink, path, object.at(), Fault::Damaged { id });
-                return Ok(Reached::Stopped);
-            }
-            Err(Triage::Limit(e) | Triage::Propagate(e)) => return Err(e),
+            None if lost.lost => return Ok(Reached::Stopped),
+            None => return Ok(Reached::Nothing),
         }
     }
     Ok(Reached::At(object))
@@ -177,4 +223,124 @@ pub(crate) fn decode_held<'a, S: Streams + ?Sized>(
         return Err(StreamDecodeErr::Limit);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use pdf_objects::access::FaultKind;
+    use pdf_objects::limits::Budget;
+
+    use super::*;
+
+    /// Every kind of `access`' faults is told as the crate's, or as nothing
+    /// where the reader tells its own.
+    #[test]
+    fn every_kind_of_access_fault_is_told_as_the_crates() {
+        let id = ObjectId::new(7, 0);
+        for &kind in FaultKind::ALL {
+            let (fault, crates) = match kind {
+                FaultKind::Damaged => (access::Fault::Damaged { id }, Some(Fault::Damaged { id })),
+                FaultKind::Chained => (access::Fault::Chained { id }, Some(Fault::Chained)),
+                FaultKind::Loop => (access::Fault::Loop { id }, Some(Fault::Loop)),
+                FaultKind::WrongType => (access::Fault::WrongType, None),
+                FaultKind::OutOfRange => (access::Fault::OutOfRange, None),
+                FaultKind::StreamAsDict => (access::Fault::StreamAsDict, None),
+                _ => panic!("{kind:?}: a kind of access' faults placed nowhere"),
+            };
+            assert_eq!(fault.kind(), kind);
+            assert_eq!(told(fault), crates, "{kind:?}");
+        }
+    }
+
+    /// Objects held in memory, object 9 damaged.
+    struct Held(BTreeMap<ObjectId, Object>);
+
+    impl<'o> Resolve<'o> for &'o Held {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            if id.number == 9 {
+                return Err(Unreadable::new(id, Why::Damaged, "damaged"));
+            }
+            Ok(self.0.get(&id))
+        }
+    }
+
+    /// What a walk led to, whether it stopped, the faults told and its path.
+    type Walked<'o> = (Option<&'o Object>, bool, Vec<(Place, Fault)>, Vec<ObjectId>);
+
+    /// What `written` leads to under `rules`, the faults told and the path.
+    fn through<'o>(objects: &'o Held, written: &'o Object, rules: Rules) -> Walked<'o> {
+        let (mut budget, mut told, mut path) = (Budget::default(), false, Vec::new());
+        let mut faults = Vec::new();
+        let read = through_refs(
+            &objects,
+            written,
+            rules,
+            8,
+            &mut Purse::Work(&mut budget),
+            &mut told,
+            &mut path,
+            &mut faults,
+        )
+        .unwrap();
+        let (reached, stopped) = match read {
+            Reached::At(object) => (Some(object), false),
+            Reached::Nothing => (None, false),
+            Reached::Stopped => (None, true),
+        };
+        (reached, stopped, faults, path)
+    }
+
+    /// A chain of references is followed under ISO 32000-2's rules (7.3.10),
+    /// telling nothing; under PDFium's, its second reference is told as one to
+    /// a reference and leads to nothing, as a function's reading stops at one.
+    /// A damaged object is told where the reference to it is written, and
+    /// stops the walk; a reference to nothing leads to nothing, untold.
+    #[test]
+    fn a_chain_is_followed_by_iso_s_rules_and_stopped_at_by_pdfium_s() {
+        let id = |number| ObjectId::new(number, 0);
+        let objects = Held(
+            [
+                (id(5), Object::reference(6)),
+                (id(6), Object::reference(7)),
+                (id(7), Object::name("DeviceGray")),
+                (id(8), Object::reference(9)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let chain = Object::reference(5);
+        let (reached, _, faults, path) = through(&objects, &chain, Rules::Iso);
+        assert_eq!(reached, Some(&Object::name("DeviceGray")));
+        assert_eq!((faults, path), (Vec::new(), vec![id(5), id(6), id(7)]));
+        let (reached, stopped, faults, path) = through(&objects, &chain, Rules::Pdfium);
+        assert_eq!((reached, stopped), (None, false));
+        assert_eq!(faults, [(Place::new(Some(id(5)), None), Fault::Chained)]);
+        assert_eq!(path, [id(5)]);
+        let (one, to_damaged, to_nothing) = (
+            Object::reference(7),
+            Object::reference(9),
+            Object::reference(99),
+        );
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let (reached, _, faults, _) = through(&objects, &one, rules);
+            assert_eq!(
+                (reached, faults),
+                (Some(&Object::name("DeviceGray")), Vec::new())
+            );
+            let damaged = through(&objects, &to_damaged, rules);
+            let at = Place::new(None, None);
+            assert_eq!((damaged.0, damaged.1), (None, true), "{rules:?}");
+            assert_eq!(damaged.2, [(at, Fault::Damaged { id: id(9) })], "{rules:?}");
+            let nothing = through(&objects, &to_nothing, rules);
+            assert_eq!((nothing.0, nothing.1, nothing.2), (None, false, Vec::new()));
+        }
+        // Damage at a chain's end is told in the object that names it.
+        let to_chained_damage = Object::reference(8);
+        let damaged = through(&objects, &to_chained_damage, Rules::Iso);
+        let at = Place::new(Some(id(8)), None);
+        assert_eq!((damaged.0, damaged.1), (None, true));
+        assert_eq!(damaged.2, [(at, Fault::Damaged { id: id(9) })]);
+    }
 }

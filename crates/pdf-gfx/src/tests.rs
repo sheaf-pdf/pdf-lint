@@ -1776,7 +1776,14 @@ fn a_cid_font_s_glyphs_first_drawn_are_charged_what_s_kept_of_them() {
     let content = b"BT /F1 9 Tf <000100020001> Tj ET";
 
     let mut read = Budget::default();
-    let font = Font::read(store.as_streams(), &type0, &mut read, &mut ()).unwrap();
+    let font = Font::read(
+        store.as_streams(),
+        &type0,
+        Rules::Pdfium,
+        &mut read,
+        &mut (),
+    )
+    .unwrap();
     assert!(font.outlined());
     let mut first = HashSet::new();
     let mut drawn = Budget::default();
@@ -2248,7 +2255,14 @@ fn byte_codes_end_where_laid_out() {
             "Widths" => widths,
         };
         let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
-        let font = pdf_fonts::Font::read(store.as_streams(), &font, &mut budget, &mut ()).unwrap();
+        let font = pdf_fonts::Font::read(
+            store.as_streams(),
+            &font,
+            Rules::Pdfium,
+            &mut budget,
+            &mut (),
+        )
+        .unwrap();
         let byte_widths = font.byte_widths().expect("a simple font's codes are bytes");
         assert!((0..256u32).all(|c| byte_widths[c as usize].to_bits() == font.width(c).to_bits()));
         let size = match cases.next() % 4 {
@@ -2626,8 +2640,14 @@ fn canvas_text_box_wrapping_alignment_autosize_comb_and_custom_fonts() {
         "ToUnicode" => to_uni,
     };
     let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
-    let parsed_type0 =
-        pdf_fonts::Font::read(store2.as_streams(), &type0_dict, &mut budget, &mut ()).unwrap();
+    let parsed_type0 = pdf_fonts::Font::read(
+        store2.as_streams(),
+        &type0_dict,
+        Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     let encoder = FontEncoder::new(&parsed_type0);
     let cjk_laid = layout_text(
         &encoder,

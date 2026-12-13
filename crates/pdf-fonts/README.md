@@ -7,9 +7,9 @@ PDF font reader, page text extractor, Standard 14 font metrics, CMap interpreter
 ## Core Concepts
 
 - **Font parsing & character decoding (`Font`, `Fonts`, `FontScope`):**
-  - `Font::read` parses Type 1, MMType1, TrueType, Type 3, and Type 0 (CIDFont) dictionaries—including widths, encodings, `/Differences`, CMaps, `/ToUnicode` maps, and embedded font programs—using PDFium's rules.
+  - `Font::read` parses Type 1, MMType1, TrueType, Type 3, and Type 0 (CIDFont) dictionaries—including widths, encodings, `/Differences`, CMaps, `/ToUnicode` maps, and embedded font programs—by the rules it's given: ISO 32000-2's (`Rules::Iso`), each value through its chain of references and of the type the standard gives it, or PDFium's (`Rules::Pdfium`), each as the getter PDFium reads it with reads it.
   - `Font::codes` splits byte strings into character codes (`Codes`), exposing each code's CID (`cid`), advance width (`width`), vertical metrics (`vertical`), glyph bounding box (`glyph_box`, `char_box`), and Unicode text (`code_text`, `Font::text`). `Font::approx` (`FontApprox`) records whenever widths, heights, codes, or boxes had to be estimated. `Font::metrics` gives its ascent and descent held within its box, and `Font::descriptor_heights` its descriptor's `/Ascent` and `/Descent` as given, past the box, as PDFium as of chromium/8152 sets a form field's lines by them.
-  - `Fonts` caches parsed fonts across pages while charging stream/outline costs fairly against each page's budget, keeping none a budget cut short, and keeps a font's faults for a caller whose sink wants them (`Fonts::get_with`), telling them again at each use; `FontScope` resolves named font resources within a content stream.
+  - `Fonts` reads every font by PDFium's rules, and caches parsed fonts across pages while charging stream/outline costs fairly against each page's budget, keeping none a budget cut short, and keeps a font's faults for a caller whose sink wants them (`Fonts::get_with`), telling them again at each use; `FontScope` resolves named font resources within a content stream.
 - **Page text extraction (`shown`, `Shown`):** Walks joined page content streams (`Tf`, `gs` `/Font`, `q`/`Q`, text-showing operators, and nested Form XObjects up to pdf-content-streams' `FORM_DEPTH` deep, a unit of the budget's work each draw), yielding `ShownString` runs in content order (`Shown::text`) and reporting skipped or undecodable regions via `Unread`.
 - **Standard 14 fonts & encodings (`Std14`, `Encoding`):**
   - `Std14::named` matches the 14 standard PDF fonts and PDFium's 75 alias names (such as `Arial,Bold`), providing Adobe AFM widths/boxes and building Standard 14 font dictionaries (`Std14::dict`) and encoded byte strings (`Std14::codes`, rejecting unencodable characters via `Unencodable`).
@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use pdf_fonts::pdf_objects::limits::Bounds;
 use pdf_fonts::pdf_objects::{
-    Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict,
+    Object, ObjectId, Rules, Stream, Unreadable, Why, WithStreams, dict,
 };
 use pdf_fonts::{Error, Font};
 
@@ -51,7 +51,7 @@ let streams = WithStreams::new(&objects, |id, _| {
 });
 let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 let mut faults = Vec::new();
-let read = Font::read(streams, &font, &mut budget, &mut faults).unwrap();
+let read = Font::read(streams, &font, Rules::Iso, &mut budget, &mut faults).unwrap();
 assert!(faults.is_empty());
 assert_eq!(budget.memory_used(), cmap.len());
 
@@ -66,7 +66,7 @@ let capped = WithStreams::new(&objects, |id, _| {
     Err(Unreadable::new(id, Why::Bounds, "past the reading's bounds"))
 });
 let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
-let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
+let error = Font::read(capped, &font, Rules::Iso, &mut budget, &mut ()).unwrap_err();
 assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Bounds));
 assert_eq!(budget.memory_used(), 0);
 ```

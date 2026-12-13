@@ -4,8 +4,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use pdf_objects::limits::Budget;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why, access};
+use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::{Dict, ObjectId, Resolve, Rules, Streams, Unreadable, Why, access};
 
 use crate::limits::OUTPUT_INTENTS;
 
@@ -58,10 +58,13 @@ impl fmt::Debug for OutputIntent<'_> {
 /// device colors without a document's output intents, as
 /// [`EvalOptions::rules`](crate::EvalOptions::rules) says.
 ///
-/// The array and each entry are followed through one reference, as PDFium's
-/// accessors follow one ([`access::direct`]): one that names nothing, isn't
-/// an array or a dictionary, or doesn't read for the file's own damage
-/// ([`Why::Damaged`]) is none, and the next entry is looked at. A profile is
+/// The array, each entry and each profile are followed through their chains of
+/// references (ISO 32000-2, 7.3.10), as far as [`HOPS`]
+/// ([`access::array_for_with`], [`access::dict_of_with`]): one that names
+/// nothing, isn't an array or a dictionary, is on a loop, or doesn't read for
+/// the file's own damage ([`Why::Damaged`]) is none, and the next entry is
+/// looked at. A profile is the stream its chain ends in, or, where that ends in
+/// none, the one its reference names, whose data then says why. A profile is
 /// decoded within what `budget` allows one stream ([`Budget::stream_limit`])
 /// and charged to its memory, for the caller to give back once it lets the
 /// profile go ([`Budget::release_memory`]). One whose data the file broke, or
@@ -101,8 +104,9 @@ impl fmt::Debug for OutputIntent<'_> {
 /// [`Unreadable`] where the array or an entry doesn't read for any reason
 /// but [`Why::Damaged`], and where a profile's data doesn't for any but
 /// [`Why::Damaged`], [`Why::Filter`] and [`Why::Limit`]: past the reading's
-/// bounds or a constant cap, behind a password, or bytes the source didn't
-/// give. Nothing is charged then, as no profile was taken.
+/// bounds or a constant cap, a chain of references past [`HOPS`]
+/// ([`Why::Capped`]), behind a password, or bytes the source didn't give.
+/// Nothing is charged then, as no profile was taken.
 pub fn output_intent<'o, 's, O>(
     objects: &'s O,
     catalog: &'o Dict,
@@ -116,22 +120,34 @@ where
     if rules != Rules::Iso {
         return Ok(found);
     }
-    let Some(written) = catalog.get(b"OutputIntents") else {
-        return Ok(found);
-    };
     let resolver: &dyn Resolve<'o> = objects;
-    let direct = |value: &'o Object| -> Result<Option<&'o Object>, Unreadable> {
-        Ok(access::direct(resolver, value)?.map(|reached| reached.object))
-    };
-    let Some(intents) = direct(written)?.and_then(Object::as_array) else {
+    // What's looked at here tells nothing: a caller reads the catalog whole.
+    let read = access::array_for_with(
+        resolver,
+        catalog,
+        None,
+        b"OutputIntents",
+        Rules::Iso,
+        HOPS,
+        &mut (),
+    )?;
+    let Some((intents, _, _)) = read else {
         return Ok(found);
     };
     for intent in intents.iter().take(OUTPUT_INTENTS) {
-        let Some(intent) = direct(intent)?.and_then(Object::as_dict) else {
+        let read = access::dict_of_with(resolver, intent, None, Rules::Iso, HOPS, &mut ())?;
+        let Some((intent, _)) = read else {
             continue;
         };
         let profile = intent.get(b"DestOutputProfile");
-        let Some(id) = profile.and_then(Object::as_reference) else {
+        let Some(written) = profile.filter(|profile| profile.as_reference().is_some()) else {
+            continue;
+        };
+        let id = match access::follow_with(resolver, written, None, HOPS, &mut ())? {
+            Some(reached) if reached.hops > 0 => reached.owner,
+            _ => written.as_reference(),
+        };
+        let Some(id) = id else {
             continue;
         };
         let limit = budget.stream_limit();
@@ -161,7 +177,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use pdf_objects::limits::Bounds;
-    use pdf_objects::{Stream, dict};
+    use pdf_objects::{Object, Stream, dict};
 
     use super::*;
 
@@ -309,10 +325,12 @@ mod tests {
         }
     }
 
-    /// What's no output intent is passed by, unsaid: an array or an entry
-    /// reached through two references, an entry that's no dictionary, one
-    /// with no profile, and one whose profile is written in place, which no
-    /// stream of a file is. No array is no output intent.
+    /// What's no output intent is passed by, unsaid: an array or an entry on a
+    /// loop of references, an entry that's no dictionary, one with no profile,
+    /// and one whose profile is written in place, which no stream of a file
+    /// is. No array is no output intent. An array, an entry or a profile
+    /// reached through two references is read through them (ISO 32000-2,
+    /// 7.3.10).
     #[test]
     fn what_is_no_output_intent_is_passed_by() {
         let in_place = Object::from(dict! { "DestOutputProfile" => profile(vec![9]) });
@@ -322,6 +340,9 @@ mod tests {
             (id(5), profile(vec![2])),
             (id(6), Object::reference(7)),
             (id(7), intent(5)),
+            (id(10), Object::reference(5)),
+            (id(11), Object::reference(12)),
+            (id(12), Object::reference(11)),
         ]
         .into_iter()
         .collect();
@@ -332,14 +353,17 @@ mod tests {
             found(read.unwrap())
         };
         let none = (None, Vec::new());
-        assert_eq!(read(Object::reference(2)), none);
+        let taken = (Some((5, vec![2])), Vec::new());
+        assert_eq!(read(Object::reference(2)), taken);
+        assert_eq!(read(Object::from(vec![Object::reference(6)])), taken);
+        assert_eq!(read(Object::from(vec![intent(10)])), taken);
+        assert_eq!(read(Object::reference(11)), none);
         assert_eq!(read(Object::reference(99)), none);
         assert_eq!(read(Object::null()), none);
         assert_eq!(read(intent(5)), none);
         assert_eq!(read(Object::from(Vec::new())), none);
-        assert_eq!(read(Object::from(vec![Object::reference(6)])), none);
         let passed_by = vec![
-            Object::reference(6),
+            Object::reference(11),
             Object::reference(99),
             Object::null(),
             Object::from(7),

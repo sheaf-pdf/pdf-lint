@@ -11,7 +11,7 @@ use pdf_content_streams::{Concat, ResCx};
 use pdf_fixtures::fixture::{self, Body, Xref};
 use pdf_fixtures::font::{self, Glyph, TrueType};
 use pdf_objects::object::Stream;
-use pdf_objects::{Dict, Object, ObjectId, Unreadable, Value, Why, WithStreams, dict};
+use pdf_objects::{Dict, Object, ObjectId, Rules, Unreadable, Value, Why, WithStreams, dict};
 use skrifa::raw::{FontRef, TableProvider};
 
 use super::bytes;
@@ -71,7 +71,7 @@ fn read(objects: &BTreeMap<ObjectId, Object>, font: u32) -> Font {
     let dict = objects[&ObjectId::new(font, 0)].as_dict().unwrap();
     let mut budget = bytes(1 << 24);
     let mut faults = Vec::new();
-    let read = Font::read(file, dict, &mut budget, &mut faults).unwrap();
+    let read = Font::read(file, dict, Rules::Pdfium, &mut budget, &mut faults).unwrap();
     assert!(faults.is_empty(), "{faults:?}");
     read
 }

@@ -5,13 +5,14 @@
 
 use std::fmt;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Rules, Span, Stream, Streams, Unreadable, Value,
 };
 
-use crate::count::{Hop, Walk, float, integer};
+use crate::count::{Hop, Walk};
 use crate::fault::Fault;
 use crate::limits::Caps;
 use crate::walk::{Purse, Reached, StreamDecodeErr, decode_held, through_refs};
@@ -700,7 +701,7 @@ where
         through_refs(
             &self.objects,
             written,
-            self.rules == Rules::Pdfium,
+            self.rules,
             self.caps.space_depth,
             &mut Purse::Work(&mut *self.budget),
             &mut self.visits_told,
@@ -745,7 +746,7 @@ where
                 if obj.as_number().is_none() {
                     reader.say(obj.at(), fault);
                 }
-                Ok(Some(float(obj)))
+                Ok(Some(access::pdfium_float_of(obj)))
             }
         })
     }
@@ -826,7 +827,7 @@ where
                                 }
                             },
                             _ => {
-                                let k = integer(ko);
+                                let k = access::pdfium_integer_of(ko);
                                 if !matches!(k, 0 | 2 | 3 | 4) {
                                     r.say(ko.at(), Fault::FunctionType);
                                     Ok(None)
@@ -970,7 +971,7 @@ where
                 let val = r.entered(item, Some(Fault::SampleSize), |r2, io| {
                     let v = match r2.rules {
                         Rules::Iso => io.as_integer().and_then(|v| usize::try_from(v).ok()),
-                        _ => usize::try_from(integer(io)).ok(),
+                        _ => usize::try_from(access::pdfium_integer_of(io)).ok(),
                     };
                     match v.filter(|&s| s >= 1) {
                         Some(s) => Ok(Some(s)),
@@ -998,7 +999,7 @@ where
         let Some(bps) = self.entered(bps_obj, Some(Fault::BitsPerSample), |r, bo| {
             let b = match r.rules {
                 Rules::Iso => bo.as_integer(),
-                _ => Some(i64::from(integer(bo))),
+                _ => Some(i64::from(access::pdfium_integer_of(bo))),
             };
             match b {
                 Some(b @ (1 | 2 | 4 | 8 | 12 | 16 | 24 | 32)) => Ok(Some(b as u32)),

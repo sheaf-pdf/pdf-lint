@@ -1,7 +1,8 @@
 //! Fonts, read through pdf-fonts (ISO 32000-2, 9.5 to 9.10): each the walk
 //! reached in the newest revision as one of the model's font tables, in the
 //! order it reached them, read again by [`Font::read_for_text`], as fonts
-//! made for text are, no program read, under pdf-fonts' caps. Its objects
+//! made for text are, no program read, under pdf-fonts' caps and ISO
+//! 32000-2's rules, so each entry through its chain of references (7.3.10). Its objects
 //! are the file's as the predicates resolve them (a `&dyn Source`, as
 //! pdf-structure resolves one), and its
 //! streams' data, a `/ToUnicode`, an embedded CMap and those it uses, a
@@ -35,11 +36,11 @@
 //! walk first visited it as a font table or one of what a font holds
 //! ([`PARTS`]), else the object's, else the font's
 //! ([`Walk::path_and_table`]). Never told: an object that doesn't read, the
-//! reader's and the model's `unresolved`, nor what's told of a value that
-//! refers to one, or to a reference, which PDFium follows no further where
-//! ISO 32000-2 does ([`Walk::of_the_unread`]); a stream through filters the
-//! reader doesn't take, as a `/ToUnicode` that doesn't decode or a CMap
-//! chain that can't be read whole, which is counted; a `/UseCMap` to what
+//! reader's and the model's `unresolved`, or a loop of references, nor
+//! what's told of a value that refers to one ([`Walk::of_the_unread`]); a
+//! reference to a reference, which only PDFium's rules tell; a stream
+//! through filters the reader doesn't take, as a `/ToUnicode` that doesn't
+//! decode or a CMap chain that can't be read whole, which is counted; a `/UseCMap` to what
 //! isn't a stream the file has, which the walk says at the `/UseCMap`; a
 //! predefined CMap the reading hasn't, a name no CMap has being the model's
 //! `value`; and a program's fault, as none is read. Nor is a font read
@@ -70,8 +71,8 @@ use std::ptr;
 
 use pdf_arlington::Latin;
 use pdf_fonts::{Error, Fault, FaultKind, Font};
-use pdf_objects::limits::Budget;
-use pdf_objects::{Resolve, Streams, Triage, Unreadable, Why, WithStreams};
+use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::{Rules, Streams, Unreadable, Why, WithStreams, access};
 use unicode_script::{Script, UnicodeScript};
 
 use super::content::times;
@@ -171,10 +172,13 @@ pub(super) enum Placement {
     /// Counted as not checked, for this reason: a cap of the read's, which
     /// says nothing of the file.
     Stop(&'static str),
-    /// Not found: an object that doesn't read, which is the reader's, and
-    /// the walk says (`unresolved`); a predefined CMap the build hasn't,
-    /// which reads none, or that PDFium hasn't, of which a name that's no
-    /// CMap's is the model's `value`; and a program's, which isn't read.
+    /// Not found: an object that doesn't read, or a loop of references,
+    /// which is the reader's, and the walk says (`unresolved`); a predefined
+    /// CMap the build hasn't, which reads none, or that PDFium hasn't, of
+    /// which a name that's no CMap's is the model's `value`; a program's,
+    /// which isn't read; and a reference to a reference, which only PDFium's
+    /// rules tell, as ISO 32000-2's, which a font is read by here, follow it
+    /// (7.3.10).
     Dropped,
     /// Found at this key of the font dictionary, which the kind is about,
     /// whether or not the key is written: a fault of a key absent is told
@@ -221,6 +225,8 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
     match kind {
         K::TooManyCMaps => Placement::Stop(CMAPS),
         K::Damaged
+        | K::ReferenceLoop
+        | K::Chained
         | K::PredefinedUnknown
         | K::PredefinedNotBuilt
         | K::ProgramMalformed
@@ -232,9 +238,7 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
         K::CMap => Placement::Key("Encoding"),
         K::DescendantFonts => Placement::Elements("DescendantFonts"),
         K::UseCMap => Placement::UseCMap,
-        K::NotANumber | K::Encoding | K::Differences | K::W | K::W2 | K::Chained => {
-            Placement::Bytes
-        }
+        K::NotANumber | K::Encoding | K::Differences | K::W | K::W2 => Placement::Bytes,
         _ => Placement::Unplaced,
     }
 }
@@ -250,38 +254,22 @@ pub(super) fn found(kind: FaultKind) -> Option<Code> {
     placement(kind).found().then(|| code(kind))
 }
 
-/// The name `font`'s `/Subtype` is, as ISO 32000-2 and pdf-fonts both read
-/// it: written in place, or through one reference. None where it's absent
-/// or no name, a string among them, which pdf-fonts reads as the name it
-/// spells, as PDFium does, or a name through a reference to a reference,
-/// which ISO 32000-2 follows to its end (7.3.10) and pdf-fonts no further
-/// than the first; `Err` where the reference leads to an object that
-/// doesn't read for what isn't the file's fault, as the read triage has it
-/// ([`Unreadable::triage`]): a damaged object is none, as pdf-fonts reads
-/// it.
+/// The name `font`'s `/Subtype` is, as ISO 32000-2 and pdf-fonts, by its
+/// rules, both read it: written in place, or through its chain of references
+/// (7.3.10; [`access::name_for_with`]). None where it's absent or no name, a
+/// string among them, or on a loop of references; `Err` where a reference
+/// leads to an object that doesn't read for what isn't the file's fault, as
+/// the read triage has it ([`Unreadable::triage`]), or the chain is longer
+/// than [`HOPS`]: a damaged object is none, as pdf-fonts reads it.
 fn subtype<'a>(source: &'a dyn Source, font: &'a Dict) -> Result<Option<&'a [u8]>, Unreadable> {
-    let Some(written) = font.get(b"Subtype") else {
-        return Ok(None);
-    };
-    let named = match written.as_reference() {
-        Some(id) => match source.resolve(id).map_err(Unreadable::triage) {
-            Ok(named) => named,
-            Err(Triage::Damaged(_)) => None,
-            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
-                return Err(unreadable);
-            }
-        },
-        None => Some(written),
-    };
-    Ok(named.and_then(Object::as_name))
+    access::name_for_with(source, font, None, b"Subtype", Rules::Iso, HOPS, &mut ())
 }
 
 /// Whether `font` is read: where its `/Subtype` names a kind of font
 /// ([`KINDS`]) as ISO 32000-2 and pdf-fonts both read it ([`subtype`]).
 /// pdf-fonts reads a font whose `/Subtype` is absent or no font's as a
-/// Type 1 font, as PDFium does, and so one whose `/Subtype` is a reference
-/// to a reference; one whose `/Subtype` is a string it reads as the kind
-/// the string spells. What it tells of either is of a kind it guessed, not
+/// Type 1 font, as PDFium does, and so one whose `/Subtype` is a string or
+/// on a loop of references. What it tells of either is of a kind it guessed, not
 /// of the font the walk took it for, whose `/Subtype` the walk says: of a
 /// Type 0 font, its `/Widths` missing and its CMap no encoding. Where the
 /// reference leads to an object that doesn't read for what isn't the
@@ -350,7 +338,7 @@ fn read<'a>(source: &'a dyn Source, font: &'a Dict, budget: &mut Budget) -> Opti
     let asked = Asked::default();
     let streams = WithStreams::new(source, |id, limit| decoded(source, id, limit, &asked));
     let mut kept = Kept::default();
-    let read = Font::read_for_text(streams, font, budget, &mut kept);
+    let read = Font::read_for_text(streams, font, Rules::Iso, budget, &mut kept);
     (!asked.ungiven.get()).then(|| Taken {
         font: read,
         kept,
@@ -658,11 +646,8 @@ impl<'a> Walk<'a> {
 
     /// Whether what's written at `at` in `object` is, or holds in place, a
     /// reference to an object of `damaged`, which the read told doesn't
-    /// read or the reader doesn't decode, or to one that's a reference
-    /// itself: what's told of it is the reader's, which the walk says
-    /// (`unresolved`) or which is counted, or what's made of a reference to
-    /// a reference by following it once, as PDFium does, where ISO 32000-2
-    /// follows it to its end (7.3.10).
+    /// read or the reader doesn't decode: what's told of it is the reader's,
+    /// which the walk says (`unresolved`) or which is counted.
     fn of_the_unread(
         &self,
         object: Option<ObjectId>,
@@ -676,9 +661,7 @@ impl<'a> Walk<'a> {
         else {
             return false;
         };
-        refers(there, |id| {
-            damaged.contains(&id) || (self.source.get(id)).is_ok_and(|o| o.as_reference().is_some())
-        })
+        refers(there, |id| damaged.contains(&id))
     }
 
     /// What `fault` is, told `n` times by `font`'s read, in `object`, made
@@ -1779,19 +1762,28 @@ mod tests {
                 "6 0 R"
             )]
         );
-        // A reference to a reference at /Widths, in the array it leads to,
-        // at no bytes; what PDFium makes of it, no /Widths, isn't told.
+        // A reference to a reference at /Widths, read through, as ISO
+        // 32000-2 reads one (7.3.10): the widths read, nothing told. Of an
+        // array one short, the array's length is told, at the array the
+        // chain leads to.
         assert_eq!(
             one(
                 calibri("TrueType", "/FirstChar 32 /LastChar 34 /Widths 6 0 R"),
                 &[(6, "7 0 R"), (7, "[500 500 500]")]
             ),
+            []
+        );
+        assert_eq!(
+            one(
+                calibri("TrueType", "/FirstChar 32 /LastChar 34 /Widths 6 0 R"),
+                &[(6, "7 0 R"), (7, "[500 500]")]
+            ),
             [told(
-                7,
-                "F1/Widths",
-                "ArrayOfNumbersGeneral/-",
-                Fault::Chained,
-                ""
+                4,
+                "F1",
+                "FontTrueType/Widths",
+                Fault::WidthsLength,
+                "6 0 R"
             )]
         );
 
@@ -2210,9 +2202,16 @@ mod tests {
             found(&truetype("/Subtype 8 0 R", &[(8, "/TrueType")]), &ALL),
             no_widths
         );
+        // Through a chain of references, as ISO 32000-2 reads it (7.3.10),
+        // and pdf-fonts by its rules: the same.
         let chained = truetype("/Subtype 8 0 R", &[(8, "9 0 R"), (9, "/TrueType")]);
         let checked = report(&chained, &ALL);
-        assert_eq!(found_in(&chained, &checked), [], "{checked}");
+        assert_eq!(found_in(&chained, &checked), no_widths, "{checked}");
+        assert_eq!(unread_fonts(&checked), [], "{checked}");
+        // On a loop of references, no name: not read.
+        let looped = truetype("/Subtype 8 0 R", &[(8, "9 0 R"), (9, "8 0 R")]);
+        let checked = report(&looped, &ALL);
+        assert_eq!(found_in(&looped, &checked), [], "{checked}");
         assert_eq!(unread_fonts(&checked), [], "{checked}");
         // Through one reference to an object that doesn't parse: damaged,
         // which pdf-fonts reads as no /Subtype, so it names no kind of font
@@ -2242,9 +2241,16 @@ mod tests {
             latin("/Subtype 8 0 R", &[(8, "/TrueType")]),
             missing(5, table)
         );
+        // Through a chain, as ISO 32000-2 reads it (7.3.10), the same.
         assert_eq!(
             latin("/Subtype 8 0 R", &[(8, "9 0 R"), (9, "/TrueType")]),
-            unmade(table)
+            missing(5, table)
+        );
+        // On a loop, no kind of font, to the walk too: no descriptor of a
+        // TrueType font is asked of.
+        assert_eq!(
+            latin("/Subtype 8 0 R", &[(8, "9 0 R"), (9, "8 0 R")]),
+            made()
         );
 
         // Its /Subtype in an object stream of a file the reader can't open.

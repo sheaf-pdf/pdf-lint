@@ -171,7 +171,8 @@ fn direct_content(reading: &Reading<&[u8]>) -> Vec<Vec<u8>> {
         .map(|page| {
             let mut join = Join::new(&bounds);
             if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-                join.push_contents(reading, contents).unwrap();
+                join.push_contents(reading, contents, Rules::Pdfium)
+                    .unwrap();
             }
             let resources = page.attribute(Inheritable::Resources).map(|a| a.written);
             let res = ResCx::read(reading, resources, &mut bounds.budget()).unwrap();
@@ -195,7 +196,8 @@ fn direct_text(reading: &Reading<&[u8]>) -> Vec<String> {
             let mut budget = bounds.budget();
             let mut join = Join::new(&bounds);
             if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-                join.push_contents(reading, contents).unwrap();
+                join.push_contents(reading, contents, Rules::Pdfium)
+                    .unwrap();
             }
             let resources = page.attribute(Inheritable::Resources).map(|a| a.written);
             let res = ResCx::read(reading, resources, &mut budget).unwrap();

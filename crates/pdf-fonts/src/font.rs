@@ -48,7 +48,7 @@ use std::ops::Range;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::object::Value;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, access};
 
 use crate::cmap::{CMap, CidMap, Ranges, Scheme, number, two_bytes};
 use crate::limits::Caps;
@@ -634,12 +634,22 @@ struct VerticalWidths {
 }
 
 impl Font {
-    /// The font `font`, a font dictionary, reads as, spending `budget`: what its
-    /// streams decompress to, and what drawing its program's glyphs costs as it's
-    /// read, of its memory; what scanning a Type 1 program reads, and what lexing its
-    /// CMaps and CharProcs spends, of its work. What it
+    /// The font `font`, a font dictionary, reads as by `rules`, spending `budget`:
+    /// what its streams decompress to, and what drawing its program's glyphs costs as
+    /// it's read, of its memory; what scanning a Type 1 program reads, and what lexing
+    /// its CMaps and CharProcs spends, of its work. What it
     /// can't read it guesses, and says so, and where it isn't as ISO 32000-2 says
     /// it's told to `sink`, what's read being the same whatever the sink.
+    ///
+    /// `rules` are how each entry of the font and of what it holds is read: under
+    /// [`Rules::Pdfium`], as the getter PDFium reads it with reads it, as of
+    /// chromium/8152, a reference to a reference followed only where that getter
+    /// follows one ([`Fault::Chained`]), and what's no number read as PDFium reads it;
+    /// under [`Rules::Iso`], each value through its chain of references (ISO 32000-2,
+    /// 7.3.10), as far as [`HOPS`](pdf_objects::limits::HOPS), a loop told
+    /// ([`Fault::ReferenceLoop`]) and read as none, and each value of the type ISO
+    /// 32000-2 gives it, a number held as PDFium holds it. What the font is made of,
+    /// once read, is PDFium's either way.
     ///
     /// # Errors
     ///
@@ -656,11 +666,14 @@ impl Font {
     /// ([`Why::Limit`](pdf_objects::Why::Limit)), in a locked file
     /// ([`Why::Locked`](pdf_objects::Why::Locked)), from a source that failed
     /// ([`Why::Source`](pdf_objects::Why::Source)), or a stream whose data its reader
-    /// doesn't hold ([`Why::Detached`](pdf_objects::Why::Detached)). Nothing is told to
-    /// `sink` after it. Either way `budget` is as it was.
+    /// doesn't hold ([`Why::Detached`](pdf_objects::Why::Detached)), and under
+    /// [`Rules::Iso`] a chain of references longer than
+    /// [`HOPS`](pdf_objects::limits::HOPS) ([`Why::Capped`](pdf_objects::Why::Capped)).
+    /// Nothing is told to `sink` after it. Either way `budget` is as it was.
     pub fn read<'o, O, S>(
         objects: O,
         font: &'o Dict,
+        rules: Rules,
         budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Font, Error>
@@ -668,7 +681,7 @@ impl Font {
         O: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        Font::read_as(objects, font, &Caps::DEFAULT, budget, sink, true)
+        Font::read_as(objects, font, rules, &Caps::DEFAULT, budget, sink, true)
     }
 
     /// [`Font::read`], no program read: what fonts made for text read
@@ -687,6 +700,7 @@ impl Font {
     pub fn read_for_text<'o, O, S>(
         objects: O,
         font: &'o Dict,
+        rules: Rules,
         budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Font, Error>
@@ -694,13 +708,14 @@ impl Font {
         O: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        Font::read_as(objects, font, &Caps::DEFAULT, budget, sink, false)
+        Font::read_as(objects, font, rules, &Caps::DEFAULT, budget, sink, false)
     }
 
     /// [`Font::read`] under `caps`, its program read where `programs` says.
     pub(crate) fn read_as<'o, O, S>(
         objects: O,
         font: &'o Dict,
+        rules: Rules,
         caps: &Caps,
         budget: &mut Budget,
         sink: &mut S,
@@ -710,16 +725,19 @@ impl Font {
         O: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        Font::read_full(objects, font, None, caps, budget, sink, programs, programs)
+        Font::read_full(
+            objects, font, None, rules, caps, budget, sink, programs, programs,
+        )
     }
 
-    /// [`Font::read`] of the font `font_id` is, under `caps`: what it spends of
-    /// `budget` spent where it reads, and none of it where it doesn't.
+    /// [`Font::read`] of the font `font_id` is, by `rules`, under `caps`: what it
+    /// spends of `budget` spent where it reads, and none of it where it doesn't.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn read_full<'o, O, S>(
         objects: O,
         font: &'o Dict,
         font_id: Option<ObjectId>,
+        rules: Rules,
         caps: &Caps,
         budget: &mut Budget,
         sink: &mut S,
@@ -731,7 +749,7 @@ impl Font {
         S: Sink<Fault> + ?Sized,
     {
         phase!(DEBUG, "read", programs = programs);
-        let reader = Reader::new(objects, caps, sink);
+        let reader = Reader::new(objects, rules, caps, sink);
         let mut left = budget.clone();
         let read = read_kind(
             &reader,
@@ -1077,11 +1095,9 @@ impl Font {
         let Some(t3) = self.type3.as_ref() else {
             return Ok(None);
         };
-        let read = |id: ObjectId| match objects.resolve(id).map_err(Unreadable::triage) {
-            Ok(found) => Ok(found),
-            Err(Triage::Damaged(_)) => Ok(None),
-            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
-        };
+        // By the read triage, the file's damage none, and told nowhere: the font's
+        // reading told it.
+        let read = |id: ObjectId| access::resolve_with(&objects, id, None, None, &mut ());
         if let Some(res_id) = t3.resources_ref {
             return read(res_id);
         }
@@ -1418,10 +1434,11 @@ where
     O: Resolve<'o> + Streams,
     S: Sink<Fault> + ?Sized,
 {
-    let subtype = reader.byte_string(font, b"Subtype");
+    let subtype = reader.name(font, b"Subtype");
+    let subtype = subtype.as_deref();
     let gbk = subtype == Some(b"TrueType") && reads_as_gbk(reader, font);
     let by_cid = gbk || subtype == Some(b"Type0");
-    let name = reader.byte_string(font, b"BaseFont");
+    let name = reader.name(font, b"BaseFont");
     // A simple font's program comes first, as PDFium loads it first: its encoding is by
     // whether it loaded and what format it is.
     let simple_font = !by_cid && subtype != Some(b"Type3");
@@ -1432,7 +1449,7 @@ where
         true => read_program(
             reader,
             descriptor,
-            name.unwrap_or_default(),
+            name.as_deref().unwrap_or_default(),
             budget,
             programs,
         )?,
@@ -1493,7 +1510,7 @@ impl Embedded {
 }
 
 /// The program `descriptor` embeds, as PDFium's `LoadFontDescriptor` looks: the first of
-/// its three keys that's a stream, by one reference, which where `programs` says is read
+/// its three keys that's a stream ([`Reader::stream_of`]), which where `programs` says is read
 /// within `budget`, charged to it, and opened ([`Face::open`]); `named` is the font's
 /// `/BaseFont`. A stream that doesn't decode is one that doesn't open.
 fn read_program<'o, O, S>(
@@ -1511,7 +1528,7 @@ where
         [&b"FontFile"[..], b"FontFile2", b"FontFile3"]
             .iter()
             .find_map(|key| {
-                let (object, _) = reader.stream(d.get(key)?.as_reference()?)?;
+                let (object, _) = reader.stream_of(d.get(key)?)?;
                 Some(object)
             })
     });
@@ -1772,9 +1789,13 @@ where
     let embedded = encoded.embedded;
     // What PDFium draws it in (`CFX_FontMapper::FindSubstFace`): Symbol, as TrueType,
     // only where its `/Flags` say it's symbolic.
-    let std14 = encoded.base_font.and_then(Std14::named).filter(|&std14| {
-        std14 != Std14::Symbol || kind != FontKind::TrueType || encoded.flags & SYMBOLIC != 0
-    });
+    let std14 = encoded
+        .base_font
+        .as_deref()
+        .and_then(Std14::named)
+        .filter(|&std14| {
+            std14 != Std14::Symbol || kind != FontKind::TrueType || encoded.flags & SYMBOLIC != 0
+        });
     let lower_cased = encoded.flags & ALL_CAP != 0 && !embedded;
     let mut approx = FontApprox::default();
     let first_char = font.get(b"FirstChar").map_or((0, false), |value| {
@@ -1830,6 +1851,7 @@ where
             let fixed = kind != FontKind::TrueType
                 && encoded
                     .base_font
+                    .as_deref()
                     .and_then(standard_named)
                     .is_some_and(fixed_pitch);
             let start = if fixed { 600 } else { NO_WIDTH };
@@ -1899,7 +1921,13 @@ where
     let (metrics, guessed, descriptor_heights) =
         heights(reader, descriptor, descriptor_id, std14, program_heights);
     approx.heights = guessed;
-    let style = classify_style(reader, descriptor, encoded.base_font, std14, encoded.flags);
+    let style = classify_style(
+        reader,
+        descriptor,
+        encoded.base_font.as_deref(),
+        std14,
+        encoded.flags,
+    );
     Ok(Font {
         id: None,
         loaded: true,
@@ -1920,7 +1948,7 @@ where
         outlines,
         std14,
         style,
-        base_font: encoded.base_font.map(Box::<[u8]>::from),
+        base_font: encoded.base_font.as_deref().map(Box::<[u8]>::from),
         cid_ordering: None,
         type3: None,
         extent: 0.0,
@@ -1951,9 +1979,8 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let tagged = reader
-        .byte_string(font, b"BaseFont")
-        .and_then(|name| name.get(..4))
-        .is_some_and(|tag| GBK_NAMES.contains(&tag));
+        .name(font, b"BaseFont")
+        .is_some_and(|name| name.get(..4).is_some_and(|tag| GBK_NAMES.contains(&tag)));
     let programmed = || {
         reader
             .dict(font, b"FontDescriptor")
@@ -1992,11 +2019,11 @@ where
     let (metrics, guessed, descriptor_heights) =
         heights(reader, descriptor, descriptor_id, None, None);
     approx.heights = guessed;
-    let raw_base = reader.byte_string(font, b"BaseFont");
+    let raw_base = reader.name(font, b"BaseFont");
     let style = classify_style(
         reader,
         descriptor,
-        raw_base,
+        raw_base.as_deref(),
         None,
         descriptor.map_or(0, |d| reader.quiet_integer_for(d, b"Flags", 0)),
     );
@@ -2015,7 +2042,7 @@ where
         outlines: Outlines::None,
         std14: None,
         style,
-        base_font: raw_base.map(Box::<[u8]>::from),
+        base_font: raw_base.as_deref().map(Box::<[u8]>::from),
         cid_ordering: Some(Box::from(&b"GB1"[..])),
         type3: None,
         guessed: [0; 4],
@@ -2087,29 +2114,32 @@ where
         "char_procs",
         glyphs = char_procs.map_or(0, Dict::len)
     );
-    let mut read: HashMap<ObjectId, Option<Option<CharProc>>> = HashMap::new();
+    // By the reference to it, which a CharProc is written as, being a stream: the
+    // stream it reaches, with what's read of it.
+    let mut read: HashMap<ObjectId, Option<(ObjectId, Option<CharProc>)>> = HashMap::new();
     let mut procs: [Option<Option<CharProc>>; 256] = [None; 256];
     let mut proc_streams: [Option<ObjectId>; 256] = [None; 256];
     for (code, slot) in procs.iter_mut().enumerate() {
-        let id = encoded
+        let written = encoded
             .glyph_name(code as u8)
-            .and_then(|name| char_procs?.get(name)?.as_reference());
-        let Some(id) = id else {
+            .and_then(|name| char_procs?.get(name));
+        let Some((written, id)) = written.and_then(|w| Some((w, w.as_reference()?))) else {
             continue;
         };
-        *slot = match read.get(&id) {
-            Some(proc) => *proc,
+        let drawn = match read.get(&id) {
+            Some(drawn) => *drawn,
             None => {
-                let proc = match reader.stream(id) {
-                    Some(_) => Some(char_proc(reader, id, budget)?),
+                let drawn = match reader.stream_of(written) {
+                    Some((stream, _)) => Some((stream, char_proc(reader, stream, budget)?)),
                     None => None,
                 };
-                read.insert(id, proc);
-                proc
+                read.insert(id, drawn);
+                drawn
             }
         };
-        if slot.is_some() {
-            proc_streams[code] = Some(id);
+        if let Some((stream, proc)) = drawn {
+            *slot = Some(proc);
+            proc_streams[code] = Some(stream);
         }
     }
     // PDFium's `CFX_Matrix::GetXUnit`.
@@ -2205,7 +2235,10 @@ where
         direct_resources,
         glyphs: Box::new(type3_glyphs),
     }));
-    let base_font = reader.byte_string(font, b"BaseFont").map(Box::<[u8]>::from);
+    let base_font = reader
+        .name(font, b"BaseFont")
+        .as_deref()
+        .map(Box::<[u8]>::from);
     Ok(Font {
         id: None,
         loaded: true,
@@ -2341,8 +2374,8 @@ where
     if !loaded {
         reader.tell(None, font.get(b"DescendantFonts"), Fault::DescendantFonts);
     }
-    let subtype = cid_font.and_then(|f| reader.byte_string(f, b"Subtype"));
-    let descendant = match subtype {
+    let subtype = cid_font.and_then(|f| reader.name(f, b"Subtype"));
+    let descendant = match subtype.as_deref() {
         Some(b"CIDFontType0") => Descendant::CidFontType0,
         Some(b"CIDFontType2") => Descendant::CidFontType2,
         _ => {
@@ -2353,15 +2386,15 @@ where
         }
     };
     let encoding = font.get(b"Encoding");
-    let written = encoding.map(|e| (e.as_reference(), reader.hop(e).map(Object::value)));
+    let written = encoding.map(|e| (e, reader.hop(e).map(Object::value)));
     // A name PDFium doesn't know is read as Identity for its codes, and has no text of
     // its CIDs, its CMap not being one PDFium loaded (`GetUnicodeFromCharCode`).
     let mut named_unknown = false;
     let (coding, vertical) = match written {
         Some((_, Some(Value::Name(n)))) if n == b"Identity-H" => (Coding::Identity, false),
         Some((_, Some(Value::Name(n)))) if n == b"Identity-V" => (Coding::Identity, true),
-        Some((Some(id), Some(Value::Stream(_)))) => {
-            let map = CidMap::read(reader, id, &mut approx.codes, budget)?;
+        Some((e, Some(Value::Stream(_)))) if e.as_reference().is_some() => {
+            let map = CidMap::read(reader, e, &mut approx.codes, budget)?;
             let vertical = map.vertical;
             (Coding::Embedded(map), vertical)
         }
@@ -2419,11 +2452,11 @@ where
     });
     let descriptor = cid_font.and_then(|f| reader.dict(f, b"FontDescriptor"));
     let descriptor_id = cid_font.and_then(|f| referred(f, b"FontDescriptor"));
-    let named = cid_font.and_then(|f| reader.byte_string(f, b"BaseFont"));
+    let named = cid_font.and_then(|f| reader.name(f, b"BaseFont"));
     let read = read_program(
         reader,
         descriptor,
-        named.unwrap_or_default(),
+        named.as_deref().unwrap_or_default(),
         budget,
         programs,
     )?;
@@ -2432,8 +2465,8 @@ where
         Some(face) => {
             approx.boxes = !face.exact();
             // By `GetDirectObjectFor`, then a stream; none past what it holds.
-            let map = cid_font.and_then(|f| f.get(b"CIDToGIDMap")?.as_reference());
-            let to_gid = match map.and_then(|id| reader.stream(id)) {
+            let map = cid_font.and_then(|f| reader.stream_of(f.get(b"CIDToGIDMap")?));
+            let to_gid = match map {
                 Some((id, _)) => Some(reader.charged(id, budget)?.unwrap_or_default()),
                 None => None,
             };
@@ -2447,8 +2480,8 @@ where
     // Identity's collection is the one its CIDFont orders.
     let raw_ordering = cid_font
         .and_then(|f| reader.dict(f, b"CIDSystemInfo"))
-        .and_then(|info| reader.byte_string(info, b"Ordering"));
-    let ordered = || Collection::ordered(raw_ordering?);
+        .and_then(|info| reader.string(info, b"Ordering"));
+    let ordered = || Collection::ordered(raw_ordering.as_deref()?);
     let cid_text = match &coding {
         Coding::Predefined { scheme, .. } if scheme.unicode => Some(CidText::Code),
         Coding::Predefined { scheme, .. } => scheme.collection.to_unicode().map(CidText::Cid),
@@ -2456,23 +2489,24 @@ where
         Coding::Identity => ordered().and_then(Collection::to_unicode).map(CidText::Cid),
         Coding::One | Coding::Embedded(_) | Coding::Unknown => None,
     };
-    let cid_ordering: Option<Box<[u8]>> = raw_ordering.map(Box::<[u8]>::from).or_else(|| {
-        let Coding::Predefined { scheme, .. } = &coding else {
-            return None;
-        };
-        let ord: &[u8] = match scheme.collection {
-            Collection::Cns1 => b"CNS1",
-            Collection::Gb1 => b"GB1",
-            Collection::Japan1 => b"Japan1",
-            Collection::Korea1 => b"Korea1",
-        };
-        Some(Box::from(ord))
-    });
-    let top_base = reader.byte_string(font, b"BaseFont").or(named);
+    let cid_ordering: Option<Box<[u8]>> =
+        raw_ordering.as_deref().map(Box::<[u8]>::from).or_else(|| {
+            let Coding::Predefined { scheme, .. } = &coding else {
+                return None;
+            };
+            let ord: &[u8] = match scheme.collection {
+                Collection::Cns1 => b"CNS1",
+                Collection::Gb1 => b"GB1",
+                Collection::Japan1 => b"Japan1",
+                Collection::Korea1 => b"Korea1",
+            };
+            Some(Box::from(ord))
+        });
+    let top_base = reader.name(font, b"BaseFont").or(named);
     let style = classify_style(
         reader,
         descriptor,
-        top_base,
+        top_base.as_deref(),
         None,
         descriptor.map_or(0, |d| reader.quiet_integer_for(d, b"Flags", 0)),
     );
@@ -2490,7 +2524,7 @@ where
         outlines,
         std14: None,
         style,
-        base_font: top_base.map(Box::<[u8]>::from),
+        base_font: top_base.as_deref().map(Box::<[u8]>::from),
         cid_ordering,
         type3: None,
         guessed: [0; 4],
@@ -2723,7 +2757,7 @@ struct Encoded<'a> {
     /// Its descriptor, where it's read one.
     descriptor: Option<&'a Dict>,
     /// Its `/BaseFont`.
-    base_font: Option<&'a [u8]>,
+    base_font: Option<Cow<'a, [u8]>>,
     /// Its descriptor's `/Flags`, PDFium's default where it has none.
     flags: i32,
     /// Whether its descriptor embeds a program.
@@ -2737,8 +2771,8 @@ impl<'a> Encoded<'a> {
     fn read<O, S>(
         reader: &Reader<'_, O, S>,
         font: &'a Dict,
-        subtype: Option<&'a [u8]>,
-        name: Option<&'a [u8]>,
+        subtype: Option<&[u8]>,
+        name: Option<Cow<'a, [u8]>>,
         descriptor: Option<&'a Dict>,
         program: &Embedded,
     ) -> Encoded<'a>
@@ -2761,7 +2795,10 @@ impl<'a> Encoded<'a> {
         }
         let embedded = program.embedded();
         let true_type = subtype == Some(b"TrueType");
-        let std14 = name.and_then(standard_named).filter(|_| !true_type);
+        let std14 = name
+            .as_deref()
+            .and_then(standard_named)
+            .filter(|_| !true_type);
         let symbol_font = matches!(std14, Some(Std14::Symbol | Std14::ZapfDingbats));
         let flags = match (descriptor, std14) {
             (Some(d), _) => {
@@ -2783,7 +2820,7 @@ impl<'a> Encoded<'a> {
             _ => base,
         };
         // PDFium's name for the font takes off a subset's tag where it embeds a program.
-        let bare = name.map(|name| match (embedded, name.get(6)) {
+        let bare = name.as_deref().map(|name| match (embedded, name.get(6)) {
             (true, Some(b'+')) => &name[7..],
             _ => name,
         });
@@ -2851,7 +2888,7 @@ impl<'a> Encoded<'a> {
             }
             Some((_, Value::Dict(d))) => {
                 if !own {
-                    match reader.byte_string(d, b"BaseEncoding") {
+                    match reader.name(d, b"BaseEncoding").as_deref() {
                         Some(b"MacExpertEncoding") if true_type => {
                             self.base = Some(Encoding::WinAnsi);
                         }
@@ -2994,9 +3031,9 @@ impl Decoder {
         S: Sink<Fault> + ?Sized,
     {
         let written = font.get(b"ToUnicode");
-        let cmap = match written.and_then(Object::as_reference) {
-            Some(id) => {
-                let read = reader.decompressed(id, budget)?;
+        let cmap = match written {
+            Some(written) => {
+                let read = reader.decompressed(written, budget)?;
                 read.map(|bytes| {
                     phase!(DEBUG, "to_unicode", bytes = bytes.len());
                     CMap::parse(&bytes, reader, budget)
@@ -3034,16 +3071,14 @@ impl Decoder {
                 encoded: None,
             };
         };
-        let type1 = !matches!(
-            reader.byte_string(font, b"Subtype"),
-            Some(b"TrueType" | b"Type3")
-        );
+        let subtype = reader.name(font, b"Subtype");
+        let type1 = !matches!(subtype.as_deref(), Some(b"TrueType" | b"Type3"));
         // PDFium reads `.notdef` as the space in what it reads as Type 1 of no symbols,
         // as it draws it (`CPDF_Type1Font::LoadGlyphMap`).
         let notdef_is_space = type1 && encoded.flags & SYMBOLIC == 0;
         // What PDFium leaves to a program is taken, where that isn't read, for what's
         // like most programs' own encodings by the font's name.
-        let bare = encoded.base_font.map(|name| match name.get(6) {
+        let bare = encoded.base_font.as_deref().map(|name| match name.get(6) {
             Some(b'+') => &name[7..],
             _ => name,
         });
@@ -3059,7 +3094,7 @@ impl Decoder {
         // reads by PDFium's table of codes, where others read by glyph names
         // (`CPDF_TrueTypeFont::LoadGlyphMap`).
         let by_table = !type1
-            && reader.byte_string(font, b"Subtype") == Some(b"TrueType")
+            && subtype.as_deref() == Some(b"TrueType")
             && encoded.base == Some(Encoding::Symbol)
             && !encoded.embedded
             && encoded.flags & NONSYMBOLIC == 0;

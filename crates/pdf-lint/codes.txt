@@ -6,7 +6,6 @@ color-space/attributes-subtype
 color-space/base-special
 color-space/bits-per-sample
 color-space/black-point
-color-space/chained
 color-space/colorant-name
 color-space/colorant-not-separation
 color-space/colorant-repeated
@@ -93,7 +92,6 @@ deprecated
 direct
 duplicate
 font/c-map
-font/chained
 font/descendant-fonts
 font/differences
 font/encoding

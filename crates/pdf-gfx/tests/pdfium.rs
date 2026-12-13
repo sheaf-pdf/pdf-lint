@@ -421,7 +421,7 @@ fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
     let mut join = Join::new(&Bounds::DEFAULT);
     if let Some(contents) = page_dict.get(b"Contents") {
-        join.push_contents(objects, contents)
+        join.push_contents(objects, contents, Rules::Pdfium)
             .expect("page contents decode");
     }
     let content = join.finish();
@@ -468,7 +468,7 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
     let mut join = Join::new(&Bounds::DEFAULT);
     if let Some(contents) = page_dict.get(b"Contents") {
-        join.push_contents(objects, contents)
+        join.push_contents(objects, contents, Rules::Pdfium)
             .expect("page contents decode");
     }
     let content = join.finish();

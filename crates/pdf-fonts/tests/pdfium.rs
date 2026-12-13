@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use pdf_fonts::pdf_content_streams::{ResCx, operations};
 use pdf_fonts::{Fault, Font, FontKind, GlyphBox};
 use pdf_objects::limits::{Bounds, Budget};
-use pdf_objects::{ObjectId, Resolve};
+use pdf_objects::{ObjectId, Resolve, Rules};
 use pdf_structure::read::{Options, Reading};
 
 /// The most characters back a text page looks for the same code at the same place
@@ -221,8 +221,8 @@ fn ours(bytes: &[u8], kind: &str) -> String {
     }
     let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
     let mut faults = Vec::new();
-    let font =
-        Font::read(&reading, dict, &mut budget, &mut faults).expect("the case's objects read");
+    let font = Font::read(&reading, dict, Rules::Pdfium, &mut budget, &mut faults)
+        .expect("the case's objects read");
     // PDFium doesn't load such a font, and draws nothing in it. Each is told.
     let told =
         (faults.iter()).any(|(_, fault)| matches!(fault, Fault::DescendantFonts | Fault::CMap));

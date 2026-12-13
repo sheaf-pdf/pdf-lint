@@ -1035,7 +1035,7 @@ where
     // The most the joined content may come to: nothing is charged, or let
     // go, while it's joined.
     let cap = join.room();
-    for element in contents(objects, written) {
+    for element in contents(objects, written, opts.rules) {
         check_cancelled(opts)?;
         state.work(1)?;
         let (id, pushed) = match element {

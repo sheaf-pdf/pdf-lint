@@ -290,6 +290,7 @@ h-box-ref	0020 0 0 ; 0041 500 0 ; top 500 bottom -100
 h-box-elem-ref	0020 0 0 ; 0041 500 0 ; top 500 bottom -100
 h-box-elem-chain	0020 0 0 ; 0041 500 0 ; top 1 bottom -100
 h-box-elem-dangling	0020 0 0 ; 0041 500 0 ; top 1 bottom -100
+h-box-chain	0020 0 0 ; 0041 500 0 ; top 872 bottom -256
 w-base	0041 0 0 ; 0042 500 0 ; 0043 1100 0
 w-real	0041 0 0 ; 0042 500 0 ; 0043 1100 0
 w-range	0041 0 0 ; 0042 600 0 ; 0043 1200 0
@@ -572,6 +573,7 @@ t3-h-box-short	0042 0 0 ; top 100 bottom -200
 t3-h-box-long	0042 0 0 ; top 800 bottom -200
 t3-h-box-true	0042 0 0 ; top 100 bottom -200
 t3-h-box-ref	0042 0 0 ; top 800 bottom -200
+t3-h-box-chain	0042 0 0 ; top 100 bottom 0
 t3-h-box-elem-ref	0042 0 0 ; top 800 bottom -200
 t3-h-box-elem-chain	0042 0 0 ; top 100 bottom -200
 t3-procs-ref	0041 0 0 ; 0042 410 0 ; 0043 410 0

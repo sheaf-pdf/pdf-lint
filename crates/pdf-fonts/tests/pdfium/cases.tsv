@@ -290,6 +290,7 @@ h-box-ref	fonts-heights	h-box-ref.pdf
 h-box-elem-ref	fonts-heights	h-box-elem-ref.pdf
 h-box-elem-chain	fonts-heights	h-box-elem-chain.pdf
 h-box-elem-dangling	fonts-heights	h-box-elem-dangling.pdf
+h-box-chain	fonts-heights	h-box-chain.pdf
 w-base	fonts	w-base.pdf
 w-real	fonts	w-real.pdf
 w-range	fonts	w-range.pdf
@@ -572,6 +573,7 @@ t3-h-box-short	fonts-heights	t3-h-box-short.pdf
 t3-h-box-long	fonts-heights	t3-h-box-long.pdf
 t3-h-box-true	fonts-heights	t3-h-box-true.pdf
 t3-h-box-ref	fonts-heights	t3-h-box-ref.pdf
+t3-h-box-chain	fonts-heights	t3-h-box-chain.pdf
 t3-h-box-elem-ref	fonts-heights	t3-h-box-elem-ref.pdf
 t3-h-box-elem-chain	fonts-heights	t3-h-box-elem-chain.pdf
 t3-procs-ref	fonts	t3-procs-ref.pdf

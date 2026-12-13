@@ -712,7 +712,7 @@ fn contents_answer(contents: &[u8], objects: &[u8], ends: CodedEnds) -> String {
         .value(&mut ())
         .unwrap();
     let mut join = Join::new(&Bounds::DEFAULT);
-    match join.push_contents(&file, &contents) {
+    match join.push_contents(&file, &contents, Rules::Pdfium) {
         Ok(()) => answer(join.finish().bytes(), b"<< >>", ends),
         Err(refused) => format!("refused {refused}"),
     }

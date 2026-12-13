@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pdf_content_streams::{Concat, FORM_DEPTH, Join, Operand, Operator, Pushed, ResCx};
 use pdf_objects::limits::Budget;
 use pdf_objects::object::Stream;
-use pdf_objects::{Object, ObjectId, Resolve, Streams, Unreadable};
+use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams, Unreadable};
 
 use crate::fonts::{FontId, FontScope, Fonts};
 use crate::limits::{Caps, past};
@@ -609,7 +609,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             return Ok((GIVEN, frame.resources));
         }
         let mut none = ();
-        let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
+        let reader = Reader::new(self.objects, Rules::Pdfium, &Caps::DEFAULT, &mut none);
         let has = (frame.resources)
             .and_then(|resources| reader.dict_of_value(resources))
             .and_then(|resources| reader.dict(resources, category))
@@ -634,7 +634,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
     fn state(&mut self, frame: &Frame<'o>, name: &[u8]) -> Option<Current> {
         let font = self.holder(frame, b"ExtGState").and_then(|(_, resources)| {
             let mut none = ();
-            let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
+            let reader = Reader::new(self.objects, Rules::Pdfium, &Caps::DEFAULT, &mut none);
             let font = resources
                 .and_then(|resources| reader.dict_of_value(resources))
                 .and_then(|resources| reader.dict(resources, b"ExtGState"))
@@ -759,15 +759,17 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
         name: &[u8],
     ) -> Result<Option<(ObjectId, &'o Stream)>, Missed> {
         let mut none = ();
-        let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
-        let id = resources
+        let reader = Reader::new(self.objects, Rules::Pdfium, &Caps::DEFAULT, &mut none);
+        let written = resources
             .and_then(|resources| reader.dict_of_value(resources))
             .and_then(|resources| reader.dict(resources, b"XObject"))
-            .and_then(|xobjects| xobjects.get(name))
-            .and_then(Object::as_reference);
-        let form = id
-            .and_then(|id| reader.stream(id))
-            .filter(|(_, stream)| reader.byte_string(&stream.dict, b"Subtype") == Some(b"Form"));
+            .and_then(|xobjects| xobjects.get(name));
+        let id = written.and_then(Object::as_reference);
+        let form = written
+            .and_then(|written| reader.stream_of(written))
+            .filter(|(_, stream)| {
+                reader.name(&stream.dict, b"Subtype").as_deref() == Some(b"Form")
+            });
         match reader.failure() {
             Some(unreadable) => Err((id, unreadable.into())),
             None => Ok(form),
@@ -790,7 +792,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
 
     fn read_anew(&mut self, id: ObjectId, stream: &'o Stream) -> Result<FormRead<'o>, Error> {
         let mut none = ();
-        let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
+        let reader = Reader::new(self.objects, Rules::Pdfium, &Caps::DEFAULT, &mut none);
         let own = stream
             .dict
             .get(b"Resources")

@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use pdf_objects::{
-    Data, Dict, Form, Name, Object, ObjectId, Resolve, Span, Str, Stream, Streams, Unreadable,
-    Value, Why, dict, resolve_fn,
+    Data, Dict, Form, Name, Object, ObjectId, Resolve, Rules, Span, Str, Stream, Streams,
+    Unreadable, Value, Why, dict, resolve_fn,
 };
 use pdf_tokenizer::Kind;
 use pdf_tokenizer::decode::{self, NumberError};
@@ -326,21 +326,32 @@ pub(crate) enum Contents {
 }
 
 /// `contents` joined from `file` under `cap`, as PDFium's reading of a page's
-/// `/Contents` says, written plainly: a reference followed once; a stream, or
-/// an array of elements each a stream or, if not, an empty one; anything
-/// else nothing. A stream's data that doesn't decode for the file's own
+/// `/Contents` says, or ISO 32000-2's, by `rules`, written plainly: a
+/// reference followed once under PDFium's, so one to a reference names
+/// nothing, and through its chain under ISO's (7.3.10), one on a loop naming
+/// nothing; a stream, or an array of elements each a stream or, if not, an
+/// empty one; anything else nothing. A stream's data that doesn't decode for the file's own
 /// reason, damaged or through a filter not taken, is an empty one, said. An
 /// object on the way that doesn't read for the reader's own reason, or a
 /// stream's data that doesn't read for it, stops it there, as does the cap,
 /// the space before a stream counted first.
-pub(crate) fn plainly(file: &File, contents: &Object, cap: usize) -> Contents {
-    let named = |value: &Object| match value.value() {
-        Value::Ref(id) => match file.objects.get(id) {
-            None | Some(Err(Why::Damaged)) => Ok(None),
-            Some(Err(why)) => Err(Contents::Unread(*id, *why)),
-            Some(Ok(object)) => Ok(Some((object.clone(), Some(*id)))),
-        },
-        _ => Ok(Some((value.clone(), None))),
+pub(crate) fn plainly(file: &File, contents: &Object, rules: Rules, cap: usize) -> Contents {
+    let named = |value: &Object| {
+        let (mut value, mut named_by, mut seen) = (value.clone(), None, Vec::new());
+        while let Value::Ref(id) = value.value() {
+            let id = *id;
+            if (named_by.is_some() && rules != Rules::Iso) || seen.contains(&id) {
+                return Ok(None);
+            }
+            seen.push(id);
+            value = match file.objects.get(&id) {
+                None | Some(Err(Why::Damaged)) => return Ok(None),
+                Some(Err(why)) => return Err(Contents::Unread(id, *why)),
+                Some(Ok(object)) => object.clone(),
+            };
+            named_by = Some(id);
+        }
+        Ok(Some((value, named_by)))
     };
     let stream = |named: &Option<(Object, Option<ObjectId>)>| match named {
         Some((object, Some(id))) if matches!(object.value(), Value::Stream(_)) => Some(*id),
@@ -399,8 +410,9 @@ pub(crate) fn plainly(file: &File, contents: &Object, cap: usize) -> Contents {
 /// array of elements, a dictionary, a reference, null, a number, or an
 /// object that doesn't read, for the file's damage or the reader's own
 /// reason; 7 and 8 are none. Joined ([`Join::push_contents`]) under the
-/// default cap and under one of a few bytes, each stream its element's, it's
-/// what a plain reading of PDFium's says ([`plainly`]): the same streams, one
+/// default cap and under one of a few bytes, and under the rules the bytes
+/// choose, each stream its element's, it's what a plain reading of PDFium's
+/// or ISO 32000-2's says ([`plainly`]): the same streams, one
 /// whose data doesn't decode for the file's own reason joined as none and
 /// said, or refused by the same object for the same reason, or past the cap.
 /// And what's listed of it with nothing decoded is what was joined
@@ -467,13 +479,15 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
         1 => Object::null(),
         _ => reference(&mut input),
     };
-    [LIMITS.stream_bytes, input.below(24)].map(|cap| {
+    let caps = [LIMITS.stream_bytes, input.below(24)];
+    let rules = [Rules::Pdfium, Rules::Iso][input.below(2)];
+    caps.map(|cap| {
         let limits = Lim {
             stream_bytes: cap,
             ..LIMITS
         };
         let mut join = Join::new(&limits.bounds());
-        let pushed = join.push_contents(&file, &contents);
+        let pushed = join.push_contents(&file, &contents, rules);
         let page = join.finish();
         let read = match pushed {
             Ok(()) => {
@@ -489,10 +503,10 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
         };
         assert_eq!(
             read,
-            plainly(&file, &contents, cap),
-            "{contents:?} {file:?}"
+            plainly(&file, &contents, rules, cap),
+            "{contents:?} {file:?} {rules:?}"
         );
-        listed_as_joined(&file, &contents, &read);
+        listed_as_joined(&file, &contents, rules, &read);
         read
     })
 }
@@ -504,8 +518,8 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
 /// for the file's own reason; refused for an object or a stream's data that
 /// doesn't read, that's the first listed that doesn't. The list has no cap,
 /// so past the join's it says nothing.
-fn listed_as_joined(file: &File, contents: &Object, read: &Contents) {
-    let listed: Vec<_> = crate::contents(file, contents).collect();
+fn listed_as_joined(file: &File, contents: &Object, rules: Rules, read: &Contents) {
+    let listed: Vec<_> = crate::contents(file, contents, rules).collect();
     match read {
         Contents::Joined(streams, said) => {
             assert_eq!(listed.len(), streams.len(), "{contents:?} {file:?}");

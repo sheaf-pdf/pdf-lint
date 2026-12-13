@@ -85,6 +85,27 @@ impl<'o, R: Resolve<'o>> Resolve<'o> for Counting<'_, R> {
     }
 }
 
+/// A resolver that notes whether an object it gives is a reference: a chain of
+/// references, which [`Space::read`] follows (ISO 32000-2, 7.3.10) and PDFium's
+/// count doesn't.
+#[derive(Clone, Copy)]
+struct Chaining<'c, R> {
+    objects: R,
+    chained: &'c Cell<bool>,
+}
+
+impl<'o, R: Resolve<'o>> Resolve<'o> for Chaining<'_, R> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        let read = self.objects.resolve(id);
+        if let Ok(Some(object)) = &read
+            && object.as_reference().is_some()
+        {
+            self.chained.set(true);
+        }
+        read
+    }
+}
+
 /// A resolver that fails every lookup for `why`, and one that has nothing.
 #[derive(Clone, Copy)]
 struct Failing {
@@ -250,9 +271,10 @@ impl Sink<Fault> for Unwanted {
 /// within the work it's given and a sink's within twice that, its checks'
 /// allowance apart; a space or none with a fault told; and, the one between the
 /// two readings,
-/// a space with no fault told counts by [`Space::components`] as [`components`]
-/// does, where no cap ended a branch of that, but for a Pattern space over more
-/// than 16. And failing reads, of some objects or all, alike under every sink.
+/// a space with no fault told, read through no chain of references, counts by
+/// [`Space::components`] as [`components`] does, where no cap ended a branch of
+/// that, but for a Pattern space over more than 16. And failing reads, of some
+/// objects or all, alike under every sink.
 fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
     let asked = Cell::new(0);
     let counting = Counting {
@@ -279,7 +301,14 @@ fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
         Ok(plain.clone())
     );
 
-    if faults.is_empty() {
+    let chained = Cell::new(false);
+    let chaining = Chaining {
+        objects,
+        chained: &chained,
+    };
+    // A sink that wants faults, so the checks look up what they read.
+    let _ = Space::read(chaining, value, &mut budget(), &mut Vec::new());
+    if faults.is_empty() && !chained.get() {
         let space = plain.as_ref().expect("no space without a fault");
         let read = counted(objects, value, &mut budget()).expect("nothing fails");
         let (count, capped) = (read.count, read.capped);
@@ -974,9 +1003,10 @@ mod tests {
     }
 
     /// The last seed's file has output intents: through a reading, the two
-    /// profiles that are no stream's data are passed over, an entry reached
-    /// by two references and one that's no dictionary passed by, and the
-    /// profile that is a stream taken. Through the document the reading
+    /// profiles that are no stream's data are passed over, and the one an
+    /// entry reached by two references names, through its chain (ISO 32000-2,
+    /// 7.3.10), again; one that's no dictionary is passed by, and the profile
+    /// that is a stream taken. Through the document the reading
     /// makes, which alone holds no data of the file's streams, the read fails
     /// at that profile, saying why, and takes it for none no more than the
     /// reading does.
@@ -985,7 +1015,11 @@ mod tests {
         let id = |number| ObjectId::new(number, 0);
         let file = file_of(fixtures().last().unwrap());
         let reading = Reading::open(&file, &Options::DEFAULT).unwrap();
-        let passed = vec![(id(3), Why::Damaged), (id(99), Why::Damaged)];
+        let passed = vec![
+            (id(3), Why::Damaged),
+            (id(99), Why::Damaged),
+            (id(99), Why::Damaged),
+        ];
         let found = Some(Ok((Some((id(8), 0)), passed)));
         assert_eq!(intent(&&reading, reading.trailer().dict()), found);
         let document = reading.to_document().unwrap();

@@ -10,10 +10,11 @@
 //! ([`Walk::family`]). A reference is followed once by what reads a value, so a
 //! reference to a reference is what neither path takes, though a value's
 //! accessors follow one more. The numbers it asks of a space are read as its
-//! accessors read them ([`integer`], [`float`]).
+//! accessors read them ([`access::pdfium_integer_of`], [`access::pdfium_float_of`]).
 
+use pdf_objects::access;
 use pdf_objects::limits::Budget;
-use pdf_objects::{Object, ObjectId, Resolve, Triage, Unreadable, Value};
+use pdf_objects::{Object, ObjectId, Resolve, Unreadable, Value};
 
 use crate::function::{self, Shape};
 use crate::limits::Caps;
@@ -149,18 +150,17 @@ pub(crate) fn counted_under<'o, R: Resolve<'o>>(
     })
 }
 
-/// Object `id`, or none where it isn't there: one that's
+/// Object `id`, or none where it isn't there, by the read triage
+/// ([`access::resolve_with`]): one that's
 /// [`Why::Damaged`](pdf_objects::Why::Damaged) is read as one that isn't
-/// ([`Triage::Damaged`]), and any other failure is the `Err`.
+/// ([`Triage::Damaged`](pdf_objects::Triage::Damaged)), and any other failure is
+/// the `Err`.
 pub(crate) fn look<'o, R: Resolve<'o>>(
     objects: &R,
     id: ObjectId,
 ) -> Result<Option<&'o Object>, Unreadable> {
-    match objects.resolve(id).map_err(Unreadable::triage) {
-        Ok(read) => Ok(read),
-        Err(Triage::Damaged(_)) => Ok(None),
-        Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
-    }
+    // PDFium's count tells nothing.
+    access::resolve_with(objects, id, None, None, &mut ())
 }
 
 /// A space that loaded, as far as what holds it asks.
@@ -229,60 +229,6 @@ fn stock(name: &[u8]) -> Option<Loaded> {
     }
 }
 
-/// An integer as PDFium's parser holds it: one with no sign in 32 bits
-/// unsigned, a negative one in 32 bits signed, and past those 0. A positive one
-/// with a sign is held by the first rule here, as an `Object` doesn't keep the
-/// sign; PDFium's has only 31 bits, and nothing here tells the two apart but a
-/// white point's number past them.
-fn held(n: i64) -> Number32 {
-    if let Ok(unsigned) = u32::try_from(n) {
-        Number32::Unsigned(unsigned)
-    } else if let Ok(signed) = i32::try_from(n) {
-        Number32::Signed(signed)
-    } else {
-        Number32::Unsigned(0)
-    }
-}
-
-/// An integer as [`held`] holds it.
-#[derive(Clone, Copy)]
-enum Number32 {
-    Unsigned(u32),
-    Signed(i32),
-}
-
-/// What PDFium's integer accessor reads of `object`, itself no reference: an
-/// integer as it holds it, past 31 bits with no sign wrapping to a negative; a
-/// real cut from its 32-bit float, saturating; `true` as 1; anything else 0.
-pub(crate) fn integer(object: &Object) -> i32 {
-    match object.value() {
-        Value::Integer(n) => match held(*n) {
-            Number32::Unsigned(n) => n as i32,
-            Number32::Signed(n) => n,
-        },
-        Value::Real(real) => *real as f32 as i32,
-        Value::Bool(true) => 1,
-        _ => 0,
-    }
-}
-
-/// What PDFium's float accessor reads of `object`, itself no reference: a
-/// number's 32-bit float, anything else 0, `true` too.
-///
-/// An `Object`'s real is an `f64`, parsed by the reader's rules, where PDFium
-/// parses the bytes to a float itself: a real of many digits can round
-/// otherwise (`1.00000005960464478`).
-pub(crate) fn float(object: &Object) -> f32 {
-    match object.value() {
-        Value::Integer(n) => match held(*n) {
-            Number32::Unsigned(n) => n as f32,
-            Number32::Signed(n) => n as f32,
-        },
-        Value::Real(real) => *real as f32,
-        _ => 0.0,
-    }
-}
-
 impl<'l, 'o, R: Resolve<'o>> Walk<'l, R> {
     /// A walk under `caps` that spends its visits from `purse`.
     pub(crate) fn new(objects: R, caps: Caps, purse: Purse<'l>) -> Walk<'l, R> {
@@ -345,7 +291,7 @@ impl<'l, 'o, R: Resolve<'o>> Walk<'l, R> {
     /// What PDFium's integer accessor reads of `value`, 0 for none.
     pub(crate) fn integer(&mut self, value: Option<&'o Object>) -> Result<i32, Unreadable> {
         let Some(value) = value else { return Ok(0) };
-        Ok(self.seen(value)?.map_or(0, integer))
+        Ok(self.seen(value)?.map_or(0, access::pdfium_integer_of))
     }
 
     /// The bytes of a name or a string, as PDFium's accessor reads them; none
@@ -478,7 +424,8 @@ impl<'l, 'o, R: Resolve<'o>> Walk<'l, R> {
         let Some([x, y, z]) = self.array(dict.get(b"WhitePoint"))? else {
             return Ok(None);
         };
-        let mut read = |value| Ok::<f32, Unreadable>(self.seen(value)?.map_or(0.0, float));
+        let mut read =
+            |value| Ok::<f32, Unreadable>(self.seen(value)?.map_or(0.0, access::pdfium_float_of));
         let (x, y, z) = (read(x)?, read(y)?, read(z)?);
         let holds = x > 0.0 && y == 1.0 && z > 0.0;
         Ok(holds.then_some(Loaded::new(components, Kind::Plain)))

@@ -835,9 +835,10 @@ fn nodes_taken_off(
 
 /// What a page says of itself: its content streams and its thumbnail. It's told
 /// from the page's dictionary, its content streams the ones its `/Contents`
-/// names as a reader of the page takes them ([`pdf_content_streams::contents`]):
-/// a stream, or each element of an array that's one, a reference followed
-/// once. What `/Contents` names that's no stream is placed with the page as
+/// names as a reader of the page takes them by ISO 32000-2's rules, as the
+/// graph's page tree is read ([`pdf_content_streams::contents`]): a stream, or
+/// each element of an array that's one, through its chain of references
+/// (7.3.10). What `/Contents` names that's no stream is placed with the page as
 /// anything else it refers to is ([`page_references`]), and isn't its content.
 fn page_said(doc: &Document, id: ObjectId, dict: Option<&Dict>) -> Page {
     let mut page = Page::new(id);
@@ -850,7 +851,7 @@ fn page_said(doc: &Document, id: ObjectId, dict: Option<&Dict>) -> Page {
         // and so is a `/Contents` that doesn't: this lists what the file to
         // write holds of the page, and an object that doesn't read has no
         // body in it (`write::bodies`), so there's nothing of it to place.
-        let listed = pdf_content_streams::contents(doc, contents);
+        let listed = pdf_content_streams::contents(doc, contents, Rules::Iso);
         page.contents = listed
             .filter_map(|element| element.ok().flatten())
             .collect();
@@ -1037,11 +1038,11 @@ mod tests {
     use super::*;
 
     /// A page's content streams are the streams its `/Contents` names, as a
-    /// reader of the page takes them: a stream, or the elements of an array
-    /// that are streams, in order, a reference followed once. What's no
-    /// stream isn't listed: a dictionary, a reference to nothing, a
-    /// reference to a reference. Nor is an element that doesn't read,
-    /// whatever the reason, and the streams around it still are.
+    /// reader of the page takes them by ISO 32000-2's rules: a stream, or the
+    /// elements of an array that are streams, in order, each through its chain
+    /// of references (7.3.10). What's no stream isn't listed: a dictionary, a
+    /// reference to nothing, a loop of references. Nor is an element that
+    /// doesn't read, whatever the reason, and the streams around it still are.
     #[test]
     fn a_pages_content_streams_are_the_streams_its_contents_names() {
         let id = |number| ObjectId::new(number, 0);
@@ -1051,7 +1052,9 @@ mod tests {
         doc.set(id(5), stream());
         doc.set(id(6), dict! { "A" => 1 });
         doc.set(id(7), Object::reference(4));
-        let elements = [4, 6, 5, 99, 7, 4].map(Object::reference).to_vec();
+        doc.set(id(13), Object::reference(14));
+        doc.set(id(14), Object::reference(13));
+        let elements = [4, 6, 5, 99, 7, 13].map(Object::reference).to_vec();
         doc.set(id(8), elements.clone());
         let elsewhere = Unread::Elsewhere {
             offset: 9,
@@ -1071,9 +1074,10 @@ mod tests {
             said.contents
         };
         assert_eq!(said(Object::reference(4)), [id(4)]);
+        assert_eq!(said(Object::reference(7)), [id(4)]);
         assert_eq!(said(Object::from(elements)), [id(4), id(5), id(4)]);
         assert_eq!(said(Object::reference(8)), [id(4), id(5), id(4)]);
-        for none in [6, 7, 99, 9, 10] {
+        for none in [6, 13, 99, 9, 10] {
             assert_eq!(said(Object::reference(none)), [], "{none}");
         }
         assert_eq!(said(Object::null()), []);

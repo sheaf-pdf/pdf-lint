@@ -175,9 +175,9 @@ pub enum Fault {
     /// as the parameter of a CIE-based space, as PDFium reads it.
     #[error("a color space's parameter isn't a dictionary")]
     NotADictionary,
-    /// A reference to an object that's a reference. No clause forbids it
-    /// (7.3.10), and it's read through, but PDFium doesn't follow most of them,
-    /// so its reading of the space can part from this one.
+    /// A reference to an object that's a reference, where a function is read
+    /// by PDFium's rules, which stop at one: no clause forbids it (7.3.10), and
+    /// ISO 32000-2's rules read through it, telling nothing.
     #[error("a reference to an object that's a reference")]
     Chained,
     /// A reference to what's already on the way down to it, a space held in

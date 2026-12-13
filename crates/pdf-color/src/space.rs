@@ -4,11 +4,13 @@
 //!
 //! [`Space::read`] is the other reading from [`components`](crate::components),
 //! which is PDFium's and takes what ISO's doesn't. The two are tied by a promise:
-//! a value read with a sink that wants faults, none told, has the same count by
-//! both, where [`counted`](crate::counted) meets no cap, but for a Pattern space
-//! over more than 16 components, which no clause refuses and PDFium does. It's why
-//! a reference to a reference is a fault, a tint transform that doesn't load, and a
-//! white point that PDFium's 32-bit reading makes 0.
+//! a value read with a sink that wants faults, none told, through no chain of
+//! references, has the same count by both, where [`counted`](crate::counted) meets
+//! no cap, but for a Pattern space over more than 16 components, which no clause
+//! refuses and PDFium does. It's why a tint transform that doesn't load is a fault,
+//! and a white point that PDFium's 32-bit reading makes 0. A chain of references,
+//! which ISO 32000-2 allows (7.3.10) and PDFium's count stops at, is read through
+//! and told nowhere.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -17,7 +19,7 @@ use std::iter::FusedIterator;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::{
-    Dict, Name, Object, ObjectId, Resolve, Str, Stream, Streams, Triage, Unreadable,
+    Dict, Name, Object, ObjectId, Resolve, Rules, Str, Stream, Streams, Triage, Unreadable,
 };
 
 use crate::fault::Fault;
@@ -166,11 +168,11 @@ pub enum Space<'o> {
 
 /// A CalGray, CalRGB or Lab space's parameters (8.6.5.2 to 8.6.5.4).
 ///
-/// Direct `/WhitePoint` (plus direct `CalGray` `/Gamma` and `CalRGB` `/Gamma` /
-/// `/Matrix`) values are captured when the dictionary is read; indirect
-/// `/BlackPoint`, `/Gamma`, `/Matrix` and `/Range` entries are checked on a
-/// separate budget when `sink.wants()` is `true` (or resolved on demand during
-/// [`PreparedSpace`](crate::PreparedSpace) preparation).
+/// `/WhitePoint` is read when the dictionary is; `/BlackPoint`, `/Gamma`, `/Matrix`
+/// and `/Range` are checked on a separate budget when `sink.wants()` is `true`, and
+/// `/Gamma`, `/Matrix` and `/Range` are read on demand during
+/// [`PreparedSpace`](crate::PreparedSpace) preparation. Each is read through its
+/// chain of references (ISO 32000-2, 7.3.10).
 ///
 /// `#[non_exhaustive]`, as each struct of a space's parameters is: read by
 /// its fields and made only by this crate, so a parameter more can be held
@@ -182,9 +184,6 @@ pub struct Cie<'o> {
     pub dict: Option<&'o Dict>,
     /// `/WhitePoint`, where it's three numbers, whatever they are.
     pub white_point: Option<[f64; 3]>,
-    pub(crate) direct_cal_gray_gamma: Option<f32>,
-    pub(crate) direct_cal_rgb_gamma: Option<[f32; 3]>,
-    pub(crate) direct_cal_rgb_matrix: Option<[f32; 9]>,
 }
 
 /// An ICCBased space's parameters (8.6.5.5). Its profile isn't opened.
@@ -745,20 +744,17 @@ pub(crate) fn table_90_decode(
 }
 
 impl<'o> Cie<'o> {
-    /// Resolves `CalGray` `/Gamma` (`> 0`), returning the pre-parsed direct value without
-    /// re-reading the dictionary when `/Gamma` was written inline.
+    /// `CalGray`'s `/Gamma`, where it's a number above 0, through its chain of
+    /// references, each object looked up a unit of `budget`'s work.
     pub(crate) fn cal_gray_gamma<R: Resolve<'o>>(
         &self,
         objects: &R,
         budget: &mut Budget,
     ) -> Result<Option<f32>, Unreadable> {
-        if let Some(g) = self.direct_cal_gray_gamma {
-            return Ok(Some(g));
-        }
         let Some(entry) = self
             .dict
             .and_then(|d| d.get(b"Gamma"))
-            .filter(|v| v.as_reference().is_some())
+            .filter(|v| !v.is_null())
         else {
             return Ok(None);
         };
@@ -771,38 +767,31 @@ impl<'o> Cie<'o> {
             .map(|g| g as f32))
     }
 
-    /// Resolves `CalRGB` `(/Gamma, /Matrix)`, returning pre-parsed direct arrays when inline and
-    /// resolving indirect references only when needed.
+    /// `CalRGB`'s `/Gamma` and `/Matrix`, each through its chain of references
+    /// and each its default (8.6.5.3) where it isn't what it should be: each
+    /// object looked up a unit of `budget`'s work.
     pub(crate) fn cal_rgb_params<R: Resolve<'o>>(
         &self,
         objects: &R,
         budget: &mut Budget,
     ) -> Result<([f32; 3], [f32; 9]), Unreadable> {
-        let gamma = if let Some(g) = self.direct_cal_rgb_gamma {
-            g
-        } else if let Some(entry) = self
-            .dict
-            .and_then(|d| d.get(b"Gamma"))
-            .filter(|v| !v.is_null())
-        {
-            match read_number_vec(objects, entry, 3, budget)? {
+        let entry = |key: &[u8]| {
+            (self.dict)
+                .and_then(|d| d.get(key))
+                .filter(|v| !v.is_null())
+        };
+        let gamma = match entry(b"Gamma") {
+            Some(entry) => match read_number_vec(objects, entry, 3, budget)? {
                 Some(nums) if nums.iter().all(|&v| v > 0.0) => {
                     [nums[0] as f32, nums[1] as f32, nums[2] as f32]
                 }
                 _ => [1.0, 1.0, 1.0],
-            }
-        } else {
-            [1.0, 1.0, 1.0]
+            },
+            None => [1.0, 1.0, 1.0],
         };
-
-        let matrix = if let Some(m) = self.direct_cal_rgb_matrix {
-            m
-        } else if let Some(entry) = self
-            .dict
-            .and_then(|d| d.get(b"Matrix"))
-            .filter(|v| !v.is_null())
-        {
-            match read_number_vec(objects, entry, 9, budget)? {
+        let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let matrix = match entry(b"Matrix") {
+            Some(entry) => match read_number_vec(objects, entry, 9, budget)? {
                 Some(nums) => {
                     let mut out = [0.0_f32; 9];
                     for (dst, src) in out.iter_mut().zip(nums) {
@@ -810,12 +799,10 @@ impl<'o> Cie<'o> {
                     }
                     out
                 }
-                None => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-            }
-        } else {
-            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+                None => identity,
+            },
+            None => identity,
         };
-
         Ok((gamma, matrix))
     }
 
@@ -982,7 +969,7 @@ pub(crate) fn resolve_bounded<'o, R: Resolve<'o>>(
     match crate::walk::through_refs(
         objects,
         obj,
-        false,
+        Rules::Iso,
         Caps::DEFAULT.space_depth,
         &mut Purse::Work(budget),
         &mut told,

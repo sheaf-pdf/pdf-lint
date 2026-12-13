@@ -606,40 +606,6 @@ fn each_fault_by_its_clause() {
             &[tint],
             Fault::NotADictionary,
         ),
-        // A reference to a reference.
-        ("5 0 R", &["6 0 R", "/DeviceGray"], Fault::Chained),
-        (
-            "[/Indexed 5 0 R 0 <00>]",
-            &["6 0 R", "/DeviceGray"],
-            Fault::Chained,
-        ),
-        (
-            "[/Pattern 5 0 R]",
-            &["6 0 R", "/DeviceGray"],
-            Fault::Chained,
-        ),
-        (
-            "[/ICCBased 5 0 R]",
-            &["<< /Length 0 /N 6 0 R >>", "7 0 R", "3"],
-            Fault::Chained,
-        ),
-        ("[/CalGray 5 0 R]", &["6 0 R", CAL], Fault::Chained),
-        (
-            "[/CalGray << /WhitePoint 5 0 R >>]",
-            &["6 0 R", "[1 1 1]"],
-            Fault::Chained,
-        ),
-        (
-            "[/DeviceN [5 0 R] /G 7 0 R]",
-            &["6 0 R", "/A", tint],
-            Fault::Chained,
-        ),
-        ("[5 0 R]", &["6 0 R", "/DeviceGray"], Fault::Chained),
-        (
-            "[/Separation /A /G 5 0 R]",
-            &["6 0 R", tint],
-            Fault::Chained,
-        ),
         // Caps and loops.
         ("5 0 R", &["5 0 R"], Fault::Loop),
         ("5 0 R", &["6 0 R", "5 0 R"], Fault::Loop),
@@ -664,6 +630,65 @@ fn each_fault_by_its_clause() {
     }
 }
 
+/// A reference to a reference is read through, as any chain of them is (ISO
+/// 32000-2, 7.3.10), and told nowhere: each space below is read as it would be
+/// with what the chain ends in written in its place.
+#[test]
+fn a_chain_of_references_is_read_through_untold() {
+    let tint = TINT_1;
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("5 0 R", &["6 0 R", "/DeviceGray"], "/DeviceGray"),
+        (
+            "[/Indexed 5 0 R 0 <00>]",
+            &["6 0 R", "/DeviceGray"],
+            "[/Indexed /DeviceGray 0 <00>]",
+        ),
+        (
+            "[/Pattern 5 0 R]",
+            &["6 0 R", "/DeviceGray"],
+            "[/Pattern /DeviceGray]",
+        ),
+        (
+            "[/CalGray << /WhitePoint 5 0 R >>]",
+            &["6 0 R", "[1 1 1]"],
+            "[/CalGray << /WhitePoint [1 1 1] >>]",
+        ),
+        ("[5 0 R]", &["6 0 R", "/DeviceGray"], "[/DeviceGray]"),
+    ];
+    for (text, extra, direct) in cases {
+        let (space, faults) = read(text, extra);
+        assert!(!faults.contains(&Fault::Chained), "{text}: {faults:?}");
+        let (written, faults_written) = read(direct, &[]);
+        assert_eq!(
+            space.as_ref().map(Space::family),
+            written.as_ref().map(Space::family),
+            "{text}"
+        );
+        assert_eq!(
+            space.as_ref().map(Space::components),
+            written.as_ref().map(Space::components)
+        );
+        assert_eq!(faults, faults_written, "{text}");
+    }
+    // What the chain ends in is read as it is.
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "[/ICCBased 5 0 R]",
+            &["<< /Length 0 /N 6 0 R >>", "7 0 R", "3"],
+        ),
+        ("[/CalGray 5 0 R]", &["6 0 R", CAL]),
+        ("[/DeviceN [5 0 R] /G 7 0 R]", &["6 0 R", "/A", tint]),
+        ("[/Separation /A /G 5 0 R]", &["6 0 R", tint]),
+    ];
+    for (text, extra) in cases {
+        let (space, faults) = read(text, extra);
+        assert!(space.is_some(), "{text}: {faults:?}");
+        assert!(!faults.contains(&Fault::Chained), "{text}: {faults:?}");
+    }
+    let (space, _) = read(cases[0].0, cases[0].1);
+    assert_eq!(space.and_then(|space| space.components()), Some(3));
+}
+
 /// What it reads where it's the reader's own cap, or where there's a damaged
 /// object: each told by what it is.
 #[test]
@@ -682,7 +707,7 @@ fn caps_and_damage_are_told() {
     // The call's work running out stops it, as the visits' cap did.
     let (space, faults) = read_under(chain, Caps::DEFAULT, work(1));
     assert_eq!(space, None);
-    assert_eq!(faults, [Fault::Chained, Fault::TooManyVisits]);
+    assert_eq!(faults, [Fault::TooManyVisits]);
 
     // Told once, however many are stopped by it.
     let names = file(
@@ -1380,7 +1405,7 @@ fn faults_placed(
 #[test]
 fn a_fault_of_what_a_reference_led_to_is_in_that_object() {
     let separation = "[/Separation 6 0 R /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 >>]";
-    let cases: [(&[&str], (Fault, u32)); 11] = [
+    let cases: [(&[&str], (Fault, u32)); 10] = [
         (
             &[
                 "[/ICCBased 6 0 R]",
@@ -1399,7 +1424,6 @@ fn a_fault_of_what_a_reference_led_to_is_in_that_object() {
         ),
         (&["[6 0 R /DeviceGray]", "7"], (Fault::NotASpace, 6)),
         (&["6 0 R", "7"], (Fault::NotASpace, 6)),
-        (&["6 0 R", "7 0 R", "/DeviceGray"], (Fault::Chained, 5)),
         (&[separation, "7"], (Fault::ColorantName, 6)),
         (
             &[
@@ -1436,9 +1460,12 @@ fn a_fault_of_what_a_reference_led_to_is_in_that_object() {
     }
 
     // A reference to nothing is told of the reference, in what it's written in,
-    // through a chain too.
+    // through a chain too, which is told nowhere.
     let told = told_in(&["[/Indexed /DeviceGray 6 0 R <00>]", "7 0 R", "99 0 R"]);
-    assert!(told.contains(&(Fault::Chained, 6)), "{told:?}");
+    assert!(
+        told.iter().all(|(fault, _)| *fault != Fault::Chained),
+        "{told:?}"
+    );
     assert!(told.contains(&(Fault::Hival, 5)), "{told:?}");
 }
 

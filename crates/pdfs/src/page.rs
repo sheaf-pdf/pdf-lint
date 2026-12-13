@@ -164,7 +164,7 @@ where
     phase!(DEBUG, "content");
     let mut join = join(budget);
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-        join.push_contents(objects, contents)?;
+        join.push_contents(objects, contents, Rules::Pdfium)?;
     }
     let resources = page.attribute(Inheritable::Resources);
     let res = ResCx::read(
@@ -467,7 +467,7 @@ where
     phase!(DEBUG, "interpret");
     let mut join = join(budget);
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-        join.push_contents(objects, contents)?;
+        join.push_contents(objects, contents, Rules::Pdfium)?;
     }
     let concat = join.finish();
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
@@ -518,7 +518,7 @@ where
     phase!(DEBUG, "encode");
     let mut join = join(budget);
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-        join.push_contents(objects, contents)?;
+        join.push_contents(objects, contents, Rules::Pdfium)?;
     }
     let concat = join.finish();
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
@@ -573,7 +573,7 @@ where
     phase!(DEBUG, "text_page");
     let mut join = join(budget);
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-        join.push_contents(objects, contents)?;
+        join.push_contents(objects, contents, Rules::Pdfium)?;
     }
     let concat = join.finish();
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);

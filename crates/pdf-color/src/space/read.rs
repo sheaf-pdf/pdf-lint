@@ -6,11 +6,12 @@
 
 use std::cell::Cell;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::{Dict, Entry, Object, ObjectId, Resolve, Span, Unreadable, Value, Why};
+use pdf_objects::{Dict, Entry, Object, ObjectId, Resolve, Rules, Span, Unreadable, Value, Why};
 
-use crate::count::{Hop, Walk, float};
+use crate::count::{Hop, Walk};
 use crate::fault::Fault;
 use crate::function;
 use crate::limits::{Caps, as_visits};
@@ -85,23 +86,6 @@ fn entry_of<'o>(dict: &'o Dict, key: &[u8]) -> Option<&'o Object> {
     dict.get(key).filter(|value| !value.is_null())
 }
 
-fn direct_positive_f32(dict: &Dict, key: &[u8]) -> Option<f32> {
-    entry_of(dict, key)?
-        .as_number()
-        .filter(|&v| v.is_finite() && v > 0.0)
-        .map(|v| v as f32)
-}
-
-fn direct_f32_array<const N: usize>(dict: &Dict, key: &[u8]) -> Option<[f32; N]> {
-    let items = entry_of(dict, key)?.as_array().filter(|a| a.len() == N)?;
-    let mut out = [0.0_f32; N];
-    for (dst, item) in out.iter_mut().zip(items) {
-        let n = item.as_number().filter(|v| v.is_finite())?;
-        *dst = n as f32;
-    }
-    Some(out)
-}
-
 impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
     pub(super) fn new(
         objects: R,
@@ -164,7 +148,7 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
         through_refs(
             &self.objects,
             written,
-            false,
+            Rules::Iso,
             self.caps.space_depth,
             &mut purse,
             told,
@@ -364,9 +348,6 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
         let none = Cie {
             dict: None,
             white_point: None,
-            direct_cal_gray_gamma: None,
-            direct_cal_rgb_gamma: None,
-            direct_cal_rgb_matrix: None,
         };
         let Some(written) = self.element(parts, 1, at) else {
             return Ok(none);
@@ -384,23 +365,10 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
                 }
             };
             let white_point = reader.white_point(dict, object.at())?;
-            let direct_cal_gray_gamma = (family == Family::CalGray)
-                .then(|| direct_positive_f32(dict, b"Gamma"))
-                .flatten();
-            let direct_cal_rgb_gamma = (family == Family::CalRGB)
-                .then(|| direct_f32_array::<3>(dict, b"Gamma"))
-                .flatten()
-                .filter(|g| g.iter().all(|&v| v > 0.0));
-            let direct_cal_rgb_matrix = (family == Family::CalRGB)
-                .then(|| direct_f32_array::<9>(dict, b"Matrix"))
-                .flatten();
             reader.check(|reader| reader.check_cie(family, dict));
             Ok(Some(Cie {
                 dict: Some(dict),
                 white_point,
-                direct_cal_gray_gamma,
-                direct_cal_rgb_gamma,
-                direct_cal_rgb_matrix,
             }))
         })?;
         Ok(read.unwrap_or(none))
@@ -427,7 +395,8 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
         };
         let number = |object: &Object| object.as_number().unwrap_or(0.0);
         let held = [number(x), number(y), number(z)];
-        let above_zero = |object: &Object| number(object) > 0.0 && float(object) > 0.0;
+        let above_zero =
+            |object: &Object| number(object) > 0.0 && access::pdfium_float_of(object) > 0.0;
         if !(above_zero(x) && number(y) == 1.0 && above_zero(z)) {
             self.say(point.at(), Fault::WhitePoint);
         }

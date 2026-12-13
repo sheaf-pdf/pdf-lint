@@ -332,7 +332,14 @@ fn a_missing_font_falls_back_by_name_and_keeps_its_style() {
         let fallback = FieldFont::standard(face);
         let written = face.dict();
         let mut budget = pdf_objects::limits::Budget::default();
-        let read = Font::read(reading(&objects), &written, &mut budget, &mut ()).unwrap();
+        let read = Font::read(
+            reading(&objects),
+            &written,
+            Rules::Pdfium,
+            &mut budget,
+            &mut (),
+        )
+        .unwrap();
         for code in 0..=255 {
             let (ours, theirs) = (fallback.font(), &read);
             assert_eq!(

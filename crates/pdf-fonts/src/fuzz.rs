@@ -16,7 +16,7 @@ use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Stream;
 use pdf_objects::parse::Parser;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, dict};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why, dict};
 
 use crate::fixture::{
     OpenType, cff_program, cid_cff_program, composite_bomb_program, composite_of_program,
@@ -167,7 +167,7 @@ pub fn written(data: &[u8]) {
         let read = |font: Std14| {
             let (dict, none) = (font.dict(), crate::fonts::NoObjects);
             let mut nothing = Bounds::DEFAULT.with_memory(0).with_work(0).budget();
-            let read = Font::read(none, &dict, &mut nothing, &mut ());
+            let read = Font::read(none, &dict, Rules::Pdfium, &mut nothing, &mut ());
             read.expect("a font by name alone has no stream to decompress")
         };
         Std14::ALL.map(read).into()
@@ -512,13 +512,14 @@ where
     let Some(dict) = font.as_dict() else {
         return false;
     };
+    by_iso(objects, dict, failing_is_all);
     let asked = Cell::new(0);
     let counting = Counting {
         objects,
         asked: &asked,
     };
     let mut budget = BUDGET.budget();
-    let read = Font::read(counting, dict, &mut budget, &mut ());
+    let read = Font::read(counting, dict, Rules::Pdfium, &mut budget, &mut ());
     let work = asked.get();
     match &read {
         Ok(read) => assert_eq!(budget.memory_used(), read.cost()),
@@ -534,9 +535,12 @@ where
     asked.set(0);
     let mut told: Vec<(Place, Fault)> = Vec::new();
     let mut kept = BUDGET.budget();
-    let with_sink = Font::read(counting, dict, &mut kept, &mut told);
+    let with_sink = Font::read(counting, dict, Rules::Pdfium, &mut kept, &mut told);
     assert_eq!(said(&with_sink), first);
     assert_eq!((spent(&kept), asked.get()), (spent(&budget), work));
+    // PDFium's rules go into no chain far enough to meet a loop.
+    let looped = |(_, fault): &(Place, Fault)| matches!(fault, Fault::ReferenceLoop { .. });
+    assert!(!told.iter().any(looped), "{told:?}");
     // Each says something, and is of a kind the list has, named as the variant its
     // `Debug` begins with.
     for (_, fault) in &told {
@@ -649,7 +653,15 @@ where
     };
     asked.set(0);
     let mut budget = SMALL.with_memory(16).budget();
-    let under = Font::read_as(counting, dict, &small, &mut budget, &mut (), true);
+    let under = Font::read_as(
+        counting,
+        dict,
+        Rules::Pdfium,
+        &small,
+        &mut budget,
+        &mut (),
+        true,
+    );
     assert!(asked.get() <= work, "{} past {work}", asked.get());
     if let Ok(under) = &under {
         digest(under);
@@ -674,7 +686,7 @@ where
         asked: &gave,
     };
     let mut budget = BUDGET.budget();
-    let over = Font::read(overgiving, dict, &mut budget, &mut ());
+    let over = Font::read(overgiving, dict, Rules::Pdfium, &mut budget, &mut ());
     if gave.get() && !matches!(&over, Err(Error::Unreadable(_))) {
         assert!(matches!(&over, Err(Error::Budget(_))), "{over:?}");
         assert_eq!(spent(&budget), (0, 0));
@@ -717,7 +729,7 @@ where
         };
         let mut budget = BUDGET.budget();
         let mut failing_told: Vec<(Place, Fault)> = Vec::new();
-        let read = Font::read(failing, dict, &mut budget, &mut failing_told);
+        let read = Font::read(failing, dict, Rules::Pdfium, &mut budget, &mut failing_told);
         if read.is_err() {
             assert_eq!(spent(&budget), (0, 0));
         }
@@ -763,8 +775,47 @@ where
     first.is_ok()
 }
 
+/// `dict` read over `objects` by ISO 32000-2's rules, the promises of either rules'
+/// reading held: it never panics; what's charged to the budget's memory is the font's
+/// cost, or nothing where it fails; a sink changes nothing, what's read, what it costs
+/// or what's looked up; it fails only for the budget where nothing's made to fail, or
+/// for a chain of references longer than is followed; and a reference to a reference
+/// is never told, as ISO 32000-2's rules follow it (7.3.10).
+fn by_iso<'o, O>(objects: O, dict: &'o Dict, failing_is_all: bool)
+where
+    O: Resolve<'o> + Streams + Copy,
+{
+    let asked = Cell::new(0);
+    let counting = Counting {
+        objects,
+        asked: &asked,
+    };
+    let mut budget = BUDGET.budget();
+    let read = Font::read(counting, dict, Rules::Iso, &mut budget, &mut ());
+    let work = asked.get();
+    match &read {
+        Ok(read) => assert_eq!(budget.memory_used(), read.cost()),
+        Err(_) => assert_eq!(spent(&budget), (0, 0)),
+    }
+    if failing_is_all {
+        let capped = |e: &Error| matches!(e, Error::Unreadable(u) if u.why == Why::Capped);
+        assert!(
+            matches!(&read, Ok(_) | Err(Error::Budget(_))) || read.as_ref().is_err_and(capped),
+            "{read:?}"
+        );
+    }
+    asked.set(0);
+    let mut told: Vec<(Place, Fault)> = Vec::new();
+    let mut kept = BUDGET.budget();
+    let with_sink = Font::read(counting, dict, Rules::Iso, &mut kept, &mut told);
+    assert_eq!(said(&with_sink), said(&read));
+    assert_eq!((spent(&kept), asked.get()), (spent(&budget), work));
+    assert!(!told.iter().any(|(_, f)| *f == Fault::Chained), "{told:?}");
+}
+
 /// `data` as a font's parts ([`FONT_PART`], [`objects_of`]): the font each makes, every
-/// promise of a reading held ([`a_font`]). Whether it read.
+/// promise of a reading held ([`a_font`]), by PDFium's rules and ISO 32000-2's. Whether
+/// it read.
 pub fn fonts(data: &[u8]) -> bool {
     let objects = objects_of(data);
     let Some(font) = objects.get(&ObjectId::new(1, 0)) else {
@@ -1368,7 +1419,7 @@ fn given(program: &crate::embed::Program, index: u32, written: &[Object]) -> Opt
     let objects = numbered(&objects);
     let dict = objects[&ObjectId::new(1, 0)].as_dict()?;
     let mut budget = Bounds::DEFAULT.with_memory(EMBEDDED_BUDGET).budget();
-    let read = Font::read(Map(&objects), dict, &mut budget, &mut ());
+    let read = Font::read(Map(&objects), dict, Rules::Pdfium, &mut budget, &mut ());
     read.ok()
 }
 
@@ -1510,7 +1561,7 @@ fn read_back(
     let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
     let mut budget = Bounds::DEFAULT.with_memory(EMBEDDED_BUDGET).budget();
     let mut told: Vec<(Place, Fault)> = Vec::new();
-    let font = Font::read(Map(&objects), dict, &mut budget, &mut told);
+    let font = Font::read(Map(&objects), dict, Rules::Pdfium, &mut budget, &mut told);
     let font = font.expect("a font written reads");
     assert!(told.is_empty(), "{told:?}");
     let text_of = |glyph: u16| {
@@ -1686,13 +1737,13 @@ mod tests {
             let objects = objects_of(&seed);
             let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
             let mut budget = BUDGET.budget();
-            let in_map = Font::read(Map(&objects), dict, &mut budget, &mut ());
+            let in_map = Font::read(Map(&objects), dict, Rules::Pdfium, &mut budget, &mut ());
 
             let file = file_of(&seed);
             let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
             let dict = reading.get(ObjectId::new(1, 0)).unwrap().as_dict().unwrap();
             let mut read = BUDGET.budget();
-            let in_file = Font::read(&reading, dict, &mut read, &mut ());
+            let in_file = Font::read(&reading, dict, Rules::Pdfium, &mut read, &mut ());
             assert_eq!(said(&in_file), said(&in_map), "{}", seed.escape_ascii());
             assert_eq!(spent(&read), spent(&budget));
             assert!(
@@ -1726,7 +1777,7 @@ mod tests {
         let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
         let mut budget = BUDGET.with_work(1 << 16).budget();
         let mut told = Vec::new();
-        let read = Font::read(Map(&objects), dict, &mut budget, &mut told);
+        let read = Font::read(Map(&objects), dict, Rules::Pdfium, &mut budget, &mut told);
         assert_eq!(read.unwrap().program(), crate::FontProgram::Capped);
         let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
         assert_eq!(told, [Fault::ProgramCapped]);

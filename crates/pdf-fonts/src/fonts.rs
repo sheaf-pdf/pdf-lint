@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Value;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 
 use crate::font::Font;
 use crate::limits::Caps;
@@ -39,6 +39,11 @@ use crate::{Error, Fault, Std14};
 /// What a font it holds is, and its CID glyphs' boxes, are the font's own, whatever
 /// budget asks for it: its glyphs are drawn within the crate's constants
 /// ([`FONT_FUEL`](crate::FONT_FUEL)), and a font cut by its budget isn't held.
+///
+/// It's PDFium's: every font it holds, and every font a [`FontScope`] picks, is read
+/// under [`Rules::Pdfium`] ([`Font::read`]), as PDFium reads one to draw it, for the
+/// callers that draw text as PDFium does. A caller that reads a font by ISO 32000-2's
+/// rules reads it with [`Font::read`] or [`Font::read_for_text`].
 #[derive(Debug, Default)]
 pub struct Fonts {
     read: Mutex<HashMap<ObjectId, Kept>>,
@@ -213,7 +218,7 @@ impl Fonts {
             return Ok(Some(known.font));
         }
         let dict = {
-            let reader = Reader::new(objects, caps, &mut *sink);
+            let reader = Reader::new(objects, Rules::Pdfium, caps, &mut *sink);
             let dict = reader.hop(font).and_then(dict_of);
             if let Some(unreadable) = reader.failure() {
                 return Err(unreadable.into());
@@ -266,7 +271,7 @@ impl Fonts {
         S: Sink<Fault> + ?Sized,
     {
         let dict = {
-            let reader = Reader::new(objects, caps, &mut *sink);
+            let reader = Reader::new(objects, Rules::Pdfium, caps, &mut *sink);
             let dict = reader.hop(font).and_then(dict_of);
             reader.failure().is_none().then_some(dict).flatten()
         };
@@ -307,7 +312,7 @@ impl Fonts {
         let read = || {
             let helvetica = Std14::Helvetica.dict();
             let mut nothing = Bounds::DEFAULT.with_memory(0).with_work(0).budget();
-            let read = Font::read(NoObjects, &helvetica, &mut nothing, &mut ());
+            let read = Font::read(NoObjects, &helvetica, Rules::Pdfium, &mut nothing, &mut ());
             Arc::new(read.expect("a font by name alone has no stream to decompress"))
         };
         self.stock.get_or_init(read).clone()
@@ -332,6 +337,7 @@ impl Fonts {
             objects,
             font,
             id,
+            Rules::Pdfium,
             caps,
             budget,
             sink,
@@ -456,7 +462,7 @@ impl FontScope<'_> {
         O: Resolve<'o> + Streams + Copy,
     {
         let mut none = ();
-        let reader = Reader::new(objects, caps, &mut none);
+        let reader = Reader::new(objects, Rules::Pdfium, caps, &mut none);
         let written = resources
             .and_then(|r| reader.dict_of_value(r))
             .and_then(|r| reader.dict(r, b"Font"))

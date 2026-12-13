@@ -54,7 +54,9 @@ use pdf_fonts::pdf_content_streams::{Concat, ResCx};
 use pdf_fonts::pdf_objects::fault::Place;
 use pdf_fonts::pdf_objects::limits::{Bounds, Budget};
 use pdf_fonts::pdf_objects::object::Stream;
-use pdf_fonts::pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, dict};
+use pdf_fonts::pdf_objects::{
+    Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why, dict,
+};
 use pdf_fonts::{
     Descendant, Encoding, Fault, Font, FontKind, Fonts, GlyphBox, Std14, glyph_text,
     name_code_point, shown,
@@ -141,7 +143,7 @@ fn descriptor(name: &str) -> Dict {
 fn read_for_text(pdf: &Pdf, font: &Dict) -> (Font, Faults) {
     let mut faults = Faults::new();
     let mut budget = BUDGET.budget();
-    let read = Font::read_for_text(pdf, font, &mut budget, &mut faults);
+    let read = Font::read_for_text(pdf, font, Rules::Pdfium, &mut budget, &mut faults);
     (read.expect("within the budget"), faults)
 }
 
@@ -370,8 +372,8 @@ fn timed_read(pdf: &Pdf, font: &Dict, programs: bool) -> (Option<Font>, Faults) 
     let mut faults = Faults::new();
     let mut budget = BUDGET.budget();
     let read = match programs {
-        true => Font::read(pdf, font, &mut budget, &mut faults),
-        false => Font::read_for_text(pdf, font, &mut budget, &mut faults),
+        true => Font::read(pdf, font, Rules::Pdfium, &mut budget, &mut faults),
+        false => Font::read_for_text(pdf, font, Rules::Pdfium, &mut budget, &mut faults),
     };
     (read.ok(), faults)
 }
@@ -506,7 +508,7 @@ fn read_group(c: &mut Criterion) {
     for (name, pdf, font, a) in programs() {
         let mut faults = Faults::new();
         let mut budget = BUDGET.budget();
-        let read = Font::read(&pdf, &font, &mut budget, &mut faults);
+        let read = Font::read(&pdf, &font, Rules::Pdfium, &mut budget, &mut faults);
         let read = read.unwrap_or_else(|e| panic!("read/program/{name}: {e}"));
         assert!(faults.is_empty(), "read/program/{name}: no fault");
         let program = read.program();
