@@ -666,7 +666,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             return None;
         }
         let len = self.len;
-        let room = self.caps.argument_stack.min(ARGUMENT_STACK);
+        let room = self.caps.argument_stack;
         let slots = self.stack.get_mut(len..room)?;
         let program = &mut self.frames[self.depth].program;
         let start = program.read();

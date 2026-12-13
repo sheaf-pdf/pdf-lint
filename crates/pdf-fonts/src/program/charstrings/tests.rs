@@ -165,8 +165,6 @@ fn a_path_is_told_as_it_is_drawn_but_its_masks() {
     );
 }
 
-/// The adapter tells no more commands than it may: the first `left` are told, the
-/// rest aren't, and the drawing is over.
 /// A coordinate's whole units are FreeType's: the product of it and a 64th,
 /// as `mul_fix` rounds one, shifted down by 10. Held at every bit around
 /// each whole unit's edge and its rounding's, of every unit near zero and
@@ -231,6 +229,8 @@ fn a_point_no_matrix_or_scale_places_is_where_a_scale_of_one_places_it() {
     }
 }
 
+/// The adapter tells no more commands than it may: the first `left` are told, the
+/// rest aren't, and the drawing is over.
 #[test]
 fn a_path_is_told_to_its_most_commands() {
     for (left, over) in [(5, false), (4, false), (3, true), (0, true)] {

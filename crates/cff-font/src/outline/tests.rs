@@ -1335,14 +1335,20 @@ fn a_run_of_tokens_read_at_once_is_each_read_alone() {
 /// The same on every budget from none to the work a glyph takes, and under
 /// each cap a run of tokens is stopped by: the numbers and operators
 /// PDFium's reading counts, from one to more than a glyph has, and the
-/// argument stack, from none to the note's 48; of glyphs that
-/// call, with a number written before the call, one of them in a longer
-/// form than it needs, which a subset that renumbers the subroutine
-/// rewrites where it stands, one with a fraction and one computed; that fill the stack; that hold reserved operators, masks
-/// and a number their end cuts short; and that end without `endchar`.
+/// argument stack, from none to the note's 48; of glyphs that call, with a
+/// number written before the call, one of them in a longer form than it
+/// needs, which a subset that renumbers the subroutine rewrites where it
+/// stands, one with a fraction and one computed; that fill the stack; that
+/// hold reserved operators, masks and a number their end cuts short; that
+/// end without `endchar`; and of three runs of 48 numbers, five-byte and
+/// mixed, whose work is more than two runs read at once want left, so a
+/// budget stops it after a run read at once.
 #[test]
 fn a_run_of_tokens_is_stopped_where_each_token_alone_is() {
     let stack: String = (1..=50).map(|n| format!("{n} ")).collect();
+    let fives: String = (1..=48).map(|n| format!("{n}.5 ")).collect();
+    let mixed: String = (1..=24).map(|n| format!("{n}.25 2000 ")).collect();
+    let runs = format!("10 20 rmoveto {mixed}rlineto {fives}rrcurveto {fives}rlineto endchar");
     let built = font_of(
         &[
             "endchar",
@@ -1354,6 +1360,7 @@ fn a_run_of_tokens_is_stopped_where_each_token_alone_is() {
             "1 2 hstemhm 3 4 vstemhm hintmask #c0 5 6 rmoveto cntrmask #80 7 8 rlineto endchar",
             "1 2 rmoveto 3 4 rlineto 5 6",
             "1 2 add 3 mul 4 rmoveto 5 6 exch rlineto 7 dup rlineto 8 9 10 11 12 13 #0c",
+            &runs,
         ],
         &[
             "9 9 rlineto return",
@@ -1362,11 +1369,19 @@ fn a_run_of_tokens_is_stopped_where_each_token_alone_is() {
         ],
         &["1 1 1 1 1 1 rrcurveto return"],
     );
+    // A run read at once wants the bytes of 48 five-byte numbers and an
+    // escaped operator left of the budget; the glyph of runs takes more
+    // than two of them, so the budgets below its work read some at once.
+    let mut budget = Budget::default();
+    let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+    let font = set.font(0, &mut budget, ()).unwrap();
+    let ((_, _, _, work), _) = read_of(&font, 8, 1 << 16);
+    assert!(work > 2 * (5 * 48 + 2), "{work}");
     let [mut glyphs, subsets] = alone_alike("default", &built.data, Caps::DEFAULT, true);
     // The glyph of the three calls is subset, by each reading, its first
     // call's number rewritten from three bytes.
     assert!(subsets >= 6, "{subsets} subsets");
-    for operations in 1..=120 {
+    for operations in 1..=160 {
         let caps = Caps::DEFAULT.with_pdfium_operations(operations);
         glyphs += alone_alike(
             &format!("{operations} operations"),
@@ -1379,7 +1394,7 @@ fn a_run_of_tokens_is_stopped_where_each_token_alone_is() {
         let caps = Caps::DEFAULT.with_argument_stack(arguments);
         glyphs += alone_alike(&format!("{arguments} arguments"), &built.data, caps, false)[0];
     }
-    assert_eq!(glyphs, 170 * 2 * 8);
+    assert_eq!(glyphs, 210 * 2 * 9);
 }
 
 /// The font's matrix: a name-keyed font's Top DICT's, or Table 9's

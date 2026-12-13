@@ -827,12 +827,13 @@ fn other(
 /// same, one unit short refused; with each token of its programs read
 /// alone, which a run of them read at once is held to, the same drawing
 /// and the same analysis, glyph or error, path, faults and work; the
-/// glyph [`Font::glyph`]'s where both give one, and what the analysis refuses refused but for a call's
-/// number; where the glyph is no `seac`, its path's `move_to`s, lines,
-/// curves, `close`s and masks counted what each operator draws by its
-/// pattern at the count it's given, its faults and its work a listener's
-/// run's; and under the caps the input chose, the glyph and the path the
-/// default caps drew, where both drew it.
+/// glyph [`Font::glyph`]'s where both give one, and what the analysis
+/// refuses refused but for a call's number; where the glyph is no
+/// `seac`, its path's `move_to`s, lines, curves, `close`s and masks
+/// counted what each operator draws by its pattern at the count it's
+/// given, its faults and its work a listener's run's; and under the caps
+/// the input chose, the glyph and the path the default caps drew, where
+/// both drew it.
 ///
 /// Of each font read as PDFium reads one, under the default caps and
 /// under the caps the input chose, PDFium's two limits among them
