@@ -1,5 +1,7 @@
 //! Recoverable ISO 32000-2 departures reported during image decoding.
 
+use pdf_objects::ObjectId;
+
 /// A recoverable specification departure reported to a [`Sink`](pdf_objects::fault::Sink) while
 /// decoding an image.
 ///
@@ -48,10 +50,18 @@ pub enum Fault {
     /// sample 0, as PDFium leaves them (black in a gray image with no `/Decode`).
     #[error("CCITTFaxDecode stream gave fewer rows than the image's height")]
     TruncatedFax,
-    /// `CCITTFaxDecode` or `JBIG2Decode` dictionary specified `/BitsPerComponent` other than `1`
-    /// and was forced to `1` under `Rules::Pdfium`.
-    #[error("invalid /BitsPerComponent for bilevel codec; forced to 1")]
+    /// The image's `/BitsPerComponent` isn't one its kind allows, and was set aside under
+    /// `Rules::Pdfium` as PDFium sets it aside: a `CCITTFaxDecode` or `JBIG2Decode` image's and
+    /// a stencil mask's bits are taken as `1`, a `DCTDecode` image's as `8`.
+    #[error("invalid /BitsPerComponent for the image's filter or mask; set aside")]
     InvalidBitsPerComponent,
+    /// An object the image's dictionary reads that the file damaged (`Why::Damaged`), read as
+    /// absent, told at the image.
+    #[error("object {id} is damaged, and read as absent")]
+    Damaged {
+        /// The damaged object.
+        id: ObjectId,
+    },
     /// Recoverable departure while parsing or preparing `/ColorSpace`.
     #[error(transparent)]
     Color(#[from] pdf_color::Fault),

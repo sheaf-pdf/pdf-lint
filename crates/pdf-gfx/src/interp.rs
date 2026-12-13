@@ -17,9 +17,10 @@ use pdf_content_streams::{
 };
 use pdf_fonts::{Error as FontError, FontId, FontKind, FontScope, Fonts};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
+use pdf_objects::limits::{Budget, BudgetExhausted, HOPS, WORK_BYTES};
 use pdf_objects::object::{Span, Value};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, access};
 
 use crate::clip;
 use crate::error::Error;
@@ -29,15 +30,14 @@ use crate::limits::{Cap, MARKED, STATES};
 use crate::marked::{Mark, MarkProps, Marks};
 use crate::path::{self, Builder, PathDrawn};
 use crate::phases::phase;
-use crate::reader::ObjReader;
+use crate::reader::{ObjReader, plain_dict};
 use crate::state::{
     self, ActiveColorSpace, BlendState, ColorValues, DashPattern, RenderingIntent, SoftMask,
     SoftMaskKind, SoftMaskParams, State, nums,
 };
 use crate::text::{self, TextShow};
 use crate::xobject::{
-    Form, FormUse, ImageDrawn, ImageFacts, ImageOf, Refused, ShadingDrawn, UseId, XObject,
-    dict_array4,
+    Form, FormUse, ImageDrawn, ImageFacts, ImageOf, Refused, ShadingDrawn, UseId, XObject, rect_of,
 };
 
 /// Sentinel owner `ObjectId` representing the top-level page's `/Resources` in
@@ -890,9 +890,12 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         let Some(name) = string_or_name(step.arg(0)) else {
             return Ok(());
         };
+        // As PDFium's `ToDictionary` of the entry reached through one
+        // reference: a dictionary, not a stream's.
         let gs = self
             .entry(frame, b"ExtGState", &name)
-            .and_then(|val| self.reader.dict_of_value(val));
+            .and_then(|val| self.reader.seen(val))
+            .and_then(plain_dict);
         self.check_reader()?;
         let Some(gs) = gs else {
             self.tell_at(
@@ -906,39 +909,46 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             return Ok(());
         };
 
+        // Each entry as PDFium's `ProcessExtGS` reads it: reached as
+        // `GetDirectObjectFor` reaches it, a key whose reference names nothing
+        // left alone, then read by the getter for it from what that reached,
+        // which reads a reference it reached through one more.
+        let entry = |key: &[u8]| self.reader.entry(gs, key);
         let finite = |key: &[u8]| -> Option<f32> {
-            let v = self.reader.float_of(gs.get(key)?)?;
+            let v = self.reader.float_of(entry(key)?);
             v.is_finite().then_some(v)
         };
+        let integer = |key: &[u8]| Some(self.reader.integer_of(entry(key)?));
         if let Some(width) = finite(b"LW") {
             state.line_width = width;
         }
-        if let Some(n) = finite(b"LC") {
-            state.line_cap = state::cap(state::int(n));
+        if let Some(n) = integer(b"LC") {
+            state.line_cap = state::cap(n);
         }
-        if let Some(n) = finite(b"LJ") {
-            state.line_join = state::join(state::int(n));
+        if let Some(n) = integer(b"LJ") {
+            state.line_join = state::join(n);
         }
         if let Some(limit) = finite(b"ML") {
             state.miter_limit = limit;
         }
-        if let Some(d_arr) = self.reader.array_for(gs, b"D")
-            && d_arr.len() >= 2
-            && let Some(pat_arr) = self.reader.array_of(&d_arr[0])
-            && let Some(phase) = self.reader.float_of(&d_arr[1]).filter(|v| v.is_finite())
+        if let Some(d_arr) = entry(b"D").and_then(Object::as_array)
+            && let Some(pat_arr) = d_arr.first().and_then(|v| self.reader.array_of(v))
         {
-            let dashes: Vec<f32> = pat_arr
-                .iter()
-                .filter_map(|v| self.reader.float_of(v))
-                .filter(|v| v.is_finite())
-                .collect();
-            state.dash = DashPattern {
-                array: dashes.into(),
-                phase,
-            };
+            let phase = self.reader.float_at(d_arr, 1);
+            if phase.is_finite() {
+                let dashes: Vec<f32> = (0..pat_arr.len())
+                    .map(|i| self.reader.float_at(pat_arr, i))
+                    .filter(|v| v.is_finite())
+                    .collect();
+                state.dash = DashPattern {
+                    array: dashes.into(),
+                    phase,
+                };
+            }
         }
-        if let Some(ri) = self.reader.name_or_bytes_for(gs, b"RI") {
-            state.rendering_intent = RenderingIntent::from_name(ri);
+        if let Some(ri) = entry(b"RI") {
+            let ri = self.reader.byte_string_of(ri).unwrap_or_default();
+            state.rendering_intent = RenderingIntent::from_name(&ri);
         }
         if let Some(fl) = finite(b"FL") {
             state.flatness = fl;
@@ -949,98 +959,108 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         if let Some(ca) = finite(b"ca") {
             state.fill_alpha = ca.clamp(0.0, 1.0);
         }
-        if let Some(ais) = self.reader.bool_for(gs, b"AIS") {
-            state.alpha_is_shape = ais;
+        if let Some(ais) = integer(b"AIS") {
+            state.alpha_is_shape = ais != 0;
         }
-        if let Some(tk) = self.reader.bool_for(gs, b"TK") {
-            state.text_knockout = tk;
+        if let Some(tk) = integer(b"TK") {
+            state.text_knockout = tk != 0;
         }
-        if let Some(op_stroke) = self.reader.bool_for(gs, b"OP") {
-            state.stroke_overprint = op_stroke;
+        if let Some(op_stroke) = integer(b"OP") {
+            state.stroke_overprint = op_stroke != 0;
             if gs.get(b"op").is_none() {
-                state.fill_overprint = op_stroke;
+                state.fill_overprint = op_stroke != 0;
             }
         }
-        if let Some(op_fill) = self.reader.bool_for(gs, b"op") {
-            state.fill_overprint = op_fill;
+        if let Some(op_fill) = integer(b"op") {
+            state.fill_overprint = op_fill != 0;
         }
-        if let Some(opm) = gs.get(b"OPM").and_then(|v| self.reader.integer_of(v)) {
+        if let Some(opm) = integer(b"OPM") {
             state.overprint_mode = opm;
         }
-        if let Some(bm_val) = gs.get(b"BM") {
-            if let Some(bm_name) = self
-                .reader
-                .seen(bm_val)
-                .and_then(|o| o.as_name().or_else(|| o.as_bytes()))
-            {
-                state.blend_mode = BlendState::from_name(bm_name);
-            } else if let Some(arr) = self.reader.array_of(bm_val) {
-                for item in arr {
-                    if let Some(bm_name) = self
+        if let Some(bm) = entry(b"BM") {
+            // The first of an array, as PDFium reads one.
+            let bm_name = match bm.as_array() {
+                Some(arr) => self.reader.byte_string_at(arr, 0),
+                None => self.reader.byte_string_of(bm).unwrap_or_default(),
+            };
+            state.blend_mode = BlendState::from_name(&bm_name);
+        }
+        if let Some(smask) = entry(b"SMask") {
+            // A dictionary, and anything else no soft mask (`/None` among
+            // them), as PDFium's `ToDictionary` of it.
+            match plain_dict(smask) {
+                None => {
+                    state.soft_mask = SoftMask::None;
+                    state.soft_mask_params = None;
+                }
+                Some(smask_dict) => {
+                    let kind = match self.reader.byte_string_for(smask_dict, b"S").as_deref() {
+                        Some(b"Alpha") => Some(SoftMaskKind::Alpha),
+                        Some(b"Luminosity") => Some(SoftMaskKind::Luminosity),
+                        _ => None,
+                    };
+                    let group = smask_dict
+                        .get(b"G")
+                        .and_then(|g| self.reader.stream_of(g))
+                        .map(|(id, _)| id);
+                    let backdrop = self
                         .reader
-                        .seen(item)
-                        .and_then(|o| o.as_name().or_else(|| o.as_bytes()))
-                    {
-                        let candidate = BlendState::from_name(bm_name);
-                        if !matches!(candidate, BlendState::Other(_)) {
-                            state.blend_mode = candidate;
-                            break;
+                        .quiet(|objects, quiet| {
+                            access::array_for_with(
+                                objects,
+                                smask_dict,
+                                None,
+                                b"BC",
+                                Rules::Pdfium,
+                                HOPS,
+                                quiet,
+                            )
+                        })
+                        .and_then(|(arr, _, _)| {
+                            let mut vals = Vec::with_capacity(arr.len().min(32));
+                            for item in arr.iter().take(32) {
+                                // As PDFium's `GetFloatAt`: 0 for what's no number.
+                                let v = self.reader.quiet(|objects, quiet| {
+                                    access::f32_of_with(
+                                        objects,
+                                        item,
+                                        None,
+                                        Rules::Pdfium,
+                                        HOPS,
+                                        quiet,
+                                    )
+                                })?;
+                                if !v.is_finite() {
+                                    return None;
+                                }
+                                vals.push(v);
+                            }
+                            Some(ColorValues::from_slice(&vals))
+                        });
+                    let transfer = smask_dict.get(b"TR").and_then(|tr| {
+                        let seen = self
+                            .reader
+                            .quiet(|objects, quiet| access::direct_with(objects, tr, None, quiet));
+                        let seen_name = seen.and_then(|seen| seen.object.as_name());
+                        if matches!(seen_name, Some(b"Identity" | b"Default")) {
+                            None
+                        } else {
+                            Some(Arc::new(tr.clone()))
                         }
-                    }
+                    });
+                    state.soft_mask = SoftMask::Mask { kind, group };
+                    state.soft_mask_params = Some(SoftMaskParams {
+                        backdrop,
+                        transfer,
+                        ctm: state.ctm,
+                    });
                 }
             }
         }
-        if let Some(smask_val) = gs.get(b"SMask") {
-            if self.reader.seen(smask_val).and_then(Object::as_name) == Some(b"None") {
-                state.soft_mask = SoftMask::None;
-                state.soft_mask_params = None;
-            } else if let Some(smask_dict) = self.reader.dict_of_value(smask_val) {
-                let kind = match self.reader.name_or_bytes_for(smask_dict, b"S") {
-                    Some(b"Alpha") => Some(SoftMaskKind::Alpha),
-                    Some(b"Luminosity") => Some(SoftMaskKind::Luminosity),
-                    _ => None,
-                };
-                let group = smask_dict
-                    .get(b"G")
-                    .and_then(Object::as_reference)
-                    .filter(|&id| self.reader.stream(id).is_some());
-                let backdrop = self
-                    .reader
-                    .quiet_array_for(smask_dict, b"BC")
-                    .and_then(|arr| {
-                        let mut vals = Vec::with_capacity(arr.len().min(32));
-                        for item in arr.iter().take(32) {
-                            let v = self.reader.quiet_float_of(item)?;
-                            if !v.is_finite() {
-                                return None;
-                            }
-                            vals.push(v);
-                        }
-                        Some(ColorValues::from_slice(&vals))
-                    });
-                let transfer = smask_dict.get(b"TR").and_then(|tr| {
-                    let seen_name = self.reader.quiet_seen(tr).and_then(Object::as_name);
-                    if matches!(seen_name, Some(b"Identity" | b"Default")) {
-                        None
-                    } else {
-                        Some(Arc::new(tr.clone()))
-                    }
-                });
-                state.soft_mask = SoftMask::Mask { kind, group };
-                state.soft_mask_params = Some(SoftMaskParams {
-                    backdrop,
-                    transfer,
-                    ctm: state.ctm,
-                });
-            }
-        }
-        if let Some(font_arr) = self.reader.array_for(gs, b"Font") {
+        if let Some(font_arr) = entry(b"Font").and_then(Object::as_array) {
             let font_name = self.reader.byte_string_at(font_arr, 0);
             self.pick_font(frame, state, &font_name, None, step.at().start)?;
-            let size = font_arr
-                .get(1)
-                .and_then(|v| self.reader.float_of(v))
-                .unwrap_or(0.0);
+            let size = self.reader.float_at(font_arr, 1);
             if size.is_finite() {
                 state.text.size = size;
             }
@@ -1419,12 +1439,17 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             );
             return Ok(());
         };
-        let Some(dict) = self.reader.dict_of_value(written) else {
+        // As PDFium's `FindShading` reads it: through one reference, a
+        // dictionary or a stream's.
+        let Some(dict) = self.reader.seen(written).and_then(access::own_dict) else {
             self.check_reader()?;
             return Ok(());
         };
+        // `GetRectFor`, where the key is held: an empty box where it's no
+        // array.
         let bbox = dict.get(b"BBox").is_some().then(|| {
-            let [a, b, c, d] = dict_array4(self.reader, dict, b"BBox").unwrap_or([0.0; 4]);
+            let read = self.reader.array_for(dict, b"BBox");
+            let [a, b, c, d] = read.map_or([0.0; 4], |read| rect_of(self.reader, read));
             local.state.ctm.apply_rect(Rect::new(a, b, c, d))
         });
         self.check_reader()?;
@@ -1557,7 +1582,8 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             return Some((MarkProps::Inline(dict), None));
         };
         let written = self.entry(frame, b"Properties", &name);
-        let list = written.and_then(|w| self.reader.plain_dict_of(w));
+        // As PDFium's `GetDictFor` reads it.
+        let list = written.and_then(|w| self.reader.dict_of(w));
         Some((MarkProps::Named(name.into_owned(), list.cloned()), written))
     }
 
@@ -1572,9 +1598,11 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         }
     }
 
+    /// The dictionary of `key`'s resources in `resources`, as PDFium's
+    /// `GetDictFor` reads each.
     fn category_dict(&self, resources: &'o Object, key: &[u8]) -> Option<&'o Dict> {
-        let res_dict = self.reader.dict_of_value(resources)?;
-        self.reader.plain_dict_of(res_dict.get(key)?)
+        let res_dict = self.reader.dict_of(resources)?;
+        self.reader.dict_for(res_dict, key)
     }
 
     fn entry(&self, frame: &Frame<'_, 'o>, key: &[u8], name: &[u8]) -> Option<&'o Object> {

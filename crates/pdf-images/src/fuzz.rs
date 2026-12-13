@@ -568,7 +568,9 @@ pub fn images(data: &[u8]) {
     // than the image's, there's no image. Under ISO 32000-2's the decoder takes any `u32` of
     // columns, so the budget is what bounds a row: an image whose bytes, with the decoder's own
     // row where `/Columns` isn't the width, pass the half megabyte is refused, as `u32::MAX`
-    // columns, a row of 512 MiB, always are. The silent and the loud decode agree.
+    // columns, a row of 512 MiB, always are. Under PDFium's rules a width past 2,147,483,647 is
+    // no image before that: its integer getter holds it below 0. The silent and the loud decode
+    // agree.
     const EDGES: [u32; 6] = [65_535, 65_536, 70_000, 1 << 20, u32::MAX - 1, u32::MAX];
     let wide = 65_536 + u32::from(u16::from_le_bytes([data[2], data[3]]));
     let ww = EDGES.get(usize::from(data[1] & 7)).copied().unwrap_or(wide);
@@ -655,7 +657,9 @@ pub fn images(data: &[u8]) {
             _ => panic!("the silent and the loud decode part"),
         }
         let within_caps = payload.len() <= BOUNDS.stream_bytes;
-        if rules == Rules::Pdfium && (past || payload.is_empty()) {
+        if rules == Rules::Pdfium && i32::try_from(ww).is_err() {
+            assert!(matches!(loud, Err(Error::NotAnImage)), "{loud:?}");
+        } else if rules == Rules::Pdfium && (past || payload.is_empty()) {
             if within_caps {
                 assert!(
                     matches!(

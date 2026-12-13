@@ -10,12 +10,9 @@ use std::sync::Arc;
 
 use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Budget, BudgetExhausted};
-use pdf_objects::object::Value;
+use pdf_objects::limits::{Budget, BudgetExhausted, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{
-    Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable, Why, access, resolve_fn,
-};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, access, resolve_fn};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -51,10 +48,13 @@ impl fmt::Debug for TransparencyGroup<'_> {
 
 impl<'o> TransparencyGroup<'o> {
     /// Parses `/Group` on a page or Form XObject dictionary `dict` when its
-    /// `/S` entry is `/Transparency`: none where it has none, or another. What
-    /// it follows a reference to is read as PDFium's `GetDict` and scalar
-    /// accessors read it ([`access::direct`]): an object that's damaged, or a
-    /// reference to a reference where a value is read, is none.
+    /// `/S` entry is `/Transparency`: none where it has none, or another. Each
+    /// entry is read as PDFium's getter for it reads it (`GetDictFor`,
+    /// `GetByteStringFor`, and `/I` as `GetIntegerFor`, so a number other than
+    /// 0 is true), through `pdf_objects::access`: an object that's damaged, or
+    /// a reference to a reference where a value is read, is none. `/K`, which
+    /// PDFium never reads, is read as ISO 32000-2 reads it, a boolean through
+    /// its chain of references (7.3.10).
     ///
     /// # Errors
     ///
@@ -66,42 +66,25 @@ impl<'o> TransparencyGroup<'o> {
         dict: &'o Dict,
     ) -> Result<Option<TransparencyGroup<'o>>, Unreadable> {
         let objects: &dyn Resolve<'o> = &objects;
-        let hop = |v: &'o Object| -> Result<Option<&'o Object>, Unreadable> {
-            let Some(id) = v.as_reference() else {
-                return Ok(Some(v));
-            };
-            match objects.resolve(id).map_err(Unreadable::triage) {
-                Ok(found) => Ok(found),
-                Err(Triage::Damaged(_)) => Ok(None),
-                Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
-            }
-        };
-        let seen = |v: &'o Object| -> Result<Option<&'o Object>, Unreadable> {
-            Ok(access::direct(objects, v)?.map(|reached| reached.object))
-        };
-        let Some(group_step) = dict.get(b"Group").map(hop).transpose()?.flatten() else {
+        // Nothing is told of a group: a caller reads it only to draw by it.
+        let quiet = &mut ();
+        let pdfium = Rules::Pdfium;
+        let Some((group, _)) =
+            access::dict_for_with(objects, dict, None, b"Group", pdfium, HOPS, quiet)?
+        else {
             return Ok(None);
         };
-        let Some(group_obj) = seen(group_step)? else {
-            return Ok(None);
-        };
-        let Some(group) = access::own_dict(group_obj) else {
-            return Ok(None);
-        };
-        let Some(s_obj) = group.get(b"S").map(seen).transpose()?.flatten() else {
-            return Ok(None);
-        };
-        let s_name = s_obj.as_name().or_else(|| s_obj.as_bytes());
-        if s_name != Some(b"Transparency") {
+        let subtype =
+            access::byte_string_for_with(objects, group, None, b"S", pdfium, HOPS, quiet)?;
+        if subtype.as_deref() != Some(b"Transparency") {
             return Ok(None);
         }
-        let bool_at = |key: &[u8]| -> Result<bool, Unreadable> {
-            let seen = group.get(key).map(seen).transpose()?.flatten();
-            Ok(seen.and_then(Object::as_bool).unwrap_or(false))
-        };
+        let isolated =
+            access::integer_for_with(objects, group, None, b"I", 0, pdfium, HOPS, quiet)?;
+        let knockout = access::bool_for_with(objects, group, None, b"K", Rules::Iso, HOPS, quiet)?;
         Ok(Some(TransparencyGroup {
-            isolated: bool_at(b"I")?,
-            knockout: bool_at(b"K")?,
+            isolated: isolated != 0,
+            knockout: knockout.unwrap_or(false),
             color_space: group.get(b"CS"),
         }))
     }
@@ -170,19 +153,22 @@ pub struct FormUse<'e> {
 /// its stream's dictionary as `rules` read them. Its transparency group isn't
 /// among them: that's [`TransparencyGroup::from_dict`]'s.
 ///
+/// Each is read through `pdf_objects::access`' accessors, by `rules`.
+///
 /// Under [`Rules::Pdfium`] it's what PDFium's `GetMatrixFor`, `GetRectFor`
 /// and `GetDictFor` give, which is what [`interpret`](crate::interpret)
-/// draws a form by: a value and each number of it followed through one
+/// draws a form by: an array and each number of it followed through one
 /// reference, a reference to a reference none; a `/Matrix` that isn't an
 /// array of exactly six the identity, and a `/BBox` that's an array of
 /// another length than four an empty box, so nothing of the form shows; what
 /// isn't a number in either, a whole number past 32 bits, or one that isn't
-/// finite as a float, 0.
+/// finite as a float, 0; and `/Resources` a dictionary through two
+/// references, a stream's too.
 ///
 /// Under [`Rules::Iso`] a `/Matrix` is an array of exactly six numbers and a
 /// `/BBox` one of exactly four, each finite, and a chain of references is
-/// followed to what it names, `/Resources`' too; anything else is the
-/// identity, and no box.
+/// followed to what it names (7.3.10), `/Resources`' too; anything else is
+/// the identity, and no box.
 ///
 /// Its only bound is [`HOPS`](pdf_objects::limits::HOPS), a chain of
 /// references followed no further; it takes no budget.
@@ -314,16 +300,13 @@ fn form_header<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
 ) -> FormHeader<'o> {
     let (matrix, bbox) = form_frame(reader, dict, rules);
-    // A dictionary, not a stream's: by PDFium's reading through one
-    // reference, by any other's a chain followed to it.
-    let resources = dict.get(b"Resources").filter(|r| {
-        if matches!(rules, Rules::Pdfium) {
-            reader.plain_dict_of(r).is_some()
-        } else {
-            reader
-                .followed(r)
-                .is_some_and(|named| matches!(named.value(), Value::Dict(_)))
-        }
+    // A dictionary as `rules` read one: by PDFium's as `GetDictFor` reads it,
+    // through two references, a stream's dictionary too; by ISO 32000-2's a
+    // dictionary through its chain of references.
+    let resources = dict.get(b"Resources").filter(|written| {
+        reader
+            .read(|objects, sink| access::dict_of_with(objects, written, None, rules, HOPS, sink))
+            .is_some()
     });
     FormHeader {
         matrix,
@@ -341,38 +324,43 @@ fn form_frame<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     rules: Rules,
 ) -> (Matrix, Option<Rect>) {
+    let matrix = numbers::<6, _, _>(reader, dict, b"Matrix", rules).map(Matrix::from_array);
     // PDFium's reading, and any other's as ISO 32000-2 has it.
-    let (matrix, bbox) = if matches!(rules, Rules::Pdfium) {
-        let matrix = form_matrix(reader, dict);
-        (matrix, dict_array4(reader, dict, b"BBox"))
+    let bbox = if matches!(rules, Rules::Pdfium) {
+        reader
+            .array_for(dict, b"BBox")
+            .map(|written| rect_of(reader, written))
     } else {
-        let matrix = numbers(reader, dict, b"Matrix").map(Matrix::from_array);
-        let bbox = numbers(reader, dict, b"BBox");
-        (matrix.unwrap_or(Matrix::IDENTITY), bbox)
+        numbers::<4, _, _>(reader, dict, b"BBox", rules)
     };
-    (matrix, bbox.map(|[a, b, c, d]| Rect::new(a, b, c, d)))
+    (
+        matrix.unwrap_or(Matrix::IDENTITY),
+        bbox.map(|[a, b, c, d]| Rect::new(a, b, c, d)),
+    )
 }
 
-/// `dict`'s `key` as ISO 32000-2 has an array of `N` numbers: exactly `N`,
-/// each a number that's finite, a chain of references followed to it; none
-/// for anything else.
+/// `dict`'s `key` as an array of exactly `N` numbers as `rules` read one
+/// ([`access::numbers_for_with`]): by PDFium's, its `GetMatrixFor`'s and
+/// `GetRectFor`'s, what isn't a number 0; by ISO 32000-2's, each a number
+/// through its chain of references. Held as floats: by PDFium's rules one
+/// that isn't finite is 0, by any other's the array is none.
 fn numbers<'o, const N: usize, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &ObjReader<'_, O, S>,
     dict: &'o Dict,
     key: &[u8],
+    rules: Rules,
 ) -> Option<[f32; N]> {
-    let written: &[Object; N] = reader
-        .followed(dict.get(key)?)?
-        .as_array()?
-        .try_into()
-        .ok()?;
+    let read = reader.read(|objects, sink| {
+        access::numbers_for_with::<N, _, _>(objects, dict, None, key, rules, HOPS, sink)
+    })?;
     let mut numbers = [0.0; N];
-    for (number, written) in numbers.iter_mut().zip(written) {
-        let read = reader.followed(written)?.as_number()? as f32;
-        if !read.is_finite() {
-            return None;
-        }
-        *number = read;
+    for (number, read) in numbers.iter_mut().zip(read) {
+        let read = read as f32;
+        *number = match (read.is_finite(), rules) {
+            (true, _) => read,
+            (false, Rules::Pdfium) => 0.0,
+            (false, _) => return None,
+        };
     }
     Some(numbers)
 }
@@ -422,8 +410,10 @@ pub struct ImageDrawn {
     pub bits_per_component: Option<u8>,
     /// Interpolation hint (`/Interpolate` or `/I`; default `false`).
     pub interpolate: bool,
-    /// `true` when `/ImageMask` (or `/IM`) is `true` (a 1-bit stencil mask
-    /// painted in the current fill color).
+    /// `true` where PDFium draws the image as a 1-bit stencil mask painted in
+    /// the current fill color: its `/ImageMask` (or `/IM`) `true`, or its
+    /// dictionary naming no `/ColorSpace` (or `/CS`) where its last filter
+    /// isn't `JPXDecode` (`CPDF_DIB::LoadColorInfo`).
     pub stencil: bool,
     /// Indirect `/SMask` soft-mask image reference, if any.
     pub smask: Option<ObjectId>,
@@ -504,31 +494,49 @@ pub(crate) struct ImageFacts {
 }
 
 impl ImageFacts {
+    /// An inline image's header as PDFium reads it, by the getters
+    /// [`read_image_xobject`] reads an image XObject's by: `/Width`,
+    /// `/Height`, `/BitsPerComponent` and `/Interpolate` integers as
+    /// `GetIntegerFor` reads them ([`access::pdfium_integer_of`]: a real cut
+    /// toward 0, `true` 1, what's no number 0), `/ImageMask` a boolean. An
+    /// inline image's dictionary holds no reference, so each is read as
+    /// written.
     pub(crate) fn from_inline(image: &InlineImage<'_>) -> Self {
-        let pos_u32 = |full: &[u8]| -> Option<u32> {
-            let obj = image.entry(full)?.object()?;
-            let n = obj.as_integer()?;
-            u32::try_from(n).ok().filter(|&v| v > 0)
-        };
-        let bpc = image
-            .entry(b"BitsPerComponent")
-            .and_then(|o| o.object())
-            .and_then(|o| o.as_integer())
-            .and_then(|n| u8::try_from(n).ok())
-            .filter(|&v| (1..=32).contains(&v));
-        let bool_entry = |full: &[u8]| -> bool {
+        let integer = |full: &[u8]| -> i32 {
             image
                 .entry(full)
                 .and_then(|o| o.object())
-                .and_then(|o| o.as_bool())
-                == Some(true)
+                .map_or(0, |o| access::pdfium_integer_of(&o))
         };
+        let positive =
+            |full: &[u8]| -> Option<u32> { u32::try_from(integer(full)).ok().filter(|&v| v > 0) };
+        let bpc = u8::try_from(integer(b"BitsPerComponent"))
+            .ok()
+            .filter(|&v| (1..=32).contains(&v));
+        let image_mask = image
+            .entry(b"ImageMask")
+            .and_then(|o| o.object())
+            .and_then(|o| o.as_bool())
+            == Some(true);
+        let filter = image.entry(b"Filter").and_then(|o| o.object());
+        let last_filter = filter.as_ref().map(|filter| match filter.as_array() {
+            Some(filters) => filters
+                .last()
+                .and_then(|last| last.as_name())
+                .unwrap_or_default(),
+            None => filter.as_name().unwrap_or_default(),
+        });
+        let stencil = is_mask(
+            image_mask,
+            image.entry(b"ColorSpace").is_some(),
+            last_filter,
+        );
         Self {
-            width: pos_u32(b"Width"),
-            height: pos_u32(b"Height"),
+            width: positive(b"Width"),
+            height: positive(b"Height"),
             bits_per_component: bpc,
-            interpolate: bool_entry(b"Interpolate"),
-            stencil: bool_entry(b"ImageMask"),
+            interpolate: integer(b"Interpolate") != 0,
+            stencil,
             smask: None,
             mask: None,
             oc: None,
@@ -572,11 +580,12 @@ impl<'o> XObject<'o> {
             return Ok(XObject::None);
         };
         let dict = &stream.dict;
-        let subtype = reader.name_or_bytes_for(dict, b"Subtype");
+        // As PDFium's `GetByteStringFor` reads it.
+        let subtype = reader.byte_string_for(dict, b"Subtype");
         if let Some(unreadable) = reader.take_failure() {
             return Err(Error::Unreadable(unreadable));
         }
-        match subtype {
+        match subtype.as_deref() {
             Some(b"Form") if !decode_forms => return Ok(XObject::SkippedForm),
             Some(b"Form") => {}
             Some(b"Image") => {
@@ -645,10 +654,11 @@ impl<'o> XObject<'o> {
         // read beside the reader, which is told and fails nothing. Read once
         // as it is, and where that fails for the caller's reason, why is kept
         // for a caller that draws, and the group read again quietly, as the
-        // reader's `quiet_hop` reads `/BC` and `/TR`: each object that doesn't
+        // reader's `quiet` reads `/BC` and `/TR`: each object that doesn't
         // read is none where it's read, so a group whose `/I` or `/K` doesn't
         // read is kept, that flag false, as one without it is; through this
-        // resolver `from_dict` never fails.
+        // resolver `from_dict` fails only on an `/S` it can't read for the
+        // caller's reason (a string not decrypted), which is no group here.
         let objects: &dyn Resolve<'o> = &reader.objects;
         let (group, group_unread) = match TransparencyGroup::from_dict(objects, dict) {
             Ok(group) => (group, None),
@@ -670,31 +680,49 @@ impl<'o> XObject<'o> {
     }
 }
 
+/// An image's header as PDFium's `CPDF_Image` and `CPDF_DIB` read it, each
+/// entry by its getter: `/Width`, `/Height` and `/BitsPerComponent` by
+/// `GetIntegerFor` (a real cut toward 0, 0 for what's no number, so none
+/// here), `/ImageMask` by `GetBooleanFor` (a boolean written in place), and
+/// a mask too where the dictionary has no `/ColorSpace` and the image isn't
+/// a JPEG 2000 one, as `CPDF_DIB::LoadColorInfo` has it ([`is_mask`]),
+/// `/Interpolate` by `GetIntegerFor` (true where that isn't 0), and `/Mask` a
+/// stream through one reference (`GetDirectObjectFor`). `/SMask` and `/OC`
+/// are the numbers they're written as, which a caller that draws reads.
 fn read_image_xobject<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
     reader: &ObjReader<'_, O, S>,
     dict: &'o Dict,
 ) -> ImageFacts {
-    let pos_u32 = |key: &[u8]| -> Option<u32> {
-        let val = dict.get(key)?;
-        let n = reader.integer_of(val)?;
-        u32::try_from(n).ok().filter(|&v| v > 0)
+    let positive = |key: &[u8]| -> Option<u32> {
+        u32::try_from(reader.integer_for(dict, key, 0))
+            .ok()
+            .filter(|&v| v > 0)
     };
-    let bpc = dict
-        .get(b"BitsPerComponent")
-        .and_then(|v| reader.integer_of(v))
-        .and_then(|n| u8::try_from(n).ok())
+    let bpc = u8::try_from(reader.integer_for(dict, b"BitsPerComponent", 0))
+        .ok()
         .filter(|&v| (1..=32).contains(&v));
-    let stencil = reader.bool_for(dict, b"ImageMask") == Some(true);
-    let interpolate = reader.bool_for(dict, b"Interpolate") == Some(true);
+    let last_filter = dict
+        .get(b"Filter")
+        .and_then(|written| reader.seen(written))
+        .map(|filter| match filter.as_array() {
+            Some(filters) => reader.byte_string_at(filters, filters.len().wrapping_sub(1)),
+            None => reader.byte_string_of(filter).unwrap_or_default(),
+        });
+    let stencil = is_mask(
+        reader.bool_for(dict, b"ImageMask") == Some(true),
+        dict.get(b"ColorSpace").is_some(),
+        last_filter.as_deref(),
+    );
+    let interpolate = reader.integer_for(dict, b"Interpolate", 0) != 0;
     let smask = dict.get(b"SMask").and_then(Object::as_reference);
     let mask = dict
         .get(b"Mask")
-        .and_then(Object::as_reference)
-        .filter(|&id| reader.stream(id).is_some());
+        .and_then(|written| reader.stream_of(written))
+        .map(|(id, _)| id);
     let oc = dict.get(b"OC").and_then(Object::as_reference);
     ImageFacts {
-        width: pos_u32(b"Width"),
-        height: pos_u32(b"Height"),
+        width: positive(b"Width"),
+        height: positive(b"Height"),
         bits_per_component: bpc,
         interpolate,
         stencil,
@@ -704,42 +732,27 @@ fn read_image_xobject<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
     }
 }
 
-fn form_matrix<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    reader: &ObjReader<'_, O, S>,
-    dict: &'o Dict,
-) -> Matrix {
-    let Some(arr) = reader.array_for(dict, b"Matrix") else {
-        return Matrix::IDENTITY;
-    };
-    if arr.len() != 6 {
-        return Matrix::IDENTITY;
-    }
-    let finite_at = |i: usize| {
-        let v = reader.float_at(arr, i);
-        if v.is_finite() { v } else { 0.0 }
-    };
-    Matrix {
-        a: finite_at(0),
-        b: finite_at(1),
-        c: finite_at(2),
-        d: finite_at(3),
-        e: finite_at(4),
-        f: finite_at(5),
-    }
+/// Whether PDFium draws an image as a stencil mask (`CPDF_DIB::LoadColorInfo`,
+/// and `CPDF_Image`'s `IsMask`): where `/ImageMask` is true, and where the
+/// dictionary has no `/ColorSpace` and its last filter isn't `JPXDecode`,
+/// whose data says its colors.
+fn is_mask(image_mask: bool, has_color_space: bool, last_filter: Option<&[u8]>) -> bool {
+    image_mask || (!has_color_space && last_filter != Some(&b"JPXDecode"[..]))
 }
 
-pub(crate) fn dict_array4<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+/// The rectangle PDFium's `GetRect` reads of `array`: its four numbers as
+/// `GetFloatAt` reads each, one that isn't finite 0, and an empty box for an
+/// array of another length than four.
+pub(crate) fn rect_of<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &ObjReader<'_, O, S>,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Option<[f32; 4]> {
-    let arr = reader.array_for(dict, key)?;
-    if arr.len() != 4 {
-        return Some([0.0; 4]);
+    array: &'o [Object],
+) -> [f32; 4] {
+    if array.len() != 4 {
+        return [0.0; 4];
     }
     let finite_at = |i: usize| {
-        let v = reader.float_at(arr, i);
+        let v = reader.float_at(array, i);
         if v.is_finite() { v } else { 0.0 }
     };
-    Some([finite_at(0), finite_at(1), finite_at(2), finite_at(3)])
+    [finite_at(0), finite_at(1), finite_at(2), finite_at(3)]
 }

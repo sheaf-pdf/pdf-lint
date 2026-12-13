@@ -18,8 +18,8 @@ use crate::encode::encode_png_rgba8;
 use crate::error::{EncodeError, Error};
 use crate::fault::Fault;
 use crate::header::{
-    ImageCodec, ImageMeta, MaskSpec, RenderingIntent, SMaskInData, check_dimensions,
-    lookup_color_space_object, parse_decode, parse_mask, read_bool, read_int, resolve_obj,
+    ImageCodec, ImageMeta, MaskSpec, Reading, RenderingIntent, SMaskInData, check_dimensions,
+    lookup_color_space_object, parse_decode, parse_mask,
 };
 use crate::inline_chain::decode_inline_standard;
 use crate::limits::{charge, past, past_stream};
@@ -305,18 +305,18 @@ where
         return Err(Error::NotAnImage);
     };
     let dict = &stream.dict;
-    if let Some(subtype) = dict
-        .get(b"Subtype")
-        .map(|o| resolve_obj(objects, o))
-        .transpose()?
-        .flatten()
-        .and_then(Object::as_name)
-        && subtype != b"Image"
+    let place = Place::new(Some(id), obj.at());
+    let reading = Reading {
+        objects,
+        rules: options.color.rules,
+        place,
+    };
+    if let Some(subtype) = reading.subtype(dict, sink)?
+        && &*subtype != b"Image"
     {
         return Err(Error::NotAnImage);
     }
 
-    let place = Place::new(Some(id), obj.at());
     let stream_cap = budget.stream_limit();
     let decoded_stream = match objects.decoded_standard(id, stream_cap) {
         Ok(ds) if ds.data.len() > stream_cap => return Err(past_stream(budget)),
@@ -380,14 +380,13 @@ where
     let Some(raw_bytes) = stream.data.bytes() else {
         return Err(Error::NotAnImage);
     };
-    if let Some(subtype) = stream
-        .dict
-        .get(b"Subtype")
-        .map(|o| resolve_obj(objects, o))
-        .transpose()?
-        .flatten()
-        .and_then(Object::as_name)
-        && subtype != b"Image"
+    let reading = Reading {
+        objects,
+        rules: options.color.rules,
+        place: Place::new(None, None),
+    };
+    if let Some(subtype) = reading.subtype(&stream.dict, sink)?
+        && &*subtype != b"Image"
     {
         return Err(Error::NotAnImage);
     }
@@ -1202,7 +1201,14 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let place = Place::new(Some(smask_id), None);
-    let Some(smask_obj) = objects.resolve(smask_id)? else {
+    let reading = Reading {
+        objects,
+        rules: options.color.rules,
+        place,
+    };
+    // The soft mask's stream as a reference to it is read: by ISO 32000-2's rules through its
+    // chain, by PDFium's as `GetStreamFor` reads it. What the file damaged is gone without, told.
+    let Some((smask_id, smask_obj)) = reading.object(smask_id, sink)? else {
         sink.fault(place, Fault::InvalidSMask);
         return Ok(None);
     };
@@ -1211,7 +1217,7 @@ where
         return Ok(None);
     };
 
-    let matte = parse_matte(objects, &smask_stream.dict, parent_components, place, sink)?;
+    let matte = parse_matte(&reading, &smask_stream.dict, parent_components, place, sink)?;
 
     let sub_opts = DecodeOptions {
         color: EvalOptions::from_spaces(options.color.rules, None),
@@ -1234,8 +1240,11 @@ where
     }
 }
 
+/// The soft mask's `/Matte`: an array of a number for each of the parent's components, reached
+/// as `reading` reaches a value and each element a number as it reads one
+/// ([`Reading::number`]), finite; none and [`Fault::InvalidMatte`] for anything else.
 fn parse_matte<'o, R, S>(
-    objects: R,
+    reading: &Reading<R>,
     dict: &'o Dict,
     parent_components: u8,
     place: Place,
@@ -1248,7 +1257,7 @@ where
     let Some(raw) = dict.get(b"Matte") else {
         return Ok(None);
     };
-    let Some(obj) = resolve_obj(objects, raw)? else {
+    let Some(obj) = reading.value(raw, sink)? else {
         sink.fault(place, Fault::InvalidMatte);
         return Ok(None);
     };
@@ -1262,7 +1271,7 @@ where
     }
     let mut vals = Vec::with_capacity(arr.len());
     for item in arr {
-        match resolve_obj(objects, item)?.and_then(Object::as_number) {
+        match reading.number(item, sink)? {
             Some(v) if v.is_finite() => vals.push(v as f32),
             _ => {
                 sink.fault(place, Fault::InvalidMatte);
@@ -1320,9 +1329,19 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let place_or_nowhere = place.unwrap_or_else(|| Place::new(None, None));
+    // Each entry of the header read by the image's rules, through `access`.
+    let reading = Reading {
+        objects,
+        rules: options.color.rules,
+        place: place_or_nowhere,
+    };
 
-    let width_i64 = read_int(objects, dict, b"Width")?.ok_or(Error::NotAnImage)?;
-    let height_i64 = read_int(objects, dict, b"Height")?.ok_or(Error::NotAnImage)?;
+    let width_i64 = reading
+        .integer(dict, b"Width", sink)?
+        .ok_or(Error::NotAnImage)?;
+    let height_i64 = reading
+        .integer(dict, b"Height", sink)?
+        .ok_or(Error::NotAnImage)?;
     if width_i64 <= 0 || height_i64 <= 0 {
         return Err(Error::NotAnImage);
     }
@@ -1360,11 +1379,25 @@ where
         }
     };
 
-    let stencil = read_bool(objects, dict, b"ImageMask")?.unwrap_or(false);
-    let interpolate = read_bool(objects, dict, b"Interpolate")?.unwrap_or(false);
+    // By PDFium's rules an image whose dictionary has no `/ColorSpace` is a mask too, but a
+    // JPEG 2000 one (`CPDF_DIB::LoadColorInfo`): so one whose `/ImageMask` `GetBooleanFor` reads
+    // as false, a `true` by reference among them, is a mask where it names no color space.
+    let stencil = reading.boolean(dict, b"ImageMask", sink)?.unwrap_or(false)
+        || (options.color.rules != Rules::Iso
+            && codec != ImageCodec::Jpx
+            && dict.get(b"ColorSpace").is_none());
+    // By PDFium's rules an integer other than 0, as `CPDF_Image` reads it (`GetIntegerFor`).
+    let interpolate = match options.color.rules {
+        Rules::Iso => reading
+            .boolean(dict, b"Interpolate", sink)?
+            .unwrap_or(false),
+        _ => reading
+            .integer(dict, b"Interpolate", sink)?
+            .is_some_and(|n| n != 0),
+    };
 
     let smask_in_data = if codec == ImageCodec::Jpx {
-        match read_int(objects, dict, b"SMaskInData")?.unwrap_or(0) {
+        match reading.integer(dict, b"SMaskInData", sink)?.unwrap_or(0) {
             1 => SMaskInData::Separate,
             2 => SMaskInData::Premultiplied,
             _ => SMaskInData::None,
@@ -1381,17 +1414,14 @@ where
         dict.get(b"SMask").and_then(Object::as_reference)
     };
 
-    let intent = dict
-        .get(b"Intent")
-        .map(|o| resolve_obj(objects, o))
-        .transpose()?
-        .flatten()
-        .and_then(Object::as_name)
+    // A key PDFium never reads, read as ISO 32000-2 reads it by either rules.
+    let intent = reading
+        .unread_name(dict, b"Intent", sink)?
         .map(RenderingIntent::from_name);
 
     let oc = dict.get(b"OC").and_then(Object::as_reference);
 
-    let dict_bpc = read_int(objects, dict, b"BitsPerComponent")?;
+    let dict_bpc = reading.integer(dict, b"BitsPerComponent", sink)?;
 
     // Resolve `/ColorSpace` when not a stencil.
     let spaces = Spaces::read(objects, resources)?;
@@ -1413,7 +1443,7 @@ where
             sink.fault(place_or_nowhere, Fault::StencilHasColorSpace);
         }
         (None, false)
-    } else if let Some(cs_obj) = lookup_color_space_object(objects, dict, spaces)? {
+    } else if let Some(cs_obj) = lookup_color_space_object(&reading, dict, spaces, sink)? {
         let mut forwarder = ColorFaultForwarder { inner: sink };
         let Some(prep) =
             PreparedSpace::prepare(objects, cs_obj, &eval_opts, budget, &mut forwarder)?
@@ -1430,14 +1460,25 @@ where
 
     // Validate initial `/BitsPerComponent` before running codecs.
     // Per ISO 32000-2 §7.4.9, `/BitsPerComponent` is optional and ignored for `JPXDecode`.
-    // Under `Rules::Pdfium`, PDFium (`CPDF_DIB::CreateDecoder`) also forces `bpc = 1` on
-    // `CCITTFaxDecode` and `JBIG2Decode` regardless of `/BitsPerComponent`.
+    // Under `Rules::Pdfium`, the value is `GetIntegerFor`'s (0 for what's no number), and PDFium
+    // takes no image whose value is past 0 to 16, whatever its filter (`CPDF_DIB::LoadColorInfo`).
+    // Within that, it takes a stencil mask's bits as 1 (`LoadColorInfo`), and a
+    // `CCITTFaxDecode` or `JBIG2Decode` image's as 1 and a `DCTDecode` image's as 8
+    // (`ValidateDictParam`), whatever `/BitsPerComponent` says; a value it sets aside that the
+    // image's kind doesn't allow is told.
+    let pdfium = eval_opts.rules != Rules::Iso;
+    if pdfium
+        && let Some(bpc) = dict_bpc
+        && !(0..=16).contains(&bpc)
+    {
+        return Err(Error::InvalidBitsPerComponent { bpc });
+    }
     let initial_bpc: u8 = if codec == ImageCodec::Jpx {
         if stencil { 1 } else { 8 }
-    } else if matches!(codec, ImageCodec::CcittFax | ImageCodec::Jbig2) {
+    } else if stencil || matches!(codec, ImageCodec::CcittFax | ImageCodec::Jbig2) {
         match dict_bpc {
             None | Some(1) => 1,
-            Some(other) if eval_opts.rules == Rules::Iso => {
+            Some(other) if !pdfium => {
                 return Err(Error::InvalidBitsPerComponent { bpc: other });
             }
             Some(_) => {
@@ -1445,15 +1486,14 @@ where
                 1
             }
         }
-    } else if stencil {
-        match dict_bpc {
-            None | Some(1) => 1,
-            Some(other) => return Err(Error::InvalidBitsPerComponent { bpc: other }),
-        }
     } else {
         match (codec, dict_bpc) {
             (ImageCodec::Dct, None) => 8,
             (_, Some(v @ (1 | 2 | 4 | 8 | 16))) => v as u8,
+            (ImageCodec::Dct, Some(_)) if pdfium => {
+                sink.fault(place_or_nowhere, Fault::InvalidBitsPerComponent);
+                8
+            }
             (_, Some(other)) => return Err(Error::InvalidBitsPerComponent { bpc: other }),
             (_, None) => return Err(Error::InvalidBitsPerComponent { bpc: 0 }),
         }
@@ -1536,6 +1576,7 @@ where
                     codec_parms,
                     width,
                     height,
+                    eval_opts.rules,
                     budget,
                     place_or_nowhere,
                     sink,
@@ -1656,10 +1697,10 @@ where
     let decode = if codec == ImageCodec::Jpx && !stencil && !had_pdf_color_space {
         default_decode
     } else {
-        parse_decode(objects, dict, final_comps, default_decode, place, sink)?
+        parse_decode(&reading, dict, final_comps, default_decode, place, sink)?
     };
 
-    let mask = parse_mask(objects, dict, final_comps, final_bpc, stencil, place, sink)?;
+    let mask = parse_mask(&reading, dict, final_comps, final_bpc, stencil, place, sink)?;
 
     let meta = ImageMeta {
         width: final_w,

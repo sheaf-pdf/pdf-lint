@@ -126,6 +126,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::InvalidMatte,
         Fault::TruncatedFax,
         Fault::InvalidBitsPerComponent,
+        Fault::Damaged { id },
         Fault::Color(pdf_color::Fault::NotASpace),
     ];
     said.extend(faults.iter().map(ToString::to_string));

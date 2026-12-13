@@ -1,22 +1,55 @@
-//! Zero-I/O PDFium-compatible dictionary/array/stream accessors over
-//! [`Resolve`].
+//! Zero-I/O reads of the file's objects over [`Resolve`], each through
+//! `pdf_objects::access`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::limits::HOPS;
 use pdf_objects::object::{Stream, Value};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Triage, Unreadable};
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable};
 
 use crate::fault::Fault;
 
-/// Read helper over `O: Resolve` that matches PDFium's reference
-/// hopping (`GetDirect`, `GetDict`, `GetArray`, `GetNumber`, `GetInteger`)
-/// while distinguishing damaged file objects (`Why::Damaged` -> reported to
-/// `Sink<Fault>` and treated as absent) from caller/reader failures
-/// (`Why::Locked`, `Why::Bounds`, `Why::Capped`, `Why::Source`, `Why::Detached`),
-/// as the read triage has it ([`Unreadable::triage`]).
+/// `access`' `fault` as the crate tells it, where it tells it: an object the
+/// file damaged as [`Fault::Damaged`], at the object, as every read of the
+/// crate tells one. Every read of the crate tells `access`' faults through it.
+///
+/// The rest are told nothing, each read as PDFium's getter reads it, which
+/// says nothing of it either: a reference to a reference, which a getter
+/// reads as none, and a loop of references, which names no object, are each
+/// read as a reference to no object is, which the crate doesn't tell; a value
+/// of another type than the read's, a number out of range and a stream read
+/// as a dictionary are read as the getter's default, or as what it reads of
+/// them.
+pub(crate) fn told(fault: access::Fault) -> Option<(Place, Fault)> {
+    match fault {
+        access::Fault::Damaged { id } => Some((Place::new(Some(id), None), Fault::Damaged { id })),
+        access::Fault::Chained { .. }
+        | access::Fault::Loop { .. }
+        | access::Fault::WrongType
+        | access::Fault::OutOfRange
+        | access::Fault::StreamAsDict => None,
+        // A kind `access` gains is told nowhere until it's placed above, which
+        // the test over every kind asks for.
+        _ => None,
+    }
+}
+
+/// The crate's reader of the file's objects over `O: Resolve`, each read one
+/// of `pdf_objects::access`' accessors: under [`Rules::Pdfium`] for what the
+/// interpreter reads, which reads as PDFium's getters do (`GetDirect`,
+/// `GetDict`, `GetArray`, `GetNumber`, `GetInteger`, `GetString`), and under
+/// the caller's rules where a caller gives them ([`FormHeader`]). An object
+/// the file damaged (`Why::Damaged`) is none and told to the `Sink<Fault>`
+/// ([`told`]); one that doesn't read for the caller's reason (`Why::Locked`,
+/// `Why::Bounds`, `Why::Capped`, `Why::Source`, `Why::Detached`) is none too,
+/// and the reading's failure ([`ObjReader::take_failure`]), as the read
+/// triage has it ([`Unreadable::triage`]).
+///
+/// [`FormHeader`]: crate::FormHeader
 pub(crate) struct ObjReader<'c, O, S: ?Sized> {
     pub(crate) objects: O,
     sink: RefCell<&'c mut S>,
@@ -43,10 +76,6 @@ impl<'c, O, S: Sink<Fault> + ?Sized> ObjReader<'c, O, S> {
         }
     }
 
-    pub(crate) fn tell(&self, object: Option<ObjectId>, fault: Fault) {
-        self.emit_place(Place::new(object, None), fault);
-    }
-
     pub(crate) fn take_failure(&self) -> Option<Unreadable> {
         self.failed.borrow_mut().take()
     }
@@ -57,238 +86,189 @@ impl<'c, O, S: Sink<Fault> + ?Sized> ObjReader<'c, O, S> {
 }
 
 impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
-    /// Object `id`, the reader's own read of it: none where it isn't there;
-    /// none too where it doesn't read, told as [`Fault::Damaged`] where that's
-    /// the file's damage, and otherwise the reading's failure
+    /// What `read`, a read of `access`', gives of the reader's objects, its
+    /// faults told as the crate's ([`told`]), and nothing once the reading has
+    /// failed: none where it doesn't read, which is the reading's failure
     /// ([`ObjReader::take_failure`]).
+    pub(crate) fn read<T>(
+        &self,
+        read: impl FnOnce(
+            &dyn Resolve<'o>,
+            &mut dyn Sink<access::Fault>,
+        ) -> Result<Option<T>, Unreadable>,
+    ) -> Option<T> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let failed = &self.failed;
+        let read = {
+            let mut sink = self.sink.borrow_mut();
+            let mut telling = map_sink(&mut **sink, |_, fault| {
+                if failed.borrow().is_some() {
+                    return None;
+                }
+                told(fault)
+            });
+            read(objects, &mut telling)
+        };
+        read.unwrap_or_else(|unreadable| {
+            self.fail(unreadable);
+            None
+        })
+    }
+
+    /// What `read`, a read of `access`', gives of the reader's objects, told
+    /// nothing and failing nothing: none where anything on its way doesn't
+    /// read, for any reason. Quiet on purpose, for what only drawing reads
+    /// (a soft mask's `/BC` and `/TR`): what an interpretation returns, tells
+    /// and fails with never rests on a key only drawing reads, so a caller
+    /// that draws nothing reads a page alike whatever these are.
+    pub(crate) fn quiet<T>(
+        &self,
+        read: impl FnOnce(&dyn Resolve<'o>, &mut ()) -> Result<Option<T>, Unreadable>,
+    ) -> Option<T> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        // Quiet on purpose, as the doc says.
+        read(objects, &mut ()).ok().flatten()
+    }
+
+    /// Object `id`, one reference: none where it isn't there, or where it
+    /// doesn't read ([`ObjReader::read`]).
     pub(crate) fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        match self.objects.resolve(id).map_err(Unreadable::triage) {
-            Ok(found) => found,
-            Err(Triage::Damaged(_)) => {
-                self.tell(Some(id), Fault::Damaged { id });
-                None
-            }
-            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
-                self.fail(unreadable);
-                None
-            }
-        }
+        self.read(|objects, sink| access::resolve_with(objects, id, None, None, sink))
     }
 
-    /// Follows at most one indirect reference (`CPDF_Object::GetDirect`),
-    /// leaving a reference to a reference at the second reference, which
-    /// [`access::direct`] reads as none: the reader's own.
-    pub(crate) fn hop(&self, value: &'o Object) -> Option<&'o Object> {
-        match value.as_reference() {
-            Some(id) => self.resolve(id),
-            None => Some(value),
-        }
+    /// `dict`'s `key` as PDFium's `GetDirectObjectFor` reaches it: through one
+    /// reference, where that names another reference the second reference,
+    /// held as PDFium holds it, which every getter reads as no value
+    /// ([`access::entry_for_with`]). A `null` is kept as what it is.
+    pub(crate) fn entry(&self, dict: &'o Dict, key: &[u8]) -> Option<&'o Object> {
+        self.read(|objects, sink| {
+            access::entry_for_with(objects, dict, None, key, Rules::Pdfium, HOPS, sink)
+        })
+        .map(|reached| reached.object)
     }
 
-    /// Follows one reference and rejects chained references (`Ref -> Ref`),
-    /// matching PDFium's scalar accessors: [`access::direct`], its damaged
-    /// object told as the reader tells one, and a chain told nothing, as
-    /// PDFium reads it.
+    /// `value` followed through one reference and no further, as PDFium's
+    /// scalar getters follow it ([`access::direct_with`]): none where that
+    /// names a reference.
     pub(crate) fn seen(&self, value: &'o Object) -> Option<&'o Object> {
-        let objects: &dyn Resolve<'o> = &self.objects;
-        let failed = &self.failed;
-        let mut sink = self.sink.borrow_mut();
-        let mut told = map_sink(&mut **sink, |_, fault| match fault {
-            access::Fault::Damaged { id } if failed.borrow().is_none() => {
-                Some((Place::new(Some(id), None), Fault::Damaged { id }))
-            }
-            _ => None,
-        });
-        match access::direct_with(objects, value, None, &mut told) {
-            Ok(reached) => reached.map(|reached| reached.object),
-            Err(unreadable) => {
-                self.fail(unreadable);
-                None
-            }
-        }
+        self.read(|objects, sink| access::direct_with(objects, value, None, sink))
+            .map(|reached| reached.object)
     }
 
-    /// Follows a chain of references to what it names, as ISO 32000-2 reads a
-    /// value, which bounds no chain: none for null, for a reference to no
-    /// object, and for a loop of references, told nothing; a damaged object
-    /// told as the reader tells one; and a chain of [`HOPS`] references or
-    /// more, which ISO 32000-2 allows and the cap doesn't read, the reading's
-    /// failure (`Why::Capped`, [`ObjReader::take_failure`]).
-    pub(crate) fn followed(&self, value: &'o Object) -> Option<&'o Object> {
-        let objects: &dyn Resolve<'o> = &self.objects;
-        let failed = &self.failed;
-        let mut sink = self.sink.borrow_mut();
-        let mut told = map_sink(&mut **sink, |_, fault| match fault {
-            access::Fault::Damaged { id } if failed.borrow().is_none() => {
-                Some((Place::new(Some(id), None), Fault::Damaged { id }))
-            }
-            _ => None,
-        });
-        // A value goes through `HOPS - 1` references at most to its object.
-        match access::follow_non_null_with(objects, value, None, HOPS - 1, &mut told) {
-            Ok(reached) => reached.map(|reached| reached.object),
-            Err(unreadable) => {
-                self.fail(unreadable);
-                None
-            }
-        }
+    /// The dictionary of `value`, a stream's included, through two references
+    /// at most, as PDFium's `GetDict` reads a value's direct object
+    /// ([`access::dict_of_with`]).
+    pub(crate) fn dict_of(&self, value: &'o Object) -> Option<&'o Dict> {
+        self.read(|objects, sink| {
+            access::dict_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+        })
+        .map(|(dict, _)| dict)
     }
 
-    /// Dictionary of `value`, including a stream's dictionary, following up to
-    /// two references as PDFium's `GetDict` on a value's direct object does.
-    pub(crate) fn dict_of_value(&self, value: &'o Object) -> Option<&'o Dict> {
-        let obj = self.hop(value)?;
-        own_dict(self.seen(obj)?)
+    /// [`ObjReader::dict_of`] of `dict`'s `key`, PDFium's `GetDictFor`.
+    pub(crate) fn dict_for(&self, dict: &'o Dict, key: &[u8]) -> Option<&'o Dict> {
+        self.dict_of(dict.get(key)?)
     }
 
-    /// Plain dictionary (not a stream's) after one hop, matching
-    /// `ToDictionary(GetDirect())`.
-    pub(crate) fn plain_dict_of(&self, value: &'o Object) -> Option<&'o Dict> {
-        match self.hop(value)?.value() {
-            Value::Dict(d) => Some(d),
-            _ => None,
-        }
-    }
-
+    /// The array `value` is, through one reference, as PDFium's `GetArrayFor`
+    /// and `GetArrayAt` read one ([`access::array_of_with`]).
     pub(crate) fn array_of(&self, value: &'o Object) -> Option<&'o [Object]> {
-        self.seen(value)?.as_array()
+        self.read(|objects, sink| {
+            access::array_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+        })
+        .map(|(items, _, _)| items)
     }
 
+    /// [`ObjReader::array_of`] of `dict`'s `key`, PDFium's `GetArrayFor`.
     pub(crate) fn array_for(&self, dict: &'o Dict, key: &[u8]) -> Option<&'o [Object]> {
         self.array_of(dict.get(key)?)
     }
 
-    pub(crate) fn float_of(&self, value: &'o Object) -> Option<f32> {
-        let obj = self.seen(value)?;
-        match obj.value() {
-            Value::Integer(n) => Some(int32_as_f32(*n)),
-            Value::Real(r) => Some(*r as f32),
-            _ => None,
-        }
+    /// `value` as a number, as PDFium's `GetNumber` reads an entry's value
+    /// ([`access::f32_of_with`]): through one reference, and 0 for what's no
+    /// number, a reference to nothing and one to a reference.
+    pub(crate) fn float_of(&self, value: &'o Object) -> f32 {
+        self.read(|objects, sink| {
+            access::f32_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+        })
+        .unwrap_or(0.0)
     }
 
-    pub(crate) fn float_at(&self, array: &'o [Object], idx: usize) -> f32 {
-        array.get(idx).and_then(|v| self.float_of(v)).unwrap_or(0.0)
+    /// [`ObjReader::float_of`] of `array`'s element `i`, as PDFium's
+    /// `GetFloatAt`: 0 past its end.
+    pub(crate) fn float_at(&self, array: &'o [Object], i: usize) -> f32 {
+        array.get(i).map_or(0.0, |value| self.float_of(value))
     }
 
-    pub(crate) fn integer_of(&self, value: &'o Object) -> Option<i32> {
-        let obj = self.seen(value)?;
-        match obj.value() {
-            Value::Integer(n) => Some(int32_of(*n)),
-            Value::Real(r) => Some(*r as f32 as i32),
-            Value::Bool(true) => Some(1),
-            Value::Bool(false) => Some(0),
-            _ => None,
-        }
+    /// `value` as an integer, as PDFium's `GetInteger` reads an entry's value
+    /// ([`access::integer_of_with`]): through one reference, a real cut toward
+    /// 0, `true` 1, and 0 for anything else, a reference to nothing and one to
+    /// a reference.
+    pub(crate) fn integer_of(&self, value: &'o Object) -> i32 {
+        self.read(|objects, sink| {
+            access::integer_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+        })
+        .unwrap_or(0)
     }
 
+    /// `dict`'s `key` as an integer, as PDFium's `GetIntegerFor` reads it
+    /// ([`access::integer_for_with`]): `absent` where it has no such key.
+    pub(crate) fn integer_for(&self, dict: &'o Dict, key: &[u8], absent: i32) -> i32 {
+        self.read(|objects, sink| {
+            access::integer_for_with(objects, dict, None, key, absent, Rules::Pdfium, HOPS, sink)
+                .map(Some)
+        })
+        .unwrap_or(absent)
+    }
+
+    /// `dict`'s `key` as a boolean, as PDFium's `GetBooleanFor` reads it
+    /// ([`access::bool_for_with`]): one written in place, and none for
+    /// anything else.
     pub(crate) fn bool_for(&self, dict: &'o Dict, key: &[u8]) -> Option<bool> {
-        match self.seen(dict.get(key)?)?.value() {
-            Value::Bool(b) => Some(*b),
-            _ => None,
-        }
+        self.read(|objects, sink| {
+            access::bool_for_with(objects, dict, None, key, Rules::Pdfium, HOPS, sink)
+        })
     }
 
-    pub(crate) fn name_or_bytes_for(&self, dict: &'o Dict, key: &[u8]) -> Option<&'o [u8]> {
-        let seen = self.seen(dict.get(key)?)?;
-        seen.as_name().or_else(|| seen.as_bytes())
+    /// `value`'s text, as PDFium's `GetString` reads an entry's value
+    /// ([`access::byte_string_of_with`]): a name's or a string's bytes, a
+    /// number's or a boolean's text as PDFium writes it, through one
+    /// reference; none for anything else.
+    pub(crate) fn byte_string_of(&self, value: &'o Object) -> Option<Cow<'o, [u8]>> {
+        self.read(|objects, sink| {
+            access::byte_string_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+        })
     }
 
-    /// Matches PDFium's `CPDF_Array::GetByteStringAt` (used for `/ExtGState`'s
-    /// `/Font` first element!).
-    pub(crate) fn byte_string_at(&self, array: &'o [Object], idx: usize) -> Vec<u8> {
-        let Some(seen) = array.get(idx).and_then(|v| self.seen(v)) else {
-            return Vec::new();
-        };
-        match seen.value() {
-            Value::Bool(true) => b"true".to_vec(),
-            Value::Bool(false) => b"false".to_vec(),
-            Value::Integer(n) => int32_of(*n).to_string().into_bytes(),
-            Value::Real(r) => pdfium_real_text(*r as f32).into_bytes(),
-            _ => seen
-                .as_name()
-                .or_else(|| seen.as_bytes())
-                .unwrap_or_default()
-                .to_vec(),
-        }
+    /// [`ObjReader::byte_string_of`] of `dict`'s `key`, PDFium's
+    /// `GetByteStringFor`.
+    pub(crate) fn byte_string_for(&self, dict: &'o Dict, key: &[u8]) -> Option<Cow<'o, [u8]>> {
+        self.byte_string_of(dict.get(key)?)
     }
 
-    pub(crate) fn stream(&self, id: ObjectId) -> Option<&'o Stream> {
-        self.resolve(id)?.as_stream()
+    /// [`ObjReader::byte_string_of`] of `array`'s element `i`, as PDFium's
+    /// `GetByteStringAt`: empty where there's none.
+    pub(crate) fn byte_string_at(&self, array: &'o [Object], i: usize) -> Cow<'o, [u8]> {
+        array
+            .get(i)
+            .and_then(|value| self.byte_string_of(value))
+            .unwrap_or_default()
     }
 
-    /// Follows at most one reference of an auxiliary rasterizer-only key
-    /// (`/BC`, `/TR`), quiet on purpose: an object that doesn't read, for any
-    /// reason, is none, and nothing is told or failed. What an interpretation
-    /// returns, tells and fails with never rests on a key only drawing reads,
-    /// so a caller that draws nothing reads a page alike whatever these are.
-    pub(crate) fn quiet_hop(&self, value: &'o Object) -> Option<&'o Object> {
-        match value.as_reference() {
-            // Quiet on purpose, as the doc says.
-            Some(id) => self.objects.resolve(id).ok().flatten(),
-            None => Some(value),
-        }
-    }
-
-    pub(crate) fn quiet_seen(&self, value: &'o Object) -> Option<&'o Object> {
-        self.quiet_hop(value)
-            .filter(|obj| obj.as_reference().is_none())
-    }
-
-    pub(crate) fn quiet_array_for(&self, dict: &'o Dict, key: &[u8]) -> Option<&'o [Object]> {
-        self.quiet_seen(dict.get(key)?)?.as_array()
-    }
-
-    pub(crate) fn quiet_float_of(&self, value: &'o Object) -> Option<f32> {
-        let obj = self.quiet_seen(value)?;
-        match obj.value() {
-            Value::Integer(n) => Some(int32_as_f32(*n)),
-            Value::Real(r) => Some(*r as f32),
-            _ => None,
-        }
+    /// The stream `value` names through one reference, with its number, as
+    /// PDFium's `GetStreamFor` reads one ([`access::stream_of_with`]).
+    pub(crate) fn stream_of(&self, value: &'o Object) -> Option<(ObjectId, &'o Stream)> {
+        self.read(|objects, sink| {
+            access::stream_of_with(objects, value, None, Rules::Pdfium, HOPS, sink)
+        })
     }
 }
 
-fn own_dict(object: &Object) -> Option<&Dict> {
+/// `object` as PDFium's `ToDictionary` takes it: a dictionary, and not a
+/// stream's.
+pub(crate) fn plain_dict(object: &Object) -> Option<&Dict> {
     match object.value() {
-        Value::Dict(d) => Some(d),
-        Value::Stream(s) => Some(&s.dict),
+        Value::Dict(dict) => Some(dict),
         _ => None,
-    }
-}
-
-fn int32_of(n: i64) -> i32 {
-    if let Ok(u) = u32::try_from(n) {
-        u as i32
-    } else {
-        i32::try_from(n).unwrap_or(0)
-    }
-}
-
-fn int32_as_f32(n: i64) -> f32 {
-    if let Ok(u) = u32::try_from(n) {
-        u as f32
-    } else if let Ok(s) = i32::try_from(n) {
-        s as f32
-    } else {
-        0.0
-    }
-}
-
-fn pdfium_real_text(value: f32) -> String {
-    if value.is_nan() || value == 0.0 {
-        return "0".into();
-    }
-    let value = if value.is_infinite() {
-        f32::MAX.copysign(value)
-    } else {
-        value
-    };
-    let text = value.abs().to_string();
-    let digits = text.strip_prefix('0').unwrap_or(&text);
-    if value < 0.0 {
-        format!("-{digits}")
-    } else {
-        digits.to_string()
     }
 }
