@@ -301,14 +301,16 @@ fn text_for(objects: &Objects, dict: &Dict, at: u32, key: &[u8]) -> String {
 }
 
 /// The text of the `/Info` dictionary's entry under `tag`, the dictionary
-/// object 4, the objects after it `objects`.
+/// object 4, the objects after it `objects`, in pdfium-oracle's words: no
+/// text at all (`no-text`, PDFium's reply of 0) where object 4 is no
+/// dictionary.
 fn info(bytes: &[u8], tag: &[u8], objects: Option<&[u8]>) -> String {
     let objects = Objects::numbered(objects, 5);
     let dictionary = value(bytes);
-    let text = match dictionary.as_ref().and_then(Object::as_dict) {
-        Some(dict) => text_for(&objects, dict, 4, tag),
-        None => String::new(),
+    let Some(dict) = dictionary.as_ref().and_then(Object::as_dict) else {
+        return "no-text".to_string();
     };
+    let text = text_for(&objects, dict, 4, tag);
     format!("text {}", esc(text.as_bytes()))
 }
 
@@ -541,6 +543,15 @@ fn every_case_reads_as_pdfium_reads_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An `/Info` that's no dictionary gives no text at all, which
+/// pdfium-oracle's `info` answers `no-text` (asked of `[ ]`), told apart
+/// from a key the dictionary doesn't hold, the empty text, `text %`.
+#[test]
+fn an_information_entry_that_is_no_dictionary_has_no_text() {
+    assert_eq!(info(b"[ ]", b"Title", None), "no-text");
+    assert_eq!(info(b"<< /Author (A) >>", b"Title", None), "text %");
 }
 
 #[test]

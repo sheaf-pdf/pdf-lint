@@ -453,8 +453,9 @@ fn ours_page_mode(bytes: &[u8]) -> String {
 }
 
 /// What `FPDF_GetMetaText` gives for the information dictionary's `tag` as
-/// the reading by PDFium's rules has it: `/Trapped`'s name, empty where
-/// there's none.
+/// the reading by PDFium's rules has it, in pdfium-oracle's words: no text
+/// at all (`no-text`, PDFium's reply of 0) where there's no dictionary, else
+/// `/Trapped`'s name, empty where there's none.
 fn ours_meta(bytes: &[u8], tag: &[u8]) -> String {
     let Ok(reading) = Reading::open(bytes, &Options::DEFAULT) else {
         return "no-document".to_string();
@@ -464,13 +465,30 @@ fn ours_meta(bytes: &[u8], tag: &[u8]) -> String {
         Some(written) => info::read(&reading, written, Rules::Pdfium, &mut ()).unwrap(),
         None => None,
     };
-    let trapped = match info.and_then(|info| info.trapped) {
+    let Some(info) = info else {
+        return "no-text".to_string();
+    };
+    let trapped = match info.trapped {
         Some(Trapped::True) => "True",
         Some(Trapped::False) => "False",
         Some(Trapped::Unknown) => "Unknown",
         None => "",
     };
     format!("text {}", esc(trapped.as_bytes()))
+}
+
+/// A file with no `/Info` has no text at all, which pdfium-oracle's `meta`
+/// answers `no-text` (its own set's `meta-no-info` is this set's
+/// `pagemode-absent` file), told apart from an entry that's none in a
+/// dictionary there, the empty text, `text %`.
+#[test]
+fn a_file_with_no_information_dictionary_has_no_text() {
+    let file = |name: &str| fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
+    assert_eq!(ours_meta(&file("pagemode-absent"), b"Trapped"), "no-text");
+    assert_eq!(
+        ours_meta(&file("trapped-chain-of-two"), b"Trapped"),
+        "text %"
+    );
 }
 
 #[test]
