@@ -137,6 +137,7 @@ pub use font::{
     FontStyle, GlyphBox, OutlineOutcome, OutlineVerb, Type3Glyph, VerticalMetrics,
 };
 pub use fonts::{FontId, FontScope, Fonts};
+pub use glyphless::GlyphlessFont;
 pub use limits::{
     CMAPS, COMPOSITE_DEPTH, COMPOSITE_GLYPHS, FONT_FUEL, GLYPH_FUEL, OUTLINE_COMMANDS,
 };
@@ -159,6 +160,7 @@ mod fonts;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod glyphless;
 #[cfg(test)]
 mod hygiene;
 mod kinds;
