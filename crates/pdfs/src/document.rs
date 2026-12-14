@@ -16,7 +16,7 @@ use pdf_linearize::family::{self, Linearized};
 use pdf_objects::limits::Bounds;
 use pdf_objects::store::ObjectStore;
 use pdf_objects::version::Version;
-use pdf_objects::{Object, ObjectId, Rules, Unreadable, dict};
+use pdf_objects::{Object, ObjectId, Rules, Streams, Unreadable, dict};
 use pdf_semantics::pages::{self, PdfBox};
 use pdf_semantics::xmp::Claims;
 use pdf_structure::XrefKind;
@@ -112,6 +112,8 @@ struct Added {
 struct Read<'p> {
     /// The reading, which what's as read is copied from.
     from: &'p dyn ReadFrom,
+    /// Backing stream decoder for untouched `Data::At` streams in `self.doc`.
+    streams: &'p (dyn Streams + Sync),
     /// The file as its last section describes it, which an update goes
     /// after; or why there's none.
     base: Result<Base, write::Error>,
@@ -191,12 +193,14 @@ impl<'p> Document<'p> {
         doc: pdf_structure::Document,
         encryptor: Option<Encryptor>,
         from: &'p dyn ReadFrom,
+        streams: &'p (dyn Streams + Sync),
         base: Result<Base, write::Error>,
         identity: Option<Identity>,
         bounds: Bounds,
     ) -> Document<'p> {
         let read = Read {
             from,
+            streams,
             base,
             identity,
         };
@@ -516,6 +520,125 @@ impl<'p> Document<'p> {
             &mut self.doc,
             page_id,
             opts,
+            deflate(),
+            &mut self.bounds.budget(),
+        )
+    }
+
+    /// Appends an invisible `3 Tr` text layer for flat `words` (grouped into
+    /// lines in the page's visible reading frame) onto `page_id`
+    /// ([`build::add_invisible_text`]).
+    ///
+    /// Shared resources (including [`GlyphlessFont`](pdf_fonts::GlyphlessFont))
+    /// are deduplicated across all pages of the document via its resource
+    /// cache, and existing page streams stay isolated in `q ... Q` without
+    /// decompressing untouched base streams so incremental updates remain
+    /// compact.
+    ///
+    /// # Errors
+    ///
+    /// As [`build::add_invisible_text`] fails, or if flushing pending added
+    /// pages fails.
+    pub fn add_invisible_text(
+        &mut self,
+        page_id: ObjectId,
+        words: &[pdf_gfx::PlacedWord],
+        opts: &pdf_gfx::InvisibleTextOpts,
+    ) -> Result<build::AddedInvisibleText, Error> {
+        if !self.added.is_empty() {
+            self.place_pages(deflate())?;
+        }
+        build::add_invisible_text_in(
+            &mut self.doc,
+            &mut self.written,
+            page_id,
+            words,
+            opts,
+            deflate(),
+        )
+    }
+
+    /// Appends an invisible `3 Tr` text layer for pre-grouped `lines` onto
+    /// `page_id` ([`build::add_invisible_text_lines`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`build::add_invisible_text_lines`] fails, or if flushing pending
+    /// added pages fails.
+    pub fn add_invisible_text_lines(
+        &mut self,
+        page_id: ObjectId,
+        lines: &[pdf_gfx::PlacedLine],
+        opts: &pdf_gfx::InvisibleTextOpts,
+    ) -> Result<build::AddedInvisibleText, Error> {
+        if !self.added.is_empty() {
+            self.place_pages(deflate())?;
+        }
+        build::add_invisible_text_lines_in(
+            &mut self.doc,
+            &mut self.written,
+            page_id,
+            lines,
+            opts,
+            deflate(),
+        )
+    }
+
+    /// Strips matching invisible text or marked-content layers from `page_id`
+    /// according to `opts` ([`build::strip_invisible_text`]), within a budget
+    /// of [`Document::bounds`].
+    ///
+    /// # Errors
+    ///
+    /// As [`build::strip_invisible_text`] fails, or if flushing pending added
+    /// pages fails.
+    pub fn strip_invisible_text(
+        &mut self,
+        page_id: ObjectId,
+        opts: &pdf_gfx::StripOpts,
+    ) -> Result<build::StripSummary, Error> {
+        if !self.added.is_empty() {
+            self.place_pages(deflate())?;
+        }
+        let streams = self.read.as_ref().map(|r| r.streams as &dyn Streams);
+        build::strip_invisible_text_with_streams(
+            &mut self.doc,
+            streams,
+            page_id,
+            opts,
+            deflate(),
+            &mut self.bounds.budget(),
+        )
+    }
+
+    /// Strips matching invisible text from `page_id` according to `strip_opts`
+    /// and appends a fresh invisible text layer for `lines` according to
+    /// `emit_opts` ([`build::replace_invisible_text`]), deduplicating shared
+    /// resources across the document.
+    ///
+    /// # Errors
+    ///
+    /// As [`build::replace_invisible_text`] fails, or if flushing pending added
+    /// pages fails.
+    pub fn replace_invisible_text(
+        &mut self,
+        page_id: ObjectId,
+        lines: &[pdf_gfx::PlacedLine],
+        strip_opts: &pdf_gfx::StripOpts,
+        emit_opts: &pdf_gfx::InvisibleTextOpts,
+    ) -> Result<build::ReplaceSummary, Error> {
+        if !self.added.is_empty() {
+            self.place_pages(deflate())?;
+        }
+        let streams = self.read.as_ref().map(|r| r.streams as &dyn Streams);
+        build::replace_invisible_text_in(
+            &mut self.doc,
+            streams,
+            &mut self.written,
+            page_id,
+            lines,
+            strip_opts,
+            emit_opts,
             deflate(),
             &mut self.bounds.budget(),
         )

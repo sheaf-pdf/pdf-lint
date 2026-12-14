@@ -14,14 +14,20 @@
 use std::collections::HashMap;
 
 use pdf_annots::DefaultAppearance;
-use pdf_content_streams::{ContentWriter, Res, Reserved, ResourceNeeds};
+use pdf_content_streams::{ContentWriter, Join, Res, Reserved, ResourceNeeds};
 use pdf_filters::Prediction;
-use pdf_fonts::Std14;
+use pdf_fonts::{Fonts, GlyphlessFont, Std14};
 use pdf_forms::default_resources;
-use pdf_objects::limits::Budget;
+use pdf_gfx::{
+    InvisibleTextOpts, PageGeom, PlacedLine, PlacedWord, Rect, Rotation, StripOpts, StrippedStreams,
+};
+use pdf_objects::access;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::{Data, Stream};
 use pdf_objects::store::ObjectStore;
-use pdf_objects::{Dict, Object, ObjectId, Unreadable, dict, text};
+use pdf_objects::{
+    DecodedStream, Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, dict, text,
+};
 use pdf_semantics::files::{NewEmbeddedFile, write_embedded};
 use pdf_semantics::info::{self, Info};
 use pdf_semantics::labels::{self, LabelRange};
@@ -53,6 +59,26 @@ use crate::error::Error;
 #[must_use]
 pub fn standard_font(font: Std14) -> Res {
     Res::dict(font.dict()).expect("a dictionary of names holds no stream")
+}
+
+/// The canonical BMP glyphless Type 0 `/Identity-H` font resource
+/// ([`GlyphlessFont::new`]), ready for drawing invisible searchable text in
+/// [`ContentWriter::font`].
+///
+/// Repeated calls return a cached clone pointing to the same underlying font
+/// objects, so content-addressed resource deduplication writes the font once
+/// per document across any number of pages. For text containing
+/// supplementary-plane characters (`U+10000..=U+10FFFF`), build a tailored font
+/// with [`GlyphlessFont::for_texts`].
+///
+/// ```
+/// let a = pdfs::glyphless_font();
+/// let b = pdfs::glyphless_font();
+/// assert_eq!(a, b);
+/// ```
+#[must_use]
+pub fn glyphless_font() -> Res {
+    GlyphlessFont::new().res()
 }
 
 /// `res`'s object in `doc`, written the first time `written` is asked for
@@ -627,6 +653,492 @@ pub fn flatten_page(
     Ok(plan)
 }
 
+/// Summary returned by [`add_invisible_text`], [`add_invisible_text_lines`],
+/// and [`Document::add_invisible_text`](crate::Document::add_invisible_text).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AddedInvisibleText {
+    /// Number of non-empty words emitted onto the page.
+    pub placed_words: usize,
+    /// Number of `BT ... ET` text lines emitted onto the page.
+    pub placed_lines: usize,
+}
+
+impl AddedInvisibleText {
+    /// Returns `true` if at least one word was added to the page.
+    #[must_use]
+    pub const fn changed(self) -> bool {
+        self.placed_words > 0
+    }
+}
+
+/// Summary returned by [`strip_invisible_text`] and
+/// [`Document::strip_invisible_text`](crate::Document::strip_invisible_text).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StripSummary {
+    /// Whether the page content or any drawn Form XObject changed.
+    pub changed: bool,
+    /// Number of text-showing operations removed by operator rewriting.
+    pub removed_runs: usize,
+    /// Number of marked-content ranges removed.
+    pub removed_marks: usize,
+    /// Number of Form XObject streams modified.
+    pub forms_modified: usize,
+}
+
+/// Summary returned by [`replace_invisible_text`] and
+/// [`Document::replace_invisible_text`](crate::Document::replace_invisible_text).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReplaceSummary {
+    /// Summary of what was removed before adding the new layer.
+    pub stripped: StripSummary,
+    /// Number of non-empty words added in the new layer.
+    pub placed_words: usize,
+    /// Number of `BT ... ET` text lines added in the new layer.
+    pub placed_lines: usize,
+}
+
+/// Appends an invisible `3 Tr` text layer for flat `words` (grouped into lines
+/// in the page's visible reading frame) onto `page_id` in `doc`.
+///
+/// Isolates any existing `/Contents` streams inside `q ... Q` without
+/// decompressing untouched base streams (preserving copy-on-write and
+/// incremental updates) and binds the [`GlyphlessFont`] (and optional `BDC`
+/// property list) into the page's own `/Resources`.
+///
+/// # Errors
+///
+/// With nothing changed: [`Error::NoPageTree`] if `page_id` does not resolve
+/// to a page dictionary, [`Error::Semantics`] if walking `/Parent` inheritance
+/// fails, [`Error::Unreadable`] if `/Resources` or `/Contents` cannot be read
+/// for a caller-level reason, or [`Error::Write`] if stream deflation fails.
+pub fn add_invisible_text(
+    doc: &mut Document,
+    page_id: ObjectId,
+    words: &[PlacedWord],
+    opts: &InvisibleTextOpts,
+    deflate: Deflate,
+) -> Result<AddedInvisibleText, Error> {
+    add_invisible_text_in(doc, &mut HashMap::new(), page_id, words, opts, deflate)
+}
+
+/// Appends an invisible `3 Tr` text layer for pre-grouped `lines` onto
+/// `page_id` in `doc` (see [`add_invisible_text`]).
+///
+/// # Errors
+///
+/// Same error conditions as [`add_invisible_text`].
+pub fn add_invisible_text_lines(
+    doc: &mut Document,
+    page_id: ObjectId,
+    lines: &[PlacedLine],
+    opts: &InvisibleTextOpts,
+    deflate: Deflate,
+) -> Result<AddedInvisibleText, Error> {
+    add_invisible_text_lines_in(doc, &mut HashMap::new(), page_id, lines, opts, deflate)
+}
+
+pub(crate) fn add_invisible_text_in(
+    doc: &mut Document,
+    written: &mut HashMap<Res, ObjectId>,
+    page_id: ObjectId,
+    words: &[PlacedWord],
+    opts: &InvisibleTextOpts,
+    deflate: Deflate,
+) -> Result<AddedInvisibleText, Error> {
+    let rules = doc.rules();
+    let lines = {
+        let (_, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let geom = page_geom_of(doc, page_dict, rules)?;
+        pdf_gfx::group_words_into_lines(words, &geom, opts.space)
+    };
+    add_invisible_text_lines_in(doc, written, page_id, &lines, opts, deflate)
+}
+
+pub(crate) fn add_invisible_text_lines_in(
+    doc: &mut Document,
+    written: &mut HashMap<Res, ObjectId>,
+    page_id: ObjectId,
+    lines: &[PlacedLine],
+    opts: &InvisibleTextOpts,
+    deflate: Deflate,
+) -> Result<AddedInvisibleText, Error> {
+    let rules = doc.rules();
+    let (page, mut page_obj, mut resources, existing_contents, layer) = {
+        let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let geom = page_geom_of(doc, page_dict, rules)?;
+        let inherited_res = pages::inherited(&*doc, page_dict, Inheritable::Resources, rules)?;
+        let res_written = inherited_res.map(|found| found.written);
+        let reserved = Reserved::read(&*doc, res_written);
+        let layer = pdf_gfx::emit_invisible_text_lines(lines, &geom, opts, &reserved);
+        if layer.is_empty() {
+            return Ok(AddedInvisibleText::default());
+        }
+        let resources = Object::from(owned_checked(&*doc, res_written)?);
+        let existing_contents = contents_as_written(&*doc, page_dict.get(b"Contents"))?;
+        let page_obj = doc.lookup(page)?.cloned().ok_or(Error::NoPageTree)?;
+        (page, page_obj, resources, existing_contents, layer)
+    };
+
+    let summary = AddedInvisibleText {
+        placed_words: layer.placed_words,
+        placed_lines: layer.placed_lines,
+    };
+
+    let mut store = Deflating::new(doc, deflate);
+    layer.needs.bind(&mut store, &mut resources, written)?;
+    let contents = {
+        let mut add_stream =
+            |data: Vec<u8>| store.add(Object::from(Stream::new(Dict::new(), data)));
+        if existing_contents.is_empty() {
+            Object::from(add_stream(layer.content))
+        } else {
+            let push = add_stream(b"q\n".to_vec());
+            let mut pop = Vec::with_capacity(layer.content.len() + 3);
+            pop.extend_from_slice(b"\nQ\n");
+            pop.extend_from_slice(&layer.content);
+            let pop = add_stream(pop);
+            let mut array = Vec::with_capacity(existing_contents.len() + 2);
+            array.push(Object::from(push));
+            array.extend(existing_contents);
+            array.push(Object::from(pop));
+            Object::from(array)
+        }
+    };
+    if let Some(dict) = page_obj.as_dict_mut() {
+        dict.set("Resources", resources);
+        dict.set("Contents", contents);
+    }
+    store.put(page, page_obj);
+    store.finish(written)?;
+    Ok(summary)
+}
+
+/// Strips matching invisible text or marked-content layers from `page_id` in
+/// `doc` according to `opts` ([`pdf_gfx::strip_invisible_text`]).
+///
+/// When stripping a marked-content tag succeeds via surgical splicing, any
+/// untouched streams in the page's `/Contents` array keep their original
+/// indirect references unchanged.
+///
+/// # Errors
+///
+/// With nothing changed: [`Error::NoPageTree`] if `page_id` does not resolve
+/// to a page dictionary, [`Error::Semantics`] if walking `/Parent` fails,
+/// [`Error::Content`] if joining `/Contents` exceeds `budget`'s `stream_bytes`
+/// or fails to decode for a caller reason, [`Error::Gfx`] if stripping fails
+/// or exhausts `budget`, [`Error::Unreadable`] for caller-level read failures,
+/// or [`Error::Write`] if stream deflation fails.
+pub fn strip_invisible_text(
+    doc: &mut Document,
+    page_id: ObjectId,
+    opts: &StripOpts,
+    deflate: Deflate,
+    budget: &mut Budget,
+) -> Result<StripSummary, Error> {
+    strip_invisible_text_with_streams(doc, None, page_id, opts, deflate, budget)
+}
+
+/// View over `doc` that decodes streams held in memory (`Data::Bytes`) from
+/// `doc` and delegates untouched lazy streams (`Data::At`) to an optional
+/// backing [`Streams`] reader (such as the [`Reading`](pdf_structure::Reading)
+/// borrowed by an edited [`Document`](crate::Document)).
+#[derive(Clone, Copy)]
+struct DocView<'d, 's> {
+    doc: &'d Document,
+    streams: Option<&'s dyn Streams>,
+}
+
+impl<'d> Resolve<'d> for DocView<'d, '_> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'d Object>, Unreadable> {
+        self.doc.resolve(id)
+    }
+}
+
+impl Streams for DocView<'_, '_> {
+    fn decoded(
+        &self,
+        id: ObjectId,
+        limit: usize,
+    ) -> Result<std::borrow::Cow<'_, [u8]>, Unreadable> {
+        if let Some(backing) = self.streams
+            && let Ok(Some(obj)) = self.doc.resolve(id)
+            && let Some(stream) = obj.as_stream()
+            && matches!(stream.data, Data::At(_))
+        {
+            return backing.decoded(id, limit);
+        }
+        self.doc.decoded(id, limit)
+    }
+
+    fn decoded_standard(
+        &self,
+        id: ObjectId,
+        limit: usize,
+    ) -> Result<DecodedStream<'_>, Unreadable> {
+        if let Some(backing) = self.streams
+            && let Ok(Some(obj)) = self.doc.resolve(id)
+            && let Some(stream) = obj.as_stream()
+            && matches!(stream.data, Data::At(_))
+        {
+            return backing.decoded_standard(id, limit);
+        }
+        self.doc.decoded_standard(id, limit)
+    }
+}
+
+pub(crate) fn strip_invisible_text_with_streams(
+    doc: &mut Document,
+    streams: Option<&dyn Streams>,
+    page_id: ObjectId,
+    opts: &StripOpts,
+    deflate: Deflate,
+    budget: &mut Budget,
+) -> Result<StripSummary, Error> {
+    let rules = doc.rules();
+    let (page, mut page_obj, existing_contents, stripped, orig_forms) = {
+        let view = DocView {
+            doc: &*doc,
+            streams,
+        };
+        let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(budget.stream_bytes()));
+        if let Some(contents) = page_dict.get(b"Contents") {
+            join.push_contents(view, contents, rules)?;
+        }
+        let concat = join.finish();
+        let inherited_res = pages::inherited(view, page_dict, Inheritable::Resources, rules)?;
+        let res_written = inherited_res.map(|found| found.written);
+        let fonts = Fonts::for_text();
+        let stripped =
+            pdf_gfx::strip_invisible_text(view, &concat, res_written, &fonts, opts, budget)?;
+        if !stripped.changed() {
+            return Ok(StripSummary::default());
+        }
+        let existing_contents = if matches!(stripped.page, Some(StrippedStreams::PerStream(_))) {
+            contents_as_written(&*doc, page_dict.get(b"Contents"))?
+        } else {
+            Vec::new()
+        };
+        let page_obj = doc.lookup(page)?.cloned().ok_or(Error::NoPageTree)?;
+        let mut orig_forms = Vec::with_capacity(stripped.forms.len());
+        for (form_id, bytes) in &stripped.forms {
+            let stream = doc.lookup(*form_id)?.and_then(Object::as_stream).cloned();
+            if let Some(stream) = stream {
+                orig_forms.push((*form_id, stream, bytes.clone()));
+            }
+        }
+        (page, page_obj, existing_contents, stripped, orig_forms)
+    };
+
+    let summary = StripSummary {
+        changed: true,
+        removed_runs: stripped.removed_runs,
+        removed_marks: stripped.removed_marks,
+        forms_modified: orig_forms.len(),
+    };
+
+    // Prepare rewritten Form XObject streams before mutating `doc`.
+    let mut ready_forms = Vec::with_capacity(orig_forms.len());
+    for (form_id, mut stream, bytes) in orig_forms {
+        stream.dict.remove(b"Filter");
+        stream.dict.remove(b"DecodeParms");
+        stream.set_bytes(bytes);
+        deflated(&mut stream, deflate)?;
+        ready_forms.push((form_id, Object::from(stream)));
+    }
+
+    let mut store = Deflating::new(doc, deflate);
+    if let Some(page_changes) = stripped.page {
+        let new_contents = match page_changes {
+            StrippedStreams::PerStream(slots) if slots.len() == existing_contents.len() => {
+                let mut kept_objs = Vec::with_capacity(slots.len());
+                for (orig, change) in existing_contents.into_iter().zip(slots) {
+                    match change {
+                        None => kept_objs.push(orig),
+                        Some(bytes) if bytes.trim_ascii().is_empty() => {}
+                        Some(bytes) => {
+                            let id = store.add(Object::from(Stream::new(Dict::new(), bytes)));
+                            kept_objs.push(Object::from(id));
+                        }
+                    }
+                }
+                match kept_objs.len() {
+                    0 => None,
+                    1 => Some(kept_objs.pop().expect("len == 1")),
+                    _ => Some(Object::from(kept_objs)),
+                }
+            }
+            StrippedStreams::PerStream(slots) => {
+                let mut combined = Vec::new();
+                for bytes in slots.into_iter().flatten() {
+                    if !bytes.trim_ascii().is_empty() {
+                        if !combined.is_empty() {
+                            combined.push(b'\n');
+                        }
+                        combined.extend_from_slice(&bytes);
+                    }
+                }
+                if combined.is_empty() {
+                    None
+                } else {
+                    Some(Object::from(
+                        store.add(Object::from(Stream::new(Dict::new(), combined))),
+                    ))
+                }
+            }
+            StrippedStreams::Combined(bytes) => {
+                if bytes.is_empty() {
+                    None
+                } else {
+                    Some(Object::from(
+                        store.add(Object::from(Stream::new(Dict::new(), bytes))),
+                    ))
+                }
+            }
+        };
+        if let Some(dict) = page_obj.as_dict_mut() {
+            match new_contents {
+                Some(val) => dict.set("Contents", val),
+                None => {
+                    dict.remove(b"Contents");
+                }
+            }
+        }
+        store.put(page, page_obj);
+    }
+    for (form_id, form_obj) in ready_forms {
+        store.put(form_id, form_obj);
+    }
+    store.finish(&mut HashMap::new())?;
+    Ok(summary)
+}
+
+/// Strips matching invisible text from `page_id` according to `strip_opts` and
+/// then appends a fresh invisible text layer for `lines` according to
+/// `emit_opts`.
+///
+/// # Errors
+///
+/// As [`strip_invisible_text`] or [`add_invisible_text_lines`] fails.
+pub fn replace_invisible_text(
+    doc: &mut Document,
+    page_id: ObjectId,
+    lines: &[PlacedLine],
+    strip_opts: &StripOpts,
+    emit_opts: &InvisibleTextOpts,
+    deflate: Deflate,
+    budget: &mut Budget,
+) -> Result<ReplaceSummary, Error> {
+    replace_invisible_text_in(
+        doc,
+        None,
+        &mut HashMap::new(),
+        page_id,
+        lines,
+        strip_opts,
+        emit_opts,
+        deflate,
+        budget,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replace_invisible_text_in(
+    doc: &mut Document,
+    streams: Option<&dyn Streams>,
+    written: &mut HashMap<Res, ObjectId>,
+    page_id: ObjectId,
+    lines: &[PlacedLine],
+    strip_opts: &StripOpts,
+    emit_opts: &InvisibleTextOpts,
+    deflate: Deflate,
+    budget: &mut Budget,
+) -> Result<ReplaceSummary, Error> {
+    let stripped =
+        strip_invisible_text_with_streams(doc, streams, page_id, strip_opts, deflate, budget)?;
+    let added = add_invisible_text_lines_in(doc, written, page_id, lines, emit_opts, deflate)?;
+    Ok(ReplaceSummary {
+        stripped,
+        placed_words: added.placed_words,
+        placed_lines: added.placed_lines,
+    })
+}
+
+/// Reads effective [`PageGeom`] (`/MediaBox`, `/CropBox`, `/Rotate`,
+/// `/UserUnit`) of `page_dict` in `doc`, following page-tree inheritance under
+/// `rules`.
+fn page_geom_of(doc: &Document, page_dict: &Dict, rules: Rules) -> Result<PageGeom, Error> {
+    let rect_of = |attr: Option<pages::Attribute<'_>>| -> Result<Option<Rect>, Error> {
+        let Some(attr) = attr else {
+            return Ok(None);
+        };
+        let Some(items) = attr.value.as_array() else {
+            return Ok(None);
+        };
+        if items.len() < 4 {
+            return Ok(None);
+        }
+        let mut nums = [0.0f32; 4];
+        for (slot, item) in nums.iter_mut().zip(&items[..4]) {
+            let v = access::f32_of_with(doc, item, None, rules, &mut ())?;
+            let Some(v) = v else {
+                return Ok(None);
+            };
+            *slot = v;
+        }
+        let rect = Rect::new(nums[0], nums[1], nums[2], nums[3]);
+        Ok(rect.is_finite().then_some(rect))
+    };
+    let media_attr = pages::inherited(doc, page_dict, Inheritable::MediaBox, rules)?;
+    let crop_attr = pages::inherited(doc, page_dict, Inheritable::CropBox, rules)?;
+    let rotate_attr = pages::inherited(doc, page_dict, Inheritable::Rotate, rules)?;
+
+    let media = rect_of(media_attr)?.unwrap_or(Rect::LETTER);
+    let crop = rect_of(crop_attr)?;
+    let rotation = rotate_attr
+        .and_then(|a| a.value.as_integer())
+        .map_or(Rotation::R0, Rotation::from_degrees);
+    let mut geom = PageGeom::new(media, crop, rotation);
+    let unit = access::f32_for_with(doc, page_dict, None, b"UserUnit", 1.0, rules, &mut ())?;
+    if unit > 0.0 && unit.is_finite() {
+        geom.user_unit = unit;
+    }
+    Ok(geom)
+}
+
+/// Owned copy of the dictionary `value` is or names via a chain of references
+/// in `doc`, propagating caller-level [`Unreadable`] failures.
+fn owned_checked(doc: &Document, value: Option<&Object>) -> Result<Dict, Unreadable> {
+    let Some(value) = value else {
+        return Ok(Dict::new());
+    };
+    let reached = access::follow(doc, value)?;
+    let dict = reached.and_then(|r| r.object.as_dict());
+    Ok(dict.cloned().unwrap_or_default())
+}
+
+/// A page's `/Contents` as written (preserving indirect stream references
+/// without decompressing untouched streams).
+fn contents_as_written(
+    doc: &Document,
+    contents: Option<&Object>,
+) -> Result<Vec<Object>, Unreadable> {
+    let Some(contents) = contents else {
+        return Ok(Vec::new());
+    };
+    let Some(reached) = access::follow(doc, contents)? else {
+        return Ok(Vec::new());
+    };
+    Ok(match reached.object.as_array() {
+        Some(elements) => elements.to_vec(),
+        None if reached.object.as_stream().is_some() => vec![contents.clone()],
+        None => Vec::new(),
+    })
+}
+
 /// The number of the object whose dictionary object `id` is, or names
 /// through a chain of references, as [`Document::get_dict`] reads it and
 /// [`Document::get_dict_mut`] changes it, and the dictionary: the object an
@@ -782,7 +1294,7 @@ mod tests {
     use pdf_content_streams::Res;
     use pdf_objects::store::ObjectStore;
     use pdf_objects::version::Version;
-    use pdf_objects::{Data, Object, ObjectId, Span, Streams as _, dict};
+    use pdf_objects::{Data, Object, ObjectId, Span, dict};
     use pdf_structure::Document;
 
     use super::*;
