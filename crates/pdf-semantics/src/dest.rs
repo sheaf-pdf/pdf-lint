@@ -76,16 +76,21 @@ pub enum DestFit {
         /// Horizontal coordinate `left` (`None` when `null`).
         left: Option<f32>,
     },
-    /// `[page /FitR left bottom right top]`: fit the normalized rectangle
-    /// `[left, bottom, right, top]`.
+    /// `[page /FitR left bottom right top]`: fit the rectangle its four
+    /// numbers give. Each is held as the array writes it, in its place, by
+    /// either rules: ISO 32000-2 (12.3.2.2) names the operands by position,
+    /// and PDFium's `FPDFDest_GetView` gives them in that order, so a
+    /// rectangle written with its left past its right, or its bottom past
+    /// its top, is held so. A caller that wants the corners ordered orders
+    /// them.
     FitR {
-        /// Left coordinate (`min(x0, x1)`).
+        /// The array's third entry, `left`, as written.
         left: f32,
-        /// Bottom coordinate (`min(y0, y1)`).
+        /// The fourth, `bottom`, as written.
         bottom: f32,
-        /// Right coordinate (`max(x0, x1)`).
+        /// The fifth, `right`, as written.
         right: f32,
-        /// Top coordinate (`max(y0, y1)`).
+        /// The sixth, `top`, as written.
         top: f32,
     },
     /// `[page /FitB]`: fit the page's bounding box within the window.
@@ -773,10 +778,12 @@ pub(crate) fn parse_explicit_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             left: opt_param(w, 2)?,
         },
         b"FitR" => {
-            let l = opt_param(w, 2)?.unwrap_or(0.0);
-            let b = opt_param(w, 3)?.unwrap_or(0.0);
-            let r = opt_param(w, 4)?.unwrap_or(0.0);
-            let t = opt_param(w, 5)?.unwrap_or(0.0);
+            // In the array's order, as 12.3.2.2 names them by position and
+            // `FPDFDest_GetView` gives them: never ordered here.
+            let left = opt_param(w, 2)?.unwrap_or(0.0);
+            let bottom = opt_param(w, 3)?.unwrap_or(0.0);
+            let right = opt_param(w, 4)?.unwrap_or(0.0);
+            let top = opt_param(w, 5)?.unwrap_or(0.0);
             if arr.len() < 6 {
                 w.say(within, span, Fault::DestInvalid);
                 if w.rules == Rules::Iso {
@@ -784,10 +791,10 @@ pub(crate) fn parse_explicit_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 }
             }
             DestFit::FitR {
-                left: l.min(r),
-                bottom: b.min(t),
-                right: l.max(r),
-                top: b.max(t),
+                left,
+                bottom,
+                right,
+                top,
             }
         }
         b"FitB" => DestFit::FitB,
@@ -938,6 +945,84 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(res_int.page_index, 1);
+    }
+
+    /// A FitR destination's four numbers are held as the array writes them,
+    /// by either rules, a rectangle written inverted too (12.3.2.2 names them
+    /// by position; `FPDFDest_GetView` gives them in that order), and
+    /// `Dest::to_object` writes them back in their places. A short array is
+    /// a fault by either rules, none by ISO's and its missing numbers 0 by
+    /// PDFium's.
+    #[test]
+    fn a_fit_r_holds_its_numbers_as_written_and_writes_them_back() {
+        let page = ObjectId::new(3, 0);
+        let objects =
+            BTreeMap::from([(page, Object::from(dict! { "Type" => Object::name("Page") }))]);
+        let fit_r = |numbers: &[i64]| {
+            let mut arr = vec![Object::from(page), Object::name("FitR")];
+            arr.extend(numbers.iter().map(|&n| Object::from(n)));
+            Object::from(arr)
+        };
+        let inverted = DestFit::FitR {
+            left: 100.0,
+            bottom: 200.0,
+            right: 10.0,
+            top: 20.0,
+        };
+        let written = fit_r(&[100, 200, 10, 20]);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut faults = Vec::new();
+            let dest = read(&objects, &written, None, true, rules, &mut faults)
+                .unwrap()
+                .unwrap();
+            assert!(faults.is_empty(), "{rules:?}: {faults:?}");
+            assert_eq!(
+                dest,
+                Dest::Explicit(ExplicitDest {
+                    page: PageTarget::PageRef(page),
+                    fit: inverted,
+                }),
+                "{rules:?}"
+            );
+
+            let back = dest.to_object();
+            let arr = back.as_array().unwrap();
+            assert_eq!(arr[0].as_reference(), Some(page));
+            assert_eq!(arr[1].as_name(), Some(&b"FitR"[..]));
+            let numbers: Vec<_> = arr[2..].iter().map(Object::as_number).collect();
+            assert_eq!(
+                numbers,
+                [Some(100.0), Some(200.0), Some(10.0), Some(20.0)],
+                "{rules:?}"
+            );
+            assert_eq!(
+                read(&objects, &back, None, true, rules, &mut ()).unwrap(),
+                Some(dest),
+                "{rules:?}"
+            );
+        }
+
+        let short = fit_r(&[100, 200, 10]);
+        let mut faults = Vec::new();
+        assert_eq!(
+            read(&objects, &short, None, true, Rules::Iso, &mut faults).unwrap(),
+            None
+        );
+        assert!(faults.iter().any(|(_, f)| *f == Fault::DestInvalid));
+        let mut faults = Vec::new();
+        assert_eq!(
+            read(&objects, &short, None, true, Rules::Pdfium, &mut faults).unwrap(),
+            Some(Dest::Explicit(ExplicitDest {
+                page: PageTarget::PageRef(page),
+                fit: DestFit::FitR {
+                    left: 100.0,
+                    bottom: 200.0,
+                    right: 10.0,
+                    top: 0.0,
+                },
+            }))
+        );
+        assert!(faults.iter().any(|(_, f)| *f == Fault::DestInvalid));
     }
 
     /// `/Names/Dests` is walked spending the budget, a unit a node: past
