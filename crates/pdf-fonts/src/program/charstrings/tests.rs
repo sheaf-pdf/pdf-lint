@@ -473,6 +473,16 @@ fn a_cid_font_s_glyph_takes_its_font_dict_s_numbers() {
 /// DICT, of `private` bytes, a `defaultWidthX` of 0 over and over and at last of 300;
 /// glyph 1, of the last Font DICT, [`lines`].
 fn sharing(fonts: usize, private: usize) -> Vec<u8> {
+    let last = [int(300), vec![20]].concat();
+    let private_dict = [[139, 20].repeat((private - last.len()) / 2), last].concat();
+    assert_eq!(private_dict.len(), private);
+    sharing_dict(fonts, &private_dict)
+}
+
+/// A bare CIDFont of two glyphs and `fonts` Font DICTs, each naming the one Private
+/// DICT, of the bytes `private_dict`; glyph 1, of the last Font DICT, [`lines`].
+fn sharing_dict(fonts: usize, private_dict: &[u8]) -> Vec<u8> {
+    let private = private_dict.len();
     let index = |items: &[Vec<u8>]| -> Vec<u8> {
         let mut out = (items.len() as u16).to_be_bytes().to_vec();
         out.push(4);
@@ -492,9 +502,6 @@ fn sharing(fonts: usize, private: usize) -> Vec<u8> {
     let charset = vec![0u8, 0, 1];
     let select = vec![0u8, 0, (fonts - 1) as u8];
     let glyphs = index(&[vec![14], lines()]);
-    let last = [int(300), vec![20]].concat();
-    let private_dict = [[139, 20].repeat((private - last.len()) / 2), last].concat();
-    assert_eq!(private_dict.len(), private);
     let font_dict = |at: usize| [long(private), long(at), vec![18]].concat();
     let top = |charset_at: usize, select_at: usize, glyphs_at: usize, array_at: usize| {
         [
@@ -528,7 +535,7 @@ fn sharing(fonts: usize, private: usize) -> Vec<u8> {
         &charset,
         &select,
         &glyphs,
-        &private_dict,
+        private_dict,
         &index(&vec![font_dict(private_at); fonts]),
     ]
     .concat()
@@ -602,4 +609,117 @@ fn the_numbers_are_charged_an_entry_a_font_dict() {
     let refused = Charstrings::of(&font, &mut short);
     assert!(matches!(refused, Err(Error::Exhausted(_))), "{refused:?}");
     assert_eq!(short.working_used(), held + spare);
+}
+
+/// What a DICT's reading is charged: its bytes once where it holds a `FontMatrix`'s
+/// two bytes at most once, and its bytes for each such pair where it holds more, an
+/// operand's bytes that are the pair's among them, so never fewer than read-fonts
+/// finds operators.
+#[test]
+fn a_dict_s_reading_is_charged_its_bytes_for_each_font_matrix_it_could_hold() {
+    let entry = matrix(&["0.001", "0", "0", "0.001", "0", "0"]);
+    let other = [int(7), vec![139, 247, 0, 29, 0, 0, 0, 1], vec![5]].concat();
+    assert_eq!(reading(&[]), 0);
+    assert_eq!(reading(&other), other.len() as u64);
+    assert_eq!(reading(&entry), entry.len() as u64);
+    let both = [&other[..], &entry, &other].concat();
+    assert_eq!(reading(&both), both.len() as u64);
+    let thrice = [&entry[..], &other, &entry, &entry].concat();
+    assert_eq!(reading(&thrice), 3 * thrice.len() as u64);
+    // The operator over and over, with no operand.
+    let run = [12, FONT_MATRIX].repeat(100);
+    assert_eq!(reading(&run), 100 * 200);
+    // An operand that holds the operator's bytes, twice, and another operator's
+    // escape before a 7.
+    let within = [vec![29, 12, 7, 12, 7], vec![12, 8, 7]].concat();
+    assert_eq!(reading(&within), 2 * within.len() as u64);
+}
+
+/// A DICT of one real number of `number` bytes, then `FontMatrix` `matrices` times
+/// over with no operand, then a `defaultWidthX` of 300.
+fn matrices_after_a_number(number: usize, matrices: usize) -> Vec<u8> {
+    let real = [vec![30], vec![0x11; number - 2], vec![0x1f]].concat();
+    let run = [12, FONT_MATRIX].repeat(matrices);
+    [real, run, int(300), vec![20]].concat()
+}
+
+/// read-fonts reads each `FontMatrix` of a run of them from where the entry before
+/// the run ended, so a long number there is read again for each: a DICT of them is
+/// charged its bytes for each, before it's read. A Private DICT of a number of 1 KiB
+/// and 512 of the operator opens within that work, a unit short of it is capped, and
+/// its widths are read as any DICT's; the same DICT of one operator costs its bytes
+/// once. One of 128 KiB and 65,536 operators, which would take read-fonts some 2^33
+/// steps, is capped within the default bounds before a byte of it is read for its
+/// numbers.
+#[test]
+fn a_dict_of_font_matrices_over_and_over_is_charged_what_reading_it_costs() {
+    let open = |private: &[u8], bounds: Bounds| {
+        let program = sharing_dict(1, private);
+        let mut budget = bounds.budget();
+        let keys = Keys::read(&program, true, true, &mut budget);
+        (keys, budget.work_used())
+    };
+    let width = Some(Fixed::from_i32(300));
+    let (one, many) = (
+        matrices_after_a_number(1 << 10, 1),
+        matrices_after_a_number(1 << 10, 512),
+    );
+    let (keys, once) = open(&one, Bounds::DEFAULT);
+    let numbers = keys.expect("the program reads").charstrings().numbers[0];
+    assert_eq!(numbers.default_width, width);
+    let (keys, work) = open(&many, Bounds::DEFAULT);
+    let numbers = keys.expect("the program reads").charstrings().numbers[0];
+    assert_eq!(numbers.default_width, width);
+    // Each operator past the first is charged the DICT's bytes; the rest of the
+    // open is a few units a byte of the program.
+    let extra = 511 * many.len() as u64;
+    assert!(work >= once + extra, "{once} {work}");
+    assert!(
+        work < once + extra + 16 * many.len() as u64,
+        "{once} {work}"
+    );
+    assert!(open(&many, Bounds::DEFAULT.with_work(work)).0.is_ok());
+    let (refused, spent) = open(&many, Bounds::DEFAULT.with_work(work - 1));
+    assert!(matches!(refused, Err(Refusal::Capped)));
+    assert_eq!(spent, work - 1);
+    // Past the default bounds' work: capped where it's charged, not read.
+    let hostile = matrices_after_a_number(1 << 17, 1 << 16);
+    assert!(reading(&hostile) > Bounds::DEFAULT.work);
+    let (refused, spent) = open(&hostile, Bounds::DEFAULT);
+    assert!(matches!(refused, Err(Refusal::Capped)));
+    assert_eq!(spent, Bounds::DEFAULT.work);
+}
+
+/// The Top DICT's reading is charged the same way, twice over and its bytes once
+/// more: one whose first entry is a `FontMatrix` of a number of 1 KiB and five more,
+/// then 256 of six numbers each, is charged its bytes for each of them twice, and
+/// its last matrix is the one kept.
+#[test]
+fn a_top_dict_of_font_matrices_is_charged_each_of_them_twice() {
+    let first = |matrices: usize| {
+        let real = [vec![30], vec![0x11; (1 << 10) - 2], vec![0x1f]].concat();
+        let long = [real, [139].repeat(5), vec![12, FONT_MATRIX]].concat();
+        let double = matrix(&["0.002", "0", "0", "0.002", "0", "0"]);
+        [long, double.repeat(matrices - 1)].concat()
+    };
+    let open = |first: &[u8]| {
+        let glyphs = [vec![14], vec![14], lines(), vec![14]];
+        let program = cff_with(&glyphs, &[1, 34, 72], &[], first, 1);
+        let mut read = cff_font::Budget::new(cff_font::Limits::DEFAULT);
+        let set = cff_font::FontSet::read(&program, &mut read, &mut ()).unwrap();
+        let font = set.font_as(0, cff_font::Reading::Pdfium, &mut read, &mut ());
+        let font = font.expect("PDFium loads a program of it");
+        let work = read.work_used();
+        let drawn = Charstrings::of(&font, &mut read).unwrap();
+        let top = font.top_dict().bytes().len() as u64;
+        (drawn.units(), read.work_used() - work, top)
+    };
+    let (units, two, top) = open(&first(2));
+    assert_eq!(units, Some(500));
+    let (units, many, long) = open(&first(256));
+    assert_eq!(units, Some(500));
+    // Twice the bytes for each matrix, and the bytes once more.
+    assert!(two >= 5 * top, "{two} {top}");
+    assert!(many >= (2 * 256 + 1) * long, "{many} {long}");
+    assert!(many < (2 * 256 + 1) * long + two, "{many} {long} {two}");
 }

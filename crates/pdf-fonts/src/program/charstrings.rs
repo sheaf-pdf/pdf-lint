@@ -81,13 +81,15 @@ impl Charstrings {
     /// `font`'s charstrings, as a drawing takes them, read within `within`.
     ///
     /// It charges `within`'s work what cff-font's handle takes
-    /// ([`Font::outlines`]) and a unit for each byte of each DICT read for its
-    /// numbers, before it's read: the Top DICT, three times over, for the three times
-    /// its bytes are gone through at the most, each Font DICT, and each Private DICT
+    /// ([`Font::outlines`]) and what each DICT read for its numbers costs to read
+    /// ([`reading`]), before it's read: a unit a byte, and its bytes over again for
+    /// each `FontMatrix` operator it could hold past one, as read-fonts goes through
+    /// them. The Top DICT is charged that twice and its bytes once more, for the three
+    /// times it's gone through at the most, each Font DICT once, and each Private DICT
     /// once, however many Font DICTs name it. It charges its working memory what the
     /// handle holds and an entry a Font DICT, before either is made, which `within`
     /// holds until it's given back ([`Charstrings::held`]). Where a charge is refused,
-    /// nothing is held.
+    /// nothing is held and no DICT past it is read.
     pub(super) fn of(font: &Font<'_>, within: &mut cff_font::Budget) -> Result<Charstrings, Error> {
         let outlines = font.outlines(within)?;
         let read = top_dict(font, within).and_then(|top| Ok((top, font_dicts(font, within)?)));
@@ -215,8 +217,10 @@ fn top_dict(
     within: &mut cff_font::Budget,
 ) -> Result<(Option<ScaledFontMatrix>, [Fixed; 4]), Error> {
     let top_dict = font.top_dict().bytes();
-    // Its entries read, where its last matrix is found, and that matrix read.
-    within.charge_work((top_dict.len() as u64).saturating_mul(3))?;
+    // Its entries read, where its last matrix is found, and that matrix read, from
+    // bytes of it that hold no more of the operator than all of it does.
+    let found = top_dict.len() as u64;
+    within.charge_work(reading(top_dict).saturating_mul(2).saturating_add(found))?;
     let (mut top, mut bbox) = (None, [Fixed::ZERO; 4]);
     for entry in dict::entries(top_dict, None).filter_map(Result::ok) {
         match entry {
@@ -249,12 +253,12 @@ fn font_dicts(font: &Font<'_>, within: &mut cff_font::Budget) -> Result<Box<[Num
     };
     let mut work = 0u64;
     for fd in 0..count {
-        let dict = font.font_dict(fd).map_or(0, |dict| dict.bytes().len());
+        let dict = font.font_dict(fd).map_or(0, |dict| reading(dict.bytes()));
         let private = match (0..fd).any(|earlier| place(earlier) == place(fd)) {
             true => 0,
-            false => place(fd).map_or(0, |(_, len)| len),
+            false => (font.private(fd)).map_or(0, |private| reading(private.dict().bytes())),
         };
-        work = work.saturating_add(dict as u64 + private as u64);
+        work = work.saturating_add(dict).saturating_add(private);
     }
     within.charge_work(work)?;
     // 256 Font DICTs at the most: no overflow.
@@ -284,6 +288,27 @@ fn font_dicts(font: &Font<'_>, within: &mut cff_font::Budget) -> Result<Box<[Num
 /// `FontMatrix`'s operator, the byte after the escape, 12 (Technical Note #5176,
 /// Table 9).
 const FONT_MATRIX: u8 = 7;
+
+/// The work read-fonts' reading of a DICT of `bytes` is charged
+/// ([`dict::entries`], read to its end): a unit a byte, and its bytes over again for
+/// each `FontMatrix` operator it could hold past one.
+///
+/// read-fonts 0.47 reads a `FontMatrix`'s numbers anew from where the last entry of
+/// another operator ended, not from where its own begin, so each of a run of the
+/// operator reads again whatever number stands there, however long: a DICT of one
+/// real number of half its bytes and the operator over and over costs its length
+/// squared, where every other entry costs its own bytes. So the operators are counted
+/// and each is charged the DICT's bytes, the most its reading goes through. They're
+/// counted as the pairs of bytes `12 7` wherever one stands, an operand's bytes among
+/// them, which is no fewer than read-fonts finds however it tells a number's end; a
+/// DICT of at most one such pair, as a font tool writes one, is charged its bytes
+/// once, and what it costs is at most twice what it's charged.
+fn reading(bytes: &[u8]) -> u64 {
+    let matrices = (bytes.windows(2))
+        .filter(|pair| *pair == [12, FONT_MATRIX])
+        .count();
+    (bytes.len() as u64).saturating_mul(matrices.max(1) as u64)
+}
 
 /// Where the last entry of the operator `12 operator` starts in a DICT of `bytes`:
 /// its first operand's byte, or its own where it has none. A DICT is operands and
