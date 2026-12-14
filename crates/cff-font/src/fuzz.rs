@@ -1792,6 +1792,9 @@ impl Shape {
 }
 
 /// A fixture the fuzzing begins from: [`seeds`]' items.
+///
+/// Its `Debug` gives its bytes as their length, as every type of the crate's
+/// that holds data does.
 pub struct Seed {
     /// What it is, a file name's stem.
     pub name: &'static str,
@@ -1800,6 +1803,16 @@ pub struct Seed {
     /// Whether it departs from the format nowhere, so that a reader gives no
     /// fault and no error, and another reader of the format reads it whole.
     pub clean: bool,
+}
+
+impl core::fmt::Debug for Seed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Seed")
+            .field("name", &self.name)
+            .field("data_len", &self.data.len())
+            .field("clean", &self.clean)
+            .finish()
+    }
 }
 
 /// The font the README's first example reads, typed there byte by byte: a set

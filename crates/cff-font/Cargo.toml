@@ -25,8 +25,5 @@ thiserror = { version = "2", default-features = false }
 # what the workspace's other users of it already turn on.
 read-fonts = { version = "0.47", default-features = false, features = ["std"] }
 
-[lints.rust]
-unsafe_code = "forbid"
-missing_docs = "warn"
-# cargo-fuzz builds with --cfg fuzzing.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+[lints]
+workspace = true

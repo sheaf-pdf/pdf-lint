@@ -1103,6 +1103,9 @@ fn partner(call: &Call<'_, '_>, glyphs: &[u16], back: &Font<'_>, wrote: &mut Wro
 }
 
 /// A seed of [`subset`]'s: a head and a font.
+///
+/// Its `Debug` gives its bytes as their length, as every type of the crate's
+/// that holds data does.
 pub struct SubsetSeed {
     /// The keying its head chooses: `source`, `gid` or `map`.
     pub keying: &'static str,
@@ -1115,6 +1118,18 @@ pub struct SubsetSeed {
     /// Whether it's made to spend all the body's work, the input that
     /// sets [`SUBSET_WORK`].
     pub bound: bool,
+}
+
+impl core::fmt::Debug for SubsetSeed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SubsetSeed")
+            .field("keying", &self.keying)
+            .field("reading", &self.reading)
+            .field("name", &self.name)
+            .field("data_len", &self.data.len())
+            .field("bound", &self.bound)
+            .finish()
+    }
 }
 
 impl SubsetSeed {
