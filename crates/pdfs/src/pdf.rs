@@ -765,11 +765,13 @@ impl<S: ByteSource> Pdf<S> {
         let encryptor = Encryptor::of(&self.reading)?;
         let base = Base::of(&self.reading);
         let from: &dyn ReadFrom = &self.reading;
+        let streams: &(dyn pdf_objects::Streams + Sync) = &self.reading;
         let identity = self.identity.clone();
         Ok(Document::edited(
             doc,
             encryptor,
             from,
+            streams,
             base,
             identity,
             *self.bounds(),
@@ -1298,6 +1300,42 @@ impl<'a, S: ByteSource> Page<'a, S> {
             pdf.fonts(),
             self.page,
             pdf.rules,
+            &mut pdf.budget(),
+            sink,
+        )
+    }
+
+    /// Inspects the page (including Form XObjects) for visible vs. invisible
+    /// text runs (`3 Tr`, `7 Tr`, and known glyphless fonts), enclosing
+    /// marked-content tags, and 2D image coverage of the page's visible box
+    /// ([`page::detect_invisible_text`](fn@page::detect_invisible_text)).
+    ///
+    /// # Errors
+    ///
+    /// As [`page::detect_invisible_text`](fn@page::detect_invisible_text) fails.
+    pub fn detect_invisible_text(&self) -> Result<pdf_gfx::InvisibleTextReport, Error> {
+        self.detect_invisible_text_with(pdf_gfx::Forms::Descend, &mut ())
+    }
+
+    /// [`Page::detect_invisible_text`], traversing Form XObjects according to
+    /// `forms` and reporting recoverable ISO 32000-2 departures to `sink`
+    /// ([`pdf_gfx::Fault`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Page::detect_invisible_text`] fails.
+    pub fn detect_invisible_text_with<K: Sink<pdf_gfx::Fault> + ?Sized>(
+        &self,
+        forms: pdf_gfx::Forms,
+        sink: &mut K,
+    ) -> Result<pdf_gfx::InvisibleTextReport, Error> {
+        let pdf = self.pdf;
+        page::detect_invisible_text_with(
+            &pdf.reading,
+            pdf.fonts(),
+            self.page,
+            pdf.rules,
+            forms,
             &mut pdf.budget(),
             sink,
         )

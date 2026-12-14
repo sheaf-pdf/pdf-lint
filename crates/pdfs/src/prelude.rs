@@ -21,11 +21,12 @@ pub use crate::EmbeddedFont;
 pub use crate::PdfiumBackend;
 #[cfg(any(unix, windows))]
 pub use crate::open;
+pub use crate::{
+    AddedInvisibleText, Content, Document, Error, NamedFont, Options, Page, Pages, Pdf, Rect,
+    ReplaceSummary, StripSummary, from_bytes, glyphless_font, standard_font,
+};
 #[cfg(feature = "raster")]
 pub use crate::{BackendError, Refusal, RenderBackend, RenderedDoc, RustBackend};
-pub use crate::{
-    Content, Document, Error, NamedFont, Options, Page, Pages, Pdf, Rect, from_bytes, standard_font,
-};
 
 pub use pdf_annots::{
     Annot, AnnotColor, AnnotFlags, AnnotMut, AnnotSubtype, BuiltAnnot, DefaultAppearance,
@@ -34,10 +35,12 @@ pub use pdf_annots::{
 };
 pub use pdf_content_streams::{Color, ContentWriter, Paint, Res};
 pub use pdf_crypt::{Encoded, Password, Permissions, Protection};
-pub use pdf_fonts::{Font, Shown, ShownString, Std14, Unread};
+pub use pdf_fonts::{Font, GlyphlessFont, Shown, ShownString, Std14, Unread};
 pub use pdf_forms::{Field, FieldKind, FieldValue, Form};
 pub use pdf_gfx::{
-    Canvas, EncodedPage, ImageDrawn, ImageOf, Matrix, PageGeom, Point, Quad, Rotation,
+    Canvas, CoordSpace, EncodedPage, ImageDrawn, ImageOf, InvisibleTextLayer, InvisibleTextOpts,
+    InvisibleTextReport, MarkedLayer, Matrix, PageGeom, PlacedLine, PlacedWord, Point, Quad,
+    Rotation, StripOpts, StripTarget, StrippedPage, StrippedStreams, TextOrder,
 };
 #[cfg(feature = "text-layout")]
 pub use pdf_gfx::{

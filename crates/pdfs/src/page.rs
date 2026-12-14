@@ -688,6 +688,58 @@ where
     }
 }
 
+/// Inspects `page` for visible vs. invisible text runs (`3 Tr`, `7 Tr`, and
+/// known glyphless fonts), enclosing marked-content tags, and exact 2D image
+/// coverage of the page's visible box (`pdf_gfx::detect_invisible_text`),
+/// without collecting non-fatal faults.
+///
+/// # Errors
+///
+/// [`Error::Content`] if `page`'s `/Contents` fails to join under
+/// `budget`'s `stream_bytes`, or [`Error::Gfx`] if interpretation fails or
+/// exhausts `budget`.
+pub fn detect_invisible_text<'o, O>(
+    objects: O,
+    fonts: &Fonts,
+    page: &pages::Page<'o>,
+    rules: Rules,
+    forms: pdf_gfx::Forms,
+    budget: &mut Budget,
+) -> Result<pdf_gfx::InvisibleTextReport, Error>
+where
+    O: Resolve<'o> + Streams + Copy,
+{
+    detect_invisible_text_with(objects, fonts, page, rules, forms, budget, &mut ())
+}
+
+/// [`detect_invisible_text`](fn@detect_invisible_text), reporting recoverable
+/// ISO 32000-2 departures to `sink` ([`pdf_gfx::Fault`]).
+///
+/// # Errors
+///
+/// As [`detect_invisible_text`](fn@detect_invisible_text) fails.
+pub fn detect_invisible_text_with<'o, O, K>(
+    objects: O,
+    fonts: &Fonts,
+    page: &pages::Page<'o>,
+    rules: Rules,
+    forms: pdf_gfx::Forms,
+    budget: &mut Budget,
+    sink: &mut K,
+) -> Result<pdf_gfx::InvisibleTextReport, Error>
+where
+    O: Resolve<'o> + Streams + Copy,
+    K: Sink<pdf_gfx::Fault> + ?Sized,
+{
+    phase!(DEBUG, "detect_invisible_text");
+    let concat = streams(objects, page, rules, budget)?;
+    let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
+    let page_box = geom(objects, page, rules).visible_box();
+    Ok(pdf_gfx::detect_invisible_text_with(
+        objects, &concat, resources, fonts, page_box, forms, budget, sink,
+    )?)
+}
+
 /// Decodes any indirect Image XObject stream `image_id` into straight `sRGB`
 /// `RGBA8` ([`pdf_images::RgbaImage`], `images` feature), using `page`'s
 /// `/Resources` for `/Default*` color spaces and `catalog` for `/OutputIntents`

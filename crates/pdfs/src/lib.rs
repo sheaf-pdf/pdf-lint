@@ -143,7 +143,7 @@
 
 #[cfg(feature = "raster")]
 pub use backend::{BackendError, Refusal, RenderBackend, RenderedDoc, RustBackend};
-pub use build::standard_font;
+pub use build::{AddedInvisibleText, ReplaceSummary, StripSummary, glyphless_font, standard_font};
 pub use document::Document;
 #[cfg(feature = "embed")]
 pub use embed::EmbeddedFont;
@@ -439,12 +439,28 @@ mod tests {
         shared::<crate::Content>();
         shared::<crate::NamedFont>();
         shared::<pdf_fonts::Shown>();
+        shared::<pdf_fonts::GlyphlessFont>();
         shared::<crate::Rect>();
         shared::<pdf_gfx::PageGeom>();
         shared::<pdf_gfx::ImageDrawn>();
         shared::<pdf_gfx::Summary>();
         shared::<pdf_gfx::EncodedPage>();
         shared::<pdf_gfx::Canvas>();
+        shared::<pdf_gfx::CoordSpace>();
+        shared::<pdf_gfx::TextOrder>();
+        shared::<pdf_gfx::MarkedLayer>();
+        shared::<pdf_gfx::PlacedWord>();
+        shared::<pdf_gfx::PlacedLine>();
+        shared::<pdf_gfx::InvisibleTextOpts>();
+        shared::<pdf_gfx::InvisibleTextLayer>();
+        shared::<pdf_gfx::InvisibleTextReport>();
+        shared::<pdf_gfx::StripTarget>();
+        shared::<pdf_gfx::StripOpts>();
+        shared::<pdf_gfx::StrippedStreams>();
+        shared::<pdf_gfx::StrippedPage>();
+        shared::<crate::AddedInvisibleText>();
+        shared::<crate::StripSummary>();
+        shared::<crate::ReplaceSummary>();
         shared::<pdf_gfx::Error>();
         shared::<pdf_annots::Annot<'static>>();
         shared::<pdf_annots::BuiltAnnot>();
@@ -993,6 +1009,147 @@ mod tests {
         assert_eq!(read_meta, meta);
         assert!(check_info_sync(&read_meta, &read_info).is_empty());
         assert_eq!(pdf.catalog_view().unwrap(), view);
+    }
+
+    #[test]
+    fn invisible_text_add_detect_replace_dedup_and_incremental_update() {
+        use crate::prelude::*;
+
+        // Build a 2-page PDF: page 0 has visible text + a filled rect, page 1
+        // has a rotated offset MediaBox.
+        let mut doc = Document::new();
+        {
+            let p0 = doc.add_page(Rect::LETTER);
+            p0.begin_text();
+            p0.font(standard_font(Std14::Helvetica), 12.0);
+            p0.text_move(72.0, 740.0);
+            p0.show(&Std14::Helvetica.codes("Header").unwrap());
+            p0.end_text();
+        }
+        doc.add_page(Rect::new(10.0, 20.0, 622.0, 812.0));
+        let ids = doc.page_ids().unwrap();
+        let (p0_id, p1_id) = (ids[0].unwrap(), ids[1].unwrap());
+        doc.structure_mut()
+            .get_dict_mut(p1_id)
+            .unwrap()
+            .set("Rotate", 90);
+
+        let emit_opts = InvisibleTextOpts::new()
+            .with_space(CoordSpace::View)
+            .with_marked_tag("HiddenLayer");
+
+        // Add invisible text to BOTH pages: canonical BMP GlyphlessFont must be
+        // written ONCE and shared by both pages!
+        let a0 = doc
+            .add_invisible_text(
+                p0_id,
+                &[
+                    PlacedWord::new("Invoice", Rect::new(72.0, 120.0, 140.0, 136.0)),
+                    PlacedWord::new("#42", Rect::new(148.0, 120.0, 180.0, 136.0)),
+                ],
+                &emit_opts,
+            )
+            .unwrap();
+        assert_eq!((a0.placed_words, a0.placed_lines), (2, 1));
+        assert!(a0.changed());
+
+        let a1 = doc
+            .add_invisible_text(
+                p1_id,
+                &[PlacedWord::new(
+                    "Rotated",
+                    Rect::new(100.0, 80.0, 180.0, 98.0),
+                )],
+                &emit_opts,
+            )
+            .unwrap();
+        assert_eq!((a1.placed_words, a1.placed_lines), (1, 1));
+
+        // Verify the two pages point to the exact same GlyphlessFont object!
+        let font_id_of = |d: &Document<'_>, pid: ObjectId| -> ObjectId {
+            let page = d.structure().get_dict(pid).unwrap();
+            let fonts = page
+                .get(b"Resources")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"Font")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            fonts
+                .iter()
+                .find_map(|(_, v)| {
+                    let id = v.as_reference()?;
+                    let base = d.structure().get_dict(id)?.get(b"BaseFont")?.as_name()?;
+                    (base == b"GlyphLessFont").then_some(id)
+                })
+                .expect("GlyphLessFont bound")
+        };
+        assert_eq!(font_id_of(&doc, p0_id), font_id_of(&doc, p1_id));
+
+        let base_bytes = doc.to_bytes().unwrap();
+        let pdf = crate::from_bytes(&base_bytes[..]).unwrap();
+        let pages = pdf.pages().unwrap();
+
+        let rep0 = pages.get(0).unwrap().detect_invisible_text().unwrap();
+        assert_eq!(rep0.visible_chars, 6); // "Header"
+        assert_eq!(rep0.invisible_chars, 10); // "Invoice" (7) + "#42" (3)
+        assert!(rep0.has_marked_tag(b"HiddenLayer"));
+
+        let rep1 = pages.get(1).unwrap().detect_invisible_text().unwrap();
+        assert_eq!(rep1.visible_chars, 0);
+        assert_eq!(rep1.invisible_chars, 7); // "Rotated"
+        assert!(rep1.has_marked_tag(b"HiddenLayer"));
+
+        #[cfg(feature = "text-layout")]
+        {
+            let hits = pages
+                .get(0)
+                .unwrap()
+                .search("invoice #42", SearchOpts::default())
+                .unwrap();
+            assert_eq!(hits.len(), 1);
+            let tp1 = pages
+                .get(1)
+                .unwrap()
+                .text_page(TextPageOpts::default())
+                .unwrap();
+            assert_eq!(tp1.text(), "Rotated");
+        }
+
+        // Now edit and replace page 0's invisible layer via incremental update!
+        let mut edited = pdf.edit().unwrap();
+        let replaced = edited
+            .replace_invisible_text(
+                p0_id,
+                &[PlacedLine::new(vec![
+                    PlacedWord::new("Updated", Rect::new(72.0, 120.0, 145.0, 136.0)),
+                    PlacedWord::new("😀", Rect::new(152.0, 120.0, 170.0, 136.0)),
+                ])],
+                &StripOpts::marked_tag("HiddenLayer"),
+                &emit_opts,
+            )
+            .unwrap();
+        assert!(replaced.stripped.changed);
+        assert_eq!(replaced.stripped.removed_marks, 1);
+        assert_eq!(replaced.placed_words, 2);
+
+        let mut update = Vec::new();
+        edited.save_update_to(&mut update).unwrap();
+
+        let updated_pdf = crate::from_bytes([&base_bytes[..], &update[..]].concat()).unwrap();
+        let upages = updated_pdf.pages().unwrap();
+        let urep0 = upages.get(0).unwrap().detect_invisible_text().unwrap();
+        assert_eq!(urep0.visible_chars, 6); // "Header" intact!
+        assert_eq!(urep0.invisible_chars, 8); // "Updated" (7) + "😀" (1)
+        assert!(urep0.has_marked_tag(b"HiddenLayer"));
+
+        let shown0 = upages.get(0).unwrap().text().unwrap().text();
+        assert!(shown0.contains("Header"));
+        assert!(shown0.contains("Updated"));
+        assert!(shown0.contains('😀'));
+        assert!(!shown0.contains("Invoice"));
     }
 }
 
