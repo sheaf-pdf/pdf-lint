@@ -1037,8 +1037,7 @@ mod tests {
     fn a_local_subr_index_private_dicts_share_is_read_once() {
         let (built, subrs) = dicts_before_one_subrs(Operator::Subrs);
         let mut data = built.data.clone();
-        for fd in 0..255 {
-            let dict = &built.font_dicts[fd];
+        for dict in &built.font_dicts[..255] {
             let offset = int5(i32::try_from(subrs - dict.private).unwrap());
             let entry = dict.private_entries[0];
             data[entry..entry + 5].copy_from_slice(&offset);
