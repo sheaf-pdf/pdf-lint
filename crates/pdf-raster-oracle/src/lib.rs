@@ -387,6 +387,28 @@ mod tests {
         assert_eq!(locked_build(&lock), PINNED_CHROMIUM_BUILD);
     }
 
+    /// pdfium-oracle.toml names each crate's PDFium set, every folder
+    /// `crates/<crate>/tests/pdfium`, and nothing else: a set it left out
+    /// would pass `just test-pdfium` asked of PDFium by nothing.
+    #[test]
+    fn the_config_names_every_crates_pdfium_set() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = std::fs::read_to_string(root.join("pdfium-oracle.toml")).unwrap();
+        let mut named: Vec<String> = (config.lines())
+            .filter_map(|line| line.trim().strip_prefix("path = \"")?.strip_suffix('"'))
+            .map(str::to_owned)
+            .collect();
+        named.sort();
+        let mut sets: Vec<String> = (std::fs::read_dir(root.join("crates")).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(|krate| format!("crates/{krate}/tests/pdfium"))
+            .filter(|set| root.join(set).is_dir())
+            .collect();
+        sets.sort();
+        assert!(!sets.is_empty());
+        assert_eq!(named, sets, "pdfium-oracle.toml's [[set]]s");
+    }
+
     #[test]
     #[should_panic(expected = "names no build")]
     fn a_build_in_a_table_alone_is_none() {
