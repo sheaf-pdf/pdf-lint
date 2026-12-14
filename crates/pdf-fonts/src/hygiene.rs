@@ -45,6 +45,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::PredefinedNotBuilt,
         Fault::ProgramMalformed,
         Fault::ProgramCapped,
+        Fault::ProgramDeparture,
         Fault::Chained,
         Fault::ReferenceLoop { id },
         Fault::Damaged { id },

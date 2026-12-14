@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn each_kind_is_named_as_its_variant() {
         crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
-        assert_eq!(FaultKind::ALL.len(), 21);
+        assert_eq!(FaultKind::ALL.len(), 22);
         assert_eq!(Fault::WidthsLength.kind(), FaultKind::WidthsLength);
         assert_eq!(Fault::WidthsLength.kind().name(), "widths-length");
         let damaged = [3, 4].map(|n| Fault::Damaged {
