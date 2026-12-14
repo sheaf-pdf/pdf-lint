@@ -10,6 +10,9 @@
 path = "crates/pdf-tokenizer/tests/pdfium"
 
 [[set]]
+path = "crates/pdf-objects/tests/pdfium"
+
+[[set]]
 path = "crates/pdf-structure/tests/pdfium"
 
 [[set]]

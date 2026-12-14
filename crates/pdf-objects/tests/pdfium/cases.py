@@ -167,9 +167,10 @@ TITLE_LITERAL = [
 ]
 # Text strings, in /Title as hex strings so that every byte is as written:
 # each encoding by its mark, what isn't one, a surrogate alone, language
-# escapes, bad UTF-8. A surrogate alone can't be held in a Rust string: it's
-# U+FFFD here, and the oracle decodes its answer with `replace`, so the two
-# agree and no line of differ.tsv names one.
+# escapes, bad UTF-8. PDFium gives a surrogate alone as the text has it,
+# which the oracle writes as WTF-8; a Rust string can't hold one, so it's
+# U+FFFD here, and differ.tsv names each case that has one, its answer held
+# to PDFium's with U+FFFD in each such surrogate's place.
 TEXT = [
     ("be", b"\xfe\xff\x00A\x00\xe9"),
     ("be-empty", b"\xfe\xff"),

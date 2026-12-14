@@ -7,7 +7,10 @@
 //! the parser reads by PDFium's rules (`Parser::rules`) and what
 //! [`access`]' readers read of it under [`Rules::Pdfium`], over the case's
 //! own objects and nothing else, and the two must agree, but for the cases
-//! `differ.tsv` names, which must still differ.
+//! `differ.tsv` names, which must still differ. Where PDFium gives a
+//! surrogate alone, which a Rust string can't hold, a listed case's answer
+//! here must be PDFium's with U+FFFD in each such surrogate's place, so the
+//! rest of the answer is still held.
 //!
 //! A case is an object as written (`.obj`), with the objects after the
 //! page's where it has them (`.objects`), or a whole file (`.pdf`), asked of
@@ -86,6 +89,42 @@ fn agree(a: &str, b: &str) -> bool {
                     _ => false,
                 }
         })
+}
+
+/// PDFium's answer with each surrogate it gives alone written as U+FFFD,
+/// as here, or `None` where it gives none. PDFium gives a surrogate alone as
+/// the text has it, which the oracle writes as WTF-8: `ED`, then `A0` to
+/// `BF`, then `80` to `BF`, each `%XX` as [`esc`] writes a byte. A Rust
+/// string can't hold one, and `text::pdfium::decode` writes U+FFFD in its
+/// place, `%EF%BF%BD`; every other byte of the answer is PDFium's.
+fn lone_surrogates_as_replacement(answer: &str) -> Option<String> {
+    let bytes = answer.as_bytes();
+    let escaped = |at: usize| match *bytes.get(at..at + 3)? {
+        [b'%', high, low] => {
+            let digit = |d: u8| char::from(d).to_digit(16);
+            u8::try_from((digit(high)? << 4) | digit(low)?).ok()
+        }
+        _ => None,
+    };
+    let mut out = String::with_capacity(answer.len());
+    let (mut at, mut found) = (0, false);
+    while at < bytes.len() {
+        let three = (escaped(at), escaped(at + 3), escaped(at + 6));
+        let step = if let (Some(0xED), Some(0xA0..=0xBF), Some(0x80..=0xBF)) = three {
+            out.push_str("%EF%BF%BD");
+            found = true;
+            9
+        } else {
+            let step = match escaped(at) {
+                Some(_) => 3,
+                None => answer[at..].chars().next().map_or(1, char::len_utf8),
+            };
+            out.push_str(&answer[at..at + step]);
+            step
+        };
+        at += step;
+    }
+    found.then_some(out)
 }
 
 /// A file's lines that aren't comments, each cut at its tabs.
@@ -479,7 +518,17 @@ fn every_case_reads_as_pdfium_reads_it() {
             .get(name)
             .unwrap_or_else(|| panic!("{name}: no answer recorded"));
         match (agree(pdfium, &ours), differ.contains_key(name)) {
-            (true, false) | (false, true) => {}
+            (true, false) => {}
+            (false, true) => {
+                if let Some(replaced) = lone_surrogates_as_replacement(pdfium)
+                    && !agree(&replaced, &ours)
+                {
+                    wrong.push(format!(
+                        "{name}: PDFium {pdfium}, here {ours}, where PDFium's with \
+                         each surrogate alone as U+FFFD is {replaced}"
+                    ));
+                }
+            }
             (false, false) => wrong.push(format!("{name}: PDFium {pdfium}, here {ours}")),
             (true, true) => wrong.push(format!(
                 "{name}: read as PDFium reads it, but in differ.tsv"
@@ -492,4 +541,57 @@ fn every_case_reads_as_pdfium_reads_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_surrogate_pdfium_gives_alone_is_u_fffd_here() {
+    // A text's bytes, and PDFium's text for them as the oracle writes it, in
+    // WTF-8: PDFium's answer mapped is the one made here.
+    for (bytes, wtf8) in [
+        (&b"\xfe\xff\xd8\x00\x00A"[..], &b"\xed\xa0\x80A"[..]),
+        (b"\xfe\xff\x00A\xd8\x00", b"A\xed\xa0\x80"),
+        (b"\xfe\xff\xdc\x00\x00A", b"\xed\xb0\x80A"),
+        (
+            b"\xfe\xff\xd8\x00\xd8\x00\xdc\x00",
+            b"\xed\xa0\x80\xf0\x90\x80\x80",
+        ),
+        (b"\xff\xfe\x00\xd8A\x00", b"\xed\xa0\x80A"),
+        (b"\xef\xbb\xbf\xed\xa0\x80A", b"\xed\xa0\x80A"),
+        // The last pair, U+10FFFF, then the last low surrogate alone.
+        (
+            b"\xfe\xff\xdb\xff\xdf\xff\xdf\xff",
+            b"\xf4\x8f\xbf\xbf\xed\xbf\xbf",
+        ),
+    ] {
+        let pdfium = format!("text {}", esc(wtf8));
+        let here = format!("text {}", esc(text::pdfium::decode(bytes).text.as_bytes()));
+        assert_ne!(pdfium, here);
+        assert_eq!(
+            lone_surrogates_as_replacement(&pdfium).as_deref(),
+            Some(&*here),
+            "{pdfium}"
+        );
+    }
+    // Each surrogate alone is one U+FFFD, in any case of hex, and nothing
+    // else of the answer moves.
+    assert_eq!(
+        lone_surrogates_as_replacement("idx 0 \u{e9} %ed%bf%bf%ED%A0%80A b").as_deref(),
+        Some("idx 0 \u{e9} %EF%BF%BD%EF%BF%BDA b")
+    );
+    // No surrogate: none, U+FFFD itself, the scalars either side of the
+    // surrogates, a sequence cut short or not continued, a `%` and then the
+    // letters ED, a long text by its hash, numbers.
+    for answer in [
+        "text %",
+        "text %EF%BF%BDA",
+        "text %ED%9F%BF",
+        "text %EE%80%80",
+        "text %ED%A0",
+        "text %ED%A0%C0",
+        "text %25ED%A0%80",
+        "text #70:0123456789abcdef",
+        "98.8000031 100",
+    ] {
+        assert_eq!(lone_surrogates_as_replacement(answer), None, "{answer}");
+    }
 }
