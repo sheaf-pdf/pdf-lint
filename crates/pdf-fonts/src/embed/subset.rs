@@ -1,5 +1,6 @@
-//! A program cut to the glyphs a document draws, by typst's subsetter, given the
-//! glyphs' closure as it's formed here.
+//! A TrueType program cut to the glyphs a document draws, by typst's subsetter, given
+//! the glyphs' closure as it's formed here; a CFF program's cut is cff-font's
+//! ([`cff`](super::cff)), in the same [`Subset`].
 
 use std::{fmt, mem};
 
@@ -9,10 +10,11 @@ use super::{Error, Glyphs, Program, face, sfnt};
 
 /// A program cut to some of its glyphs.
 pub(crate) struct Subset {
-    /// The program it's cut to, as the subsetter writes it: its `glyf`, `loca`,
-    /// `head`, `hhea`, `hmtx` and `maxp`, its `cvt `, `fpgm` and `prep` where it has
-    /// them, and its `name` and `post`; no `cmap`, which a CIDFont's program holds none
-    /// of (ISO 32000-2, 9.9.1).
+    /// The program it's cut to: a TrueType program's as the subsetter writes it, its
+    /// `glyf`, `loca`, `head`, `hhea`, `hmtx` and `maxp`, its `cvt `, `fpgm` and `prep`
+    /// where it has them, and its `name` and `post`, no `cmap`, which a CIDFont's
+    /// program holds none of (ISO 32000-2, 9.9.1); a CFF program's its `CFF ` table cut
+    /// by cff-font.
     pub(crate) program: Vec<u8>,
     /// Its glyphs' numbers in the program it's cut from, in their order: each glyph's
     /// number in it is its place here, so ascending, `.notdef` first.
@@ -30,9 +32,10 @@ impl fmt::Debug for Subset {
 }
 
 impl Program {
-    /// This program cut to the glyphs `glyphs` keeps: those, `.notdef` and every glyph
-    /// a composite among them draws, in order of their numbers in this program, so the
-    /// same glyphs cut to the same bytes whatever order they were drawn in.
+    /// This TrueType program cut to the glyphs `glyphs` keeps: those, `.notdef` and
+    /// every glyph a composite among them draws, in order of their numbers in this
+    /// program, so the same glyphs cut to the same bytes whatever order they were drawn
+    /// in.
     ///
     /// The closure is formed here, each glyph read once, and handed to the subsetter
     /// whole and in order, so that its own finds nothing more to take and its order is

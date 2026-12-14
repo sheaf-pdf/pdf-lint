@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Stream;
 use pdf_objects::{Dict, Object, dict};
 use skrifa::MetadataProvider;
@@ -10,13 +11,18 @@ use skrifa::raw::{FontRef, TableProvider};
 use skrifa::string::StringId;
 
 use super::subset::Subset;
-use super::{Error, Glyphs, Program, face, sfnt};
+use super::{Error, Glyphs, Kind, Program, cff, face, sfnt};
 use crate::phases::phase;
 
 /// The most bytes of a program's name a font's name is given: with a subset's tag and
 /// its `+`, 127, the most earlier versions of PDF recommended a name hold (ISO 32000-2,
 /// Annex C.2).
 const NAME: usize = 120;
+
+/// What the name of a Type 0 font over a CIDFontType0 adds to its CIDFont's: a hyphen
+/// and its CMap's name (ISO 32000-2, 9.7.6.1, Table 119). So a CFF program's name is
+/// given as many bytes fewer, that the Type 0 font's be within 127 too.
+const TYPE0_SUFFIX: &[u8] = b"-Identity-H";
 
 /// How many entries a `/ToUnicode` CMap's block holds at most: the bound Adobe's CMap
 /// format sets, which readers keep.
@@ -64,7 +70,8 @@ pub struct Options {
     /// ([`Embedding::subsetting`](super::Embedding::subsetting)). Whole or cut, it's
     /// written with the tables a CIDFont's TrueType program is drawn by, and its `name`
     /// and `post` ([`write()`]): not its `cmap`, nor its `OS/2`, nor its tables for
-    /// layout or variations, so a reader can't draw new text in it by character.
+    /// layout or variations, so a reader can't draw new text in it by character. A CFF
+    /// program is written as its `CFF ` table alone, keyed by CIDs.
     pub whole: bool,
     /// Whether the caller has the right to embed a program whose licence restricts it
     /// to its owner's leave, or to its bitmaps ([`Embedding`](super::Embedding)):
@@ -76,7 +83,10 @@ pub struct Options {
 /// The font text drawn in `program` shows in, as a PDF writes it: a Type 0 font over
 /// `/Identity-H` (ISO 32000-2, 9.7.6.1) first, then the objects it reaches, a reference
 /// `(i, 0)` among them to the `i`th, as
-/// [`Res::of`](pdf_content_streams::Res::of) takes a resource's objects:
+/// [`Res::of`](pdf_content_streams::Res::of) takes a resource's objects.
+/// [`write_within`] within [`Bounds::DEFAULT`]'s budget.
+///
+/// For a TrueType program:
 ///
 /// 0. The Type 0 font: its `/BaseFont`, `/Encoding /Identity-H`, its CIDFont and its
 ///    `/ToUnicode`.
@@ -106,24 +116,47 @@ pub struct Options {
 ///    last object: the 6th where the program is cut, and the 5th where it's embedded
 ///    whole, as there's no `/CIDToGIDMap` before it.
 ///
+/// For a CFF program, the same objects at the same places but for these:
+///
+/// 0. The Type 0 font's `/BaseFont` is its CIDFont's, a hyphen and `Identity-H`, as
+///    9.7.6.1 (Table 119) asks of a Type 0 font whose descendant is a CIDFontType0.
+/// 1. Its CIDFont is a CIDFontType0, with no `/CIDToGIDMap`: its program is a CIDFont
+///    whose charset gives each glyph its number in `program` as its CID, so a CID's
+///    glyph is the one the code names (9.7.4.2).
+/// 2. Its descriptor's program is its `/FontFile3`.
+/// 3. Its `/FontFile3` (9.9), `/Subtype /CIDFontType0C` and no `/Length1`: the
+///    program's `CFF ` table cut by cff-font to the glyphs drawn and `.notdef`, or
+///    whole, as `options` or its licence asks or where a cut's charstring would be too
+///    long ([`write_within`]), written as a CIDFont of Adobe-Identity-0 whatever it
+///    was: a name-keyed
+///    program's glyphs, its encoding left out, under one Font DICT, which holds its
+///    Private DICT; a CIDFont's under its own Font DICTs. Each glyph's charstring and
+///    each DICT entry as the program has them, the subroutines its glyphs call
+///    renumbered.
+/// 5. Where `options` asks for it, its `/CIDSet`, the last object, as there's no
+///    `/CIDToGIDMap`.
+///
 /// Streams are unfiltered, as filtering is for what writes the file. A cut program's
-/// name is a tag and `+` before the program's PostScript name (9.9.2): six capitals from
-/// a digest of the program and the glyphs it's cut to, so the same glyphs of a program
-/// are written in the same bytes, and others under another tag, but for a chance in
-/// 26^6. A name's bytes are what a PDF name holds unescaped, `#` and the delimiters left
-/// out, at most 120; where it has no PostScript name, its full name's; where neither,
-/// `Unnamed`.
+/// name is a tag and `+` before the program's name (9.9.2): six capitals from a digest
+/// of the program and the glyphs it's cut to, so the same glyphs of a program are
+/// written in the same bytes, and others under another tag, but for a chance in 26^6.
+/// The program's name is a TrueType program's PostScript name, and a CFF program's
+/// CFF's own (9.7.4.1: the CIDFont program's), which its `/FontFile3` keeps. A name's
+/// bytes are what a PDF name holds unescaped, `#` and the delimiters left out, at most
+/// 120, or a CFF program's 109, so its Type 0 font's name, 11 bytes longer, is at most
+/// 127 too; where none is left of a CFF program's own, its PostScript name's; where
+/// none of that, its full name's; where none of either, `Unnamed`.
 ///
 /// Every value of the descriptor is the program's, in thousandths of an em but its
 /// angle: `/Flags` symbolic, as a CIDFont's glyphs are addressed by CID, fixed pitch as
 /// its `post` says, serif where its `OS/2`'s family class is a serif one, italic where
 /// its `head` says or its `post` gives an angle; `/FontBBox` its `head`'s, rounded out;
 /// `/ItalicAngle` its `post`'s; `/Ascent` and `/Descent` its [`Program::metrics`];
-/// `/CapHeight` its `OS/2`'s, else the top of the glyph `H` draws, else its ascent;
-/// `/XHeight` its `OS/2`'s, where it has one. `/StemV` is estimated: 10 and 0.244 a unit
-/// of its `OS/2`'s weight past 50, so 95 for a regular weight and 169 for a bold, or 80
-/// without an `OS/2`. Widths and heights are whole thousandths, as PDFium reads each as
-/// an integer.
+/// `/CapHeight` its `OS/2`'s, else the top of the glyph `H` draws in a TrueType
+/// program, else its ascent; `/XHeight` its `OS/2`'s, where it has one. `/StemV` is
+/// estimated: 10 and 0.244 a unit of its `OS/2`'s weight past 50, so 95 for a regular
+/// weight and 169 for a bold, or 80 without an `OS/2`. Widths and heights are whole
+/// thousandths, as PDFium reads each as an integer.
 ///
 /// Text is kept a glyph, not a character ([`Glyphs`]): two characters the program draws
 /// with one glyph show one code, which reads back as the smaller of their texts.
@@ -156,14 +189,48 @@ pub struct Options {
 ///
 /// # Errors
 ///
+/// As [`write_within`]'s.
+pub fn write(program: &Program, glyphs: &Glyphs, options: &Options) -> Result<Vec<Object>, Error> {
+    write_within(program, glyphs, options, &mut Bounds::DEFAULT.budget())
+}
+
+/// The font text drawn in `program` shows in, as [`write()`] writes it, within `budget`,
+/// which cutting a CFF program spends: cff-font's work charged to its work, what it
+/// holds as it works within its memory, given back as it returns, and the `/FontFile3`
+/// written within its stream limit, each apart, and charged to its memory. A TrueType
+/// program spends nothing of it.
+///
+/// # Errors
+///
 /// - [`Error::Restricted`] for a program whose licence restricts it to its owner's leave
 ///   or to its bitmaps, unless `options` says the caller has the right
 ///   ([`Embedding::allows`](super::Embedding::allows)).
 /// - [`Error::Glyph`] for a glyph `glyphs` keeps at or past the program's count: one of
 ///   another program's, or given [`Glyphs::insert`].
-/// - [`Error::Subset`] where the subsetter refuses to cut the program, which it has no
-///   reason to of a program [`Program::open`] took.
-pub fn write(program: &Program, glyphs: &Glyphs, options: &Options) -> Result<Vec<Object>, Error> {
+/// - [`Error::Subset`] where the subsetter refuses to cut a TrueType program, which it
+///   has no reason to of a program [`Program::open`] took.
+/// - [`Error::Budget`] where cutting a CFF program costs past what's left of `budget`'s
+///   work or memory, its cut among it, and a cut written whole, below, the work of both.
+/// - [`Error::Limit`] for a CFF program cut past `budget`'s
+///   [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes), where that's less than
+///   the memory left; or past the 2^31 − 1 bytes a CFF can place. Of a program
+///   [`Program::open`] took within the same bounds, not where its licence asks it to be
+///   embedded whole, as `open` held its whole cut to them; but a whole cut that
+///   [`Options::whole`] asks for, or that's written as a cut was too long, below, may
+///   be past them, as `open` held it to the memory alone.
+///
+/// A CFF program's cut whose glyph's charstring, its subroutines' numbers written anew
+/// for the glyphs kept, would be past the 65,535 bytes a charstring may be, which no
+/// cut of the whole program can be, as [`Program::open`] made it, is written whole
+/// instead, every glyph and no tag, as [`Options::whole`] writes it: so that a program
+/// opened is written whatever glyphs are drawn in it, but where its budget runs out
+/// or its cut is past what a stream may be.
+pub fn write_within(
+    program: &Program,
+    glyphs: &Glyphs,
+    options: &Options,
+    budget: &mut Budget,
+) -> Result<Vec<Object>, Error> {
     phase!(
         DEBUG,
         "embed",
@@ -181,13 +248,82 @@ pub fn write(program: &Program, glyphs: &Glyphs, options: &Options) -> Result<Ve
         return Err(Error::Glyph { glyph, count });
     }
     let whole = options.whole || !embedding.subsetting;
+    let Some(table) = program.outlines.cff(&program.data) else {
+        return truetype(program, glyphs, options, whole);
+    };
+    let kept: Vec<u16> = match whole {
+        true => (0..count).collect(),
+        false => glyphs.texts.keys().copied().collect(),
+    };
+    // Whole where a cut was too long.
+    let (cut, own, written_whole) = cff::cut(table, &kept, count, budget)?;
+    let whole = whole || written_whole;
+    let font = face(&program.data, program.index)?;
+    let tag = (!whole).then(|| subset_tag(program, &cut.glyphs));
+    let most = NAME - TYPE0_SUFFIX.len();
+    let named = font_name(&font, Some(own), tag, most);
+    let type0_name = Object::name([&named[..], TYPE0_SUFFIX].concat());
+    let name = Object::name(named);
+
+    let cid_set = options.cid_set.then_some(5);
+    let type0 = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("Type0"),
+        "BaseFont" => type0_name,
+        "Encoding" => Object::name("Identity-H"),
+        "DescendantFonts" => vec![Object::reference(1)],
+        "ToUnicode" => Object::reference(4),
+    };
+    let cid_font = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("CIDFontType0"),
+        "BaseFont" => name.clone(),
+        "CIDSystemInfo" => dict! {
+            "Registry" => Object::text("Adobe"),
+            "Ordering" => Object::text("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => Object::reference(2),
+        "W" => widths(program, glyphs),
+    };
+    let mut descriptor = descriptor_of(program, &font, name)?;
+    descriptor.push("FontFile3", Object::reference(3));
+    if let Some(cid_set) = cid_set {
+        descriptor.push("CIDSet", Object::reference(cid_set));
+    }
+    let Subset {
+        program: cut,
+        glyphs: kept,
+    } = cut;
+    let file = dict! { "Subtype" => Object::name("CIDFontType0C") };
+    let mut objects = vec![
+        Object::from(type0),
+        Object::from(cid_font),
+        Object::from(descriptor),
+        Object::from(Stream::new(file, cut)),
+        Object::from(Stream::new(Dict::new(), to_unicode(glyphs))),
+    ];
+    if cid_set.is_some() {
+        objects.push(Stream::new(Dict::new(), cids(&kept)).into());
+    }
+    Ok(objects)
+}
+
+/// [`write_within`] for a TrueType program, its licence and glyphs checked: cut by the
+/// subsetter, `whole` or to the glyphs drawn.
+fn truetype(
+    program: &Program,
+    glyphs: &Glyphs,
+    options: &Options,
+    whole: bool,
+) -> Result<Vec<Object>, Error> {
     let cut = match whole {
         true => program.whole()?,
         false => program.subset(glyphs)?,
     };
     let font = face(&program.data, program.index)?;
     let tag = (!whole).then(|| subset_tag(program, &cut.glyphs));
-    let name = Object::name(font_name(&font, tag));
+    let name = Object::name(font_name(&font, None, tag, NAME));
 
     // Each object's place, the streams after the dictionaries.
     let map = (!whole).then_some(5);
@@ -262,26 +398,34 @@ fn subset_tag(program: &Program, kept: &[u16]) -> [u8; 6] {
     })
 }
 
-/// The name `font` is written under: `tag` and `+`, where it's a subset, before its
-/// PostScript name's bytes that a name holds unescaped, its full name's where those are
-/// none, or `Unnamed`.
-fn font_name(font: &FontRef<'_>, tag: Option<[u8; 6]>) -> Vec<u8> {
+/// The name `font` is written under: `tag` and `+`, where it's a subset, before the
+/// bytes of its name that a name holds unescaped, at most `most` of them: `own`, a CFF
+/// program's own name, where it's given and some are left of it, else its PostScript
+/// name's, its full name's where those are none, or `Unnamed`.
+fn font_name(font: &FontRef<'_>, own: Option<&[u8]>, tag: Option<[u8; 6]>, most: usize) -> Vec<u8> {
     let named = |id| {
         let string = font.localized_strings(id).english_or_first()?;
-        let kept: Vec<u8> = (string.chars())
-            .filter_map(|c| u8::try_from(c).ok())
-            .filter(|b| (b'!'..=b'~').contains(b) && !b"()<>[]{}/%#".contains(b))
-            .take(NAME)
-            .collect();
-        (!kept.is_empty()).then_some(kept)
+        unescaped(string.chars().filter_map(|c| u8::try_from(c).ok()), most)
     };
-    let base = named(StringId::POSTSCRIPT_NAME)
+    let base = own
+        .and_then(|own| unescaped(own.iter().copied(), most))
+        .or_else(|| named(StringId::POSTSCRIPT_NAME))
         .or_else(|| named(StringId::FULL_NAME))
         .unwrap_or_else(|| b"Unnamed".to_vec());
     match tag {
         Some(tag) => [&tag[..], b"+", &base].concat(),
         None => base,
     }
+}
+
+/// The bytes of `name` a PDF name holds unescaped, `#` and the delimiters left out, at
+/// most `most` of them: none where none is left.
+fn unescaped(name: impl Iterator<Item = u8>, most: usize) -> Option<Vec<u8>> {
+    let kept: Vec<u8> = name
+        .filter(|b| (b'!'..=b'~').contains(b) && !b"()<>[]{}/%#".contains(b))
+        .take(most)
+        .collect();
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// The `/W` of the glyphs `glyphs` keeps: each run of glyphs one after another its first
@@ -335,11 +479,17 @@ fn descriptor_of(program: &Program, font: &FontRef<'_>, name: Object) -> Result<
     let given = |v: Option<i16>| v.filter(|&v| v != 0).map(|v| em(f32::from(v)));
     let cap = given(os2.as_ref().and_then(|os2| os2.s_cap_height()));
     let x_height = given(os2.as_ref().and_then(|os2| os2.sx_height()));
-    let tables = sfnt::Tables::of(&program.data, font)?;
-    let glyf = tables.glyf()?;
+    // A TrueType program's glyphs, whose headers give their boxes.
+    let glyf = match program.outlines {
+        Kind::TrueType => Some(sfnt::Tables::of(&program.data, font)?.glyf()?),
+        Kind::Cff { .. } => None,
+    };
     // The top of the box a glyph's header gives.
     let top = |glyph: u16| {
-        let data = glyf.glyph(glyph).filter(|data| data.len() >= 10)?;
+        let data = glyf
+            .as_ref()?
+            .glyph(glyph)
+            .filter(|data| data.len() >= 10)?;
         Some(em(f32::from(i16::from_be_bytes([data[8], data[9]]))))
     };
     let cap = cap

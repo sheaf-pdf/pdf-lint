@@ -295,3 +295,27 @@ fn the_zero_io_recipes_crates_are_the_zero_io_class() {
         "a crate listed twice: {listed:?}"
     );
 }
+
+/// Every crate of the workspace takes the workspace's lints
+/// (`[lints] workspace = true`) and keeps no table of lints of its own, which
+/// would stand in their place: its manifest is read, as `cargo metadata`
+/// doesn't say which lints a crate takes.
+#[test]
+fn each_crate_takes_the_workspaces_lints() {
+    let metadata = metadata();
+    for (name, package) in packages(&metadata) {
+        let manifest = package["manifest_path"].as_str().unwrap();
+        let manifest = std::fs::read_to_string(manifest).unwrap();
+        let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
+        let lints = lines.iter().position(|line| *line == "[lints]");
+        let taken = lints.is_some_and(|at| {
+            let table = lines[at + 1..].iter().take_while(|l| !l.starts_with('['));
+            table
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .eq(["workspace = true"].iter())
+        });
+        assert!(taken, "{name}: no `[lints] workspace = true` alone");
+        let own = lines.iter().find(|line| line.starts_with("[lints."));
+        assert_eq!(own, None, "{name}: a table of lints of its own");
+    }
+}

@@ -1,7 +1,7 @@
-//! A TrueType program embedded in a document as a [`LayoutFont`]
-//! (`feature = "embed"` with `feature = "text-layout"`): the program itself,
-//! which records nothing, and [`ProgramFont`], which records each glyph it
-//! encodes.
+//! A TrueType or CFF-outline OpenType program embedded in a document as a
+//! [`LayoutFont`] (`feature = "embed"` with `feature = "text-layout"`): the
+//! program itself, which records nothing, and [`ProgramFont`], which records
+//! each glyph it encodes.
 
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};

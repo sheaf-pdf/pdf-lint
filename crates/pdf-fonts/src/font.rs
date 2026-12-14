@@ -32,8 +32,8 @@
 //! says, as PDFium's FreeType reads it: each glyph's outline box, its heights where its
 //! descriptor lacks them, and the text of the codes PDFium's encoding leaves to it. A
 //! program FreeType wouldn't load reads as PDFium reads it, as no program at all, and
-//! so does a Type 1 program whose reading would cost past what's left of the work of
-//! the budget it's read within, refused before it's read.
+//! so does a Type 1 or CFF program whose reading would cost past what's left of the
+//! work of the budget it's read within, refused as it's read.
 //!
 //! Every array is read within its own length: a `/W` range of 2³¹ CIDs is one range,
 //! as it's written, not 2³¹ widths. What a font's streams decompress to (its
@@ -150,9 +150,10 @@ impl fmt::Debug for FallbackProgram {
 impl FallbackProgram {
     /// Opens `bytes` as a TrueType, OpenType/CFF, CFF, or Type 1 font program,
     /// what scanning a Type 1 program reads charged to `budget`'s work, a unit each
-    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes. Returns `None` if
-    /// `programs` is disabled, `bytes` is malformed, or it's a Type 1 program whose
-    /// reading costs past what's left of `budget`'s work.
+    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes, and what reading a CFF
+    /// program's charset and encoding does to its work and what it keeps to its memory.
+    /// Returns `None` if `programs` is disabled, `bytes` is malformed, or it's a Type 1
+    /// or CFF program whose reading costs past what's left of `budget`'s work or memory.
     #[must_use]
     pub fn open(bytes: Vec<u8>, budget: &mut Budget) -> Option<FallbackProgram> {
         let face = Face::open(bytes, b"", &Caps::DEFAULT, budget).ok()?;
@@ -381,8 +382,8 @@ pub enum FontProgram {
     /// doesn't decode ([`Why::Filter`](pdf_objects::Why::Filter)), which is the reader's
     /// and not the file's ([`Fault::ProgramMalformed`]).
     Malformed,
-    /// A Type 1 program whose reading would cost past what's left of the work of the
-    /// budget it's read within, refused before it's read: the budget's, which says
+    /// A Type 1 or CFF program whose reading would cost past what's left of the work of
+    /// the budget it's read within, refused as it's read: the budget's, which says
     /// nothing of the program. It's read as [`FontProgram::Malformed`] is, as without
     /// one.
     Capped,
@@ -639,8 +640,9 @@ struct VerticalWidths {
 
 impl Font {
     /// The font `font`, a font dictionary, reads as by `rules`, spending `budget`:
-    /// what its streams decompress to, and what drawing its program's glyphs costs as
-    /// it's read, of its memory; what scanning a Type 1 program reads, and what lexing
+    /// what its streams decompress to, what drawing its program's glyphs costs as
+    /// it's read, and what a CFF program's keys keep, of its memory; what scanning a
+    /// Type 1 program reads, what reading a CFF program's keys does, and what lexing
     /// its CMaps and CharProcs spends, of its work. What it
     /// can't read it guesses, and says so, and where it isn't as ISO 32000-2 says
     /// it's told to `sink`, what's read being the same whatever the sink.
@@ -658,14 +660,14 @@ impl Font {
     /// # Errors
     ///
     /// [`Error::Budget`] where its streams decompress past what's left of `budget`'s
-    /// memory, or drawing its glyphs costs past it. [`Error::Unreadable`] where an
-    /// object or a stream it reads doesn't read for a reason that's the caller's, the
-    /// first that didn't: any [`Why`](pdf_objects::Why) but `Damaged`, which reads as
-    /// none, and a stream's data through a filter the reader doesn't take, `Filter`,
-    /// which does too; so an object in an object stream through one
-    /// ([`Why::Filter`](pdf_objects::Why::Filter)), past a cap of what gives it, its
-    /// reading's bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a constant
-    /// ([`Why::Capped`](pdf_objects::Why::Capped)), a stream past `budget`'s
+    /// memory, drawing its glyphs costs past it, or a CFF program's keys keep past it.
+    /// [`Error::Unreadable`] where an object or a stream it reads doesn't read for a
+    /// reason that's the caller's, the first that didn't: any [`Why`](pdf_objects::Why)
+    /// but `Damaged`, which reads as none, and a stream's data through a filter the
+    /// reader doesn't take, `Filter`, which does too; so an object in an object stream
+    /// through one ([`Why::Filter`](pdf_objects::Why::Filter)), past a cap of what
+    /// gives it, its reading's bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a
+    /// constant ([`Why::Capped`](pdf_objects::Why::Capped)), a stream past `budget`'s
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
     /// ([`Why::Limit`](pdf_objects::Why::Limit)), in a locked file
     /// ([`Why::Locked`](pdf_objects::Why::Locked)), from a source that failed
@@ -1549,7 +1551,12 @@ where
     phase!(DEBUG, "program", bytes = data.len());
     let face = Face::open(data, named, reader.caps, budget);
     let program = match &face {
-        Ok(_) => FontProgram::Read,
+        Ok(face) => {
+            if face.departs() {
+                reader.tell(Some(id), None, Fault::ProgramDeparture);
+            }
+            FontProgram::Read
+        }
         Err(Refusal::Malformed) => {
             reader.tell(Some(id), None, Fault::ProgramMalformed);
             FontProgram::Malformed
@@ -1559,6 +1566,8 @@ where
             reader.cut_by_budget();
             FontProgram::Capped
         }
+        // What it would keep is past the memory: the read fails, as a stream past it does.
+        Err(Refusal::Budget(exhausted)) => return Err(Error::Budget(*exhausted)),
     };
     Ok(Embedded {
         stream: true,

@@ -4467,13 +4467,16 @@ fn a_composite_s_components_end_at_skrifa_s_bound() {
     assert_eq!(charged(raised), charged(default) + 2050 + 3 * 2049);
 }
 
-/// read-fonts evaluates a glyph's charstring for a million operations, each number and
-/// operator one, whatever its fuel: past that a box is unknown, where FreeType has no
-/// such bound and PDFium draws it.
+/// A CFF glyph's charstring is drawn within its fuel and no bound else: a unit a byte
+/// of it run, a call and the glyph. So a long one is drawn as PDFium draws it, which
+/// runs a glyph's first 19,999,999 numbers and operators as of chromium/8152 (the
+/// recorded `program-cff-operations-past` and `-within`, of moves alone and so an
+/// empty box), where read-fonts, which evaluated it before, stopped at a million; and
+/// a unit short of what it runs, its box is unknown.
 #[cfg(feature = "programs")]
 #[test]
-fn a_charstring_ends_at_read_fonts_operations() {
-    use crate::fixture::{long_cff_program, moving_cff_program};
+fn a_charstring_ends_where_its_fuel_does() {
+    use crate::fixture::{heavy_cff_program, long_cff_program, moving_cff_program};
     let boxed = |program: Vec<u8>, limits: Caps| {
         let mut pdf = Pdf::default();
         let font = over_program(&mut pdf, "Type1", "FontFile3", program, 32, None);
@@ -4490,19 +4493,31 @@ fn a_charstring_ends_at_read_fonts_operations() {
         .unwrap();
         (read.program(), read.char_box(65))
     };
-    let mut fuelled = Caps::DEFAULT;
-    fuelled.font_fuel = usize::MAX;
-    fuelled.glyph_fuel = usize::MAX;
-    for limits in [Caps::DEFAULT, fuelled] {
-        for (program, known) in [
-            (long_cff_program(499_999), true),
-            (long_cff_program(500_000), false),
-            (moving_cff_program(6), true),
-            (moving_cff_program(7), false),
-        ] {
-            let (read, drawn) = boxed(program, limits);
-            assert_eq!((read, drawn.is_some()), (FontProgram::Read, known));
-        }
+    let (empty, line) = (rect(0.0, 0.0, 0.0, 0.0), rect(0.0, 0.0, 10.0, 10.0));
+    for (program, drawn) in [
+        (long_cff_program(499_999), empty),
+        (long_cff_program(500_000), empty),
+        (moving_cff_program(6), line),
+        (moving_cff_program(7), line),
+    ] {
+        let read = boxed(program, Caps::DEFAULT);
+        assert_eq!(read, (FontProgram::Read, Some(drawn)));
+    }
+    // Its fuel is what it runs: 100 moves of two bytes and an end, and the glyph; and
+    // a glyph of six bytes that calls a subroutine of four once, the call a unit too.
+    let fuelled = |fuel: usize| Caps {
+        font_fuel: 0,
+        glyph_fuel: fuel,
+        ..Caps::DEFAULT
+    };
+    for (program, fuel, drawn) in [
+        (long_cff_program(100), 2 * 100 + 1 + 1, empty),
+        (heavy_cff_program(1), 6 + 4 + 1 + 1, line),
+    ] {
+        let within = boxed(program.clone(), fuelled(fuel));
+        assert_eq!(within, (FontProgram::Read, Some(drawn)));
+        let past = boxed(program, fuelled(fuel - 1));
+        assert_eq!(past, (FontProgram::Read, None));
     }
 }
 

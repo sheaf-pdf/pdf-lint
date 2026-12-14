@@ -230,7 +230,8 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
         | K::PredefinedUnknown
         | K::PredefinedNotBuilt
         | K::ProgramMalformed
-        | K::ProgramCapped => Placement::Dropped,
+        | K::ProgramCapped
+        | K::ProgramDeparture => Placement::Dropped,
         K::NoWidths | K::WidthsLength => Placement::Key("Widths"),
         K::FirstChar => Placement::Key("FirstChar"),
         K::Subtype => Placement::Key("Subtype"),

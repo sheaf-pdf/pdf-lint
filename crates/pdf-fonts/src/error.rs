@@ -8,10 +8,11 @@ use pdf_objects::limits::BudgetExhausted;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// What its streams decompress to, or drawing its glyphs costs, is past what's
-    /// left of the memory of the budget it's read within: the caller's budget
-    /// running out, never the font's fault, so that read within more it may read. A
-    /// stream asked for past what's left is told as at least a byte more than that.
+    /// What its streams decompress to, drawing its glyphs costs, or a CFF program's
+    /// keys keep, is past what's left of the memory of the budget it's read within:
+    /// the caller's budget running out, never the font's fault, so that read within
+    /// more it may read. A stream asked for past what's left is told as at least a
+    /// byte more than that.
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),
     /// An object or a stream a font reads doesn't read, for a reason that isn't

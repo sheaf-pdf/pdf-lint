@@ -8,10 +8,10 @@
 //! `check_buttons`, and `check_choices`, which `check` calls);
 //! the same bytes cut into a text field's text, flags, box, border, colors,
 //! rotation, and `/DA`, its appearance made in each standard 14 font, and,
-//! where the bytes carry a TrueType program that opens, in each font and
-//! the program as a fallback (`pdf_forms::fuzz::check_appearance`, which
-//! `check` calls); and the form read from a PDF file's catalog
-//! (`pdf_forms::fuzz::over`).
+//! where the bytes carry a TrueType or CFF-outline OpenType program that
+//! opens, in each font and the program as a fallback
+//! (`pdf_forms::fuzz::check_appearance`, which `check` calls); and the form
+//! read from a PDF file's catalog (`pdf_forms::fuzz::over`).
 
 #![no_main]
 

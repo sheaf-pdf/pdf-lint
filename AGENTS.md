@@ -35,33 +35,33 @@ This document gives developers and coding agents a fast mental model of the work
             ┌────┘ │         │     ┌──┆─│─────────┆─┬──────│─┘   ┆ │   │                        │
             ▼      │         ▼     ▼  ┆ │         ▼ ▼      │     ▼ ▼   ▼                        │
 ┌───────────────┐  │ ┌───────────────┐┆ │ ┌───────────────┐│   ┌───────────────┐                │
-│  pdf-images   │  │ │   pdf-fonts   │┆ └►│ pdf-structure ││   │ pdf-semantics │                │
-└─────────┬─────┘  │ └─────────┬─────┘┆   └───────┬─────┬─┘│   └──┬────────────┘                │
-          ├────────│───┐       │      ┆           │     │  │      │                             │
-          │        │   ▼       ▼      ▼           │     └──│──────│───┬──────────┐              │
-          │        │ ┌─────────────────────┐      │        │┌─────┘   │          │              │
-          │   ┌┄┄┄┄│┄┤ pdf-content-streams │      │        ││         │          │              │
-          │   ┆    │ └───────┬───────────┬─┘      │        ││         │          │              │
-    ┌─────│───┆────┘         │   ┌───────│────────│────────││─────────│──────────│──────────────┘
-    ▼     ▼   ▼              ▼   ▼       │        │        ││         ▼          │
-┌───────────────┐    ┌───────────────┐   │        │        ││  ┌───────────────┐ │
-│     ccitt     │    │   pdf-color   │   │        │  ┌─────┘│  │   pdf-crypt   │ │
-└───────────────┘    └───────────┬───┘   │        │  │  ┌───┘  └───────────────┘ │
-                                 └───────│───┐    │  │  │                        │
-                                         │   ▼    ▼  ▼  ▼                        │
-                                         │┌───────────────┐                      │
-                                         ││  pdf-objects  ├┄┄┄┄┄┄┄┐              │
-                                         │└───────┬───────┘       ┆              │
-                                         └────────│───────────────┆───┐     ┌────┘
-                                                  ▼               ▼   ▼     ▼
-                                          ┌───────────────┐    ┌───────────────┐
-                                          │ pdf-tokenizer │    │  pdf-filters  │
-                                          └───────────────┘    └───────────────┘
+│  pdf-images   │  │┌┤   pdf-fonts   │┆ └►│ pdf-structure ││   │ pdf-semantics │                │
+└─────────┬─────┘  │┆└─────────┬─────┘┆   └───────┬─────┬─┘│   └──┬────────────┘                │
+          ├────────│┆──┐       │      ┆           │     │  │      │                             │
+          │        │┆  ▼       ▼      ▼           │     └──│──────│───┬──────────┐              │
+          │        │┆┌─────────────────────┐      │        │┌─────┘   │          │              │
+          │   ┌┄┄┄┄│┆┤ pdf-content-streams │      │        ││         │          │              │
+          │   ┆    │┆└───────┬───────────┬─┘      │        ││         │          │              │
+    ┌─────│───┆────┘┆        │   ┌───────│────────│────────││─────────│──────────│──────────────┘
+    ▼     ▼   ▼     ┆        ▼   ▼       │        │        ││         ▼          │
+┌───────────────┐   ┆┌───────────────┐   │        │        ││  ┌───────────────┐ │
+│     ccitt     │   ┆│   pdf-color   │   │        │  ┌─────┘│  │   pdf-crypt   │ │
+└───────────────┘   ┆└───────────┬───┘   │        │  │  ┌───┘  └───────────────┘ │
+                    ┆            └───────│───┐    │  │  │                        │
+                    ┆                    │   ▼    ▼  ▼  ▼                        │
+                    ┆                    │┌───────────────┐                      │
+                    ┆                    ││  pdf-objects  ├┄┄┄┄┄┄┄┐              │
+                    ┆                    │└───────┬───────┘       ┆              │
+                    ┆                    └────────│───────────────┆───┐     ┌────┘
+                    ▼                             ▼               ▼   ▼     ▼
+            ┌───────────────┐             ┌───────────────┐    ┌───────────────┐
+            │   cff-font    │             │ pdf-tokenizer │    │  pdf-filters  │
+            └───────────────┘             └───────────────┘    └───────────────┘
 ```
 
-*(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`.)*
+*(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`. `cff-font` depends on no member; `pdf-fonts` takes it through its `programs` feature (on by default) and its optional `embed`, which `pdfs` turns on and `pdf-lint` doesn't, and no type of it is in `pdf-fonts`' API.)*
 
-*(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF and TrueType program builders and `qpdf` oracle helpers, and holds the layering test ("Layering" below); `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
+*(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF, TrueType and CFF-outline OpenType program builders and `qpdf` oracle helpers, and holds the layering test ("Layering" below); `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
 
 ### Layering
 
@@ -79,14 +79,15 @@ What each of the workspace's crates depends on of the family's (its members and 
 | `pdf-tokenizer` | zero-io |  |  |
 | `pdf-filters` | zero-io |  |  |
 | `pdf-crypt` | zero-io |  |  |
+| `cff-font` | zero-io |  |  |
 | `pdf-objects` | zero-io | `pdf-filters?`, `pdf-tokenizer` |  |
 | `pdf-structure` | io | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-tokenizer` | `pdf-semantics` |
-| `pdf-fixtures` | internal | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-structure`, `pdf-tokenizer` |  |
+| `pdf-fixtures` | internal | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-structure`, `pdf-tokenizer` | `cff-font` |
 | `pdf-semantics` | zero-io | `pdf-objects` |  |
 | `pdf-content-streams` | zero-io | `ccitt?`, `pdf-color`, `pdf-filters`, `pdf-objects`, `pdf-tokenizer` |  |
 | `pdf-color` | zero-io | `pdf-objects` |  |
 | `pdf-images` | zero-io | `ccitt`, `pdf-color`, `pdf-content-streams`, `pdf-filters`, `pdf-objects` |  |
-| `pdf-fonts` | zero-io | `pdf-content-streams`, `pdf-objects` |  |
+| `pdf-fonts` | zero-io | `cff-font?`, `pdf-content-streams`, `pdf-objects` |  |
 | `pdf-gfx` | zero-io | `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-objects`, `pdf-semantics` |  |
 | `pdf-annots` | zero-io | `pdf-content-streams`, `pdf-fonts`, `pdf-gfx`, `pdf-objects`, `pdf-semantics` |  |
 | `pdf-forms` | zero-io | `pdf-annots`, `pdf-content-streams`, `pdf-fonts`, `pdf-gfx`, `pdf-objects`, `pdf-semantics` |  |
@@ -109,16 +110,16 @@ Only `pdf-structure` (and `pdfs` on top of it) reads or writes PDF files, and on
 
 ### Strict ISO 32000-2 vs. Viewer (`PDFium`) Reading Modes
 Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Several crates support both policies explicitly:
-- **Strict / ISO mode (`Rules::Iso`, `ccitt::Reading::Strict`):** Follows ISO 32000-2 syntax and structure rules (in `pdf-structure`, the verified recovery and filters decoded by qpdf's reading); the default of every library crate, used by checkers (`pdf-lint`). (`ccitt` also provides `Reading::Tiff` for TIFF 6.0 §10 Compression 2 framing.)
-- **PDFium mode (`Rules::Pdfium`, `ccitt::Reading::Pdfium`):** Emulates PDFium's forgiving behavior (pinned to **`chromium/8152`** and verified against recorded outputs in `tests/pdfium/`); used by viewer-style callers (`pdfs`, the one crate that defaults to it).
+- **Strict / ISO mode (`Rules::Iso`, `ccitt::Reading::Strict`, `cff_font::Reading::Strict`):** Follows ISO 32000-2 syntax and structure rules (in `pdf-structure`, the verified recovery and filters decoded by qpdf's reading); the default of every library crate, used by checkers (`pdf-lint`). (`ccitt` also provides `Reading::Tiff` for TIFF 6.0 §10 Compression 2 framing.)
 - **One policy per reading:** `pdf_structure::read::Options::rules` picks how a file's tokens are parsed, its filters decoded and its damage recovered, together; a library crate takes `Rules` as an argument, in its place in a call's signature (below), and hard-codes `Rules::Pdfium` in a public call only where the call is named and documented as PDFium's own (such as `pdf_semantics::pages::counted`).
 - **A key PDFium never reads:** by `Rules::Pdfium`, an entry no getter of PDFium's reads (a viewer preference's boolean, the catalog's `/PageLayout`, an action's `/NewWindow`, a CMap's `/UseCMap`) is read as `Rules::Iso` reads it, through its chain of references and as the type the standard gives it, since nothing of PDFium's says how it would read one; `pdf_objects::access`' PDFium reading (one reference, a boolean or a name where it's written) is for the keys PDFium's getters read.
 - **Signatures:** a public call takes, in order, the resolver (`objects`), or the store it writes into ("Plans and stores" below); its targets (a page, a form and its field and widget); a cache (`&pdf_fonts::Fonts`, as `pdf_gfx::interpret` and `encode` take it); `Rules`; its options and what it shows; `&mut Budget`; and the sink last, each dropping what it doesn't take. `pdfs`' page functions and `pdf_fonts::shown` take the cache right after the resolver, and are left so.
+- **PDFium mode (`Rules::Pdfium`, `ccitt::Reading::Pdfium`, `cff_font::Reading::Pdfium`):** Emulates PDFium's forgiving behavior (pinned to **`chromium/8152`** and verified against recorded outputs in `tests/pdfium/`); used by viewer-style callers (`pdfs`, the one crate that defaults to it).
 
 ### Non-Fatal `Fault`s vs. Hard `Error`s (and Zero Panics)
 - **No panics on untrusted input:** Every parser, decoder, tree walker, and font/content reader is bounded, and returns a typed error, or reads on with a fault, where a bound stops it.
 - **Limits by what each is for (`pdf_objects::limits`):** every limit is one of four kinds, and only the first is the caller's to set.
-  1. **Hostile input:** `Bounds { stream_bytes, memory, work }`, `Bounds::DEFAULT` 256 MiB a stream or decoded item, 2 GiB of memory a call, and 2^30 units of work a call. A call makes one `Budget` of them and hands it down as `&mut Budget` through every crate it reaches (after the rules and options, before the sink; a lazy iterator owns one and gives it back, `into_budget`); running out is `BudgetExhausted`, wrapped as the crate's `Error::Budget` where the cap it replaced was an error, or the same fault and partial read where it degraded. One item past `stream_bytes` is refused alone. A reading's cache of decoded streams keeps at most `memory` in all, in its own scope. A read past a reading's own `Bounds` (a stream past `stream_bytes`, an object in an object stream they cut off) says `Why::Bounds`, which a reading opened again with larger bounds reads; one at a constant says `Why::Capped`, which nothing a caller sets moves. No crate keeps a cap of this kind of its own but for what parsing one object builds, which pdf-objects' parser bounds by its own `parse::Limits` (2^25 values an object) and pdf-content-streams by `VALUES` for an operand read as an object, apart from `Bounds`. pdf-lint's own numbers (its color check's and content's work, its font budget, its trees' nodes) are `Bounds` it makes, but for its content budget (`Options::content_budget`), which it counts itself.
+  1. **Hostile input:** `Bounds { stream_bytes, memory, work }`, `Bounds::DEFAULT` 256 MiB a stream or decoded item, 2 GiB of memory a call, and 2^30 units of work a call. A call makes one `Budget` of them and hands it down as `&mut Budget` through every crate it reaches (after the rules and options, before the sink; a lazy iterator owns one and gives it back, `into_budget`); running out is `BudgetExhausted`, wrapped as the crate's `Error::Budget` where the cap it replaced was an error, or the same fault and partial read where it degraded. One item past `stream_bytes` is refused alone. A reading's cache of decoded streams keeps at most `memory` in all, in its own scope. A read past a reading's own `Bounds` (a stream past `stream_bytes`, an object in an object stream they cut off) says `Why::Bounds`, which a reading opened again with larger bounds reads; one at a constant says `Why::Capped`, which nothing a caller sets moves. No crate keeps a cap of this kind of its own but for cff-font, a codec that takes no pdf-objects and so keeps its own `Limits { output, working, work }`, spent through a `Budget` of its own as `Bounds` is, and for what parsing one object builds, which pdf-objects' parser bounds by its own `parse::Limits` (2^25 values an object) and pdf-content-streams by `VALUES` for an operand read as an object, apart from `Bounds`. pdf-lint's own numbers (its color check's and content's work, its font budget, its trees' nodes) are `Bounds` it makes, but for its content budget (`Options::content_budget`), which it counts itself.
   2. **A rule of the API (constant):** such as `pdf_raster::MAX_PIXELS`, 8K's area a render.
   3. **Where PDFium or ISO 32000 stops (constant):** such as `pdf_semantics::PAGE_DEPTH` and `PAGES`, and `pdf_content_streams::FORM_DEPTH`.
   4. **What an engine or the stack can't do (constant):** such as `pdf_objects::parse::NESTING` and `pdf_objects::limits::HOPS`.
@@ -173,7 +174,7 @@ Several automated tests enforce strict consistency across code and documentation
 1. **Feature-matrix compilation & rustdoc (`just clippy`, `just test`, `just doc`):**
    Crates are tested and documented with `--no-default-features` (e.g., `pdf-color` with and without `icc`, `pdf-images` without default features and with `icc`/`simd`/`zlib-rs`, `pdf-semantics` without `clock`, `pdf-linearize` without `family`, `pdf-fonts` without `programs` and with `embed` alone, `pdf-gfx`, `pdf-annots`, and `pdf-forms` without `programs`/`text-layout`, `pdf-gfx` and `pdf-forms` with `embed` alone and with `embed` and `text-layout`, `pdf-raster` without `programs`/`text-layout`/`icc`, `pdfs` without default features, with `images` alone, with `raster` alone, with `embed` alone, and with `pdfium` alone, `pdf-filters` with only `zlib-rs`). Avoid unguarded `[`intra_doc_links`]` or doctests that reference feature-gated items when those features are off.
 2. **README doctests & `lib.rs` first-example parity:**
-   Each library crate compiles its `README.md` via `#[cfg(doctest)] #[doc = include_str!("../README.md")]`. In `pdfs`, `pdf-raster`, `pdf-forms`, `pdf-annots`, `pdf-gfx`, `pdf-fonts`, `pdf-images`, `pdf-crypt`, `pdf-linearize`, `pdf-semantics`, `pdf-content-streams`, and `pdf-objects`, a unit test asserts that the **first** ` ```rust ` block in `README.md` matches the **first** ` ``` ` block in `src/lib.rs` (`//!`) line-for-line.
+   Each library crate compiles its `README.md` via `#[cfg(doctest)] #[doc = include_str!("../README.md")]`. In `pdfs`, `pdf-raster`, `pdf-forms`, `pdf-annots`, `pdf-gfx`, `pdf-fonts`, `pdf-images`, `pdf-crypt`, `cff-font`, `pdf-linearize`, `pdf-semantics`, `pdf-content-streams`, and `pdf-objects`, a unit test asserts that the **first** ` ```rust ` block in `README.md` matches the **first** ` ``` ` block in `src/lib.rs` (`//!`) line-for-line.
 3. **README URLs & license links:**
    Published crates test that `README.md` contains exact GitHub `https://` links to `LICENSE-APACHE` and `LICENSE-MIT` (`LICENSE-APACHE` alone in `pdf-arlington` and `pdf-lint`, which are Apache-2.0 alone; and in `pdf-fonts`, exact links to `` [`FTL.TXT`](...) `` and `` [`assets/afm/MustRead.html`](...) ``), contains no `](../` relative paths, and in several crates uses `https://` for every Markdown link.
 4. **`pdf-lint` CLI `--help` sync:**

@@ -1,8 +1,12 @@
-# What TrueType programs are made of, for libFuzzer's -dict with the embed
-# target: the tags an SFNT and a collection begin with, its tables' tags, the
-# words a table's fields reach their edges at, a composite glyph's flags, a
-# `cmap` subtable's platform, encoding and format, a `name` record's platform
-# and encoding, `OS/2`'s licence bits, and `post`'s versions.
+# What TrueType and CFF-outline OpenType programs are made of, for libFuzzer's
+# -dict with the embed target: the tags an SFNT and a collection begin with,
+# its tables' tags, the words a table's fields reach their edges at, a
+# composite glyph's flags, a `cmap` subtable's platform, encoding and format,
+# a `name` record's platform and encoding, `OS/2`'s licence bits, and `post`'s
+# versions; then a `CFF ` table's header, a DICT's numbers (the integer forms'
+# first bytes and a real's), the operators that give where a structure is or
+# how long, those of a CIDFont and the matrix and charstrings' type, and the
+# charstring operators that call, return, end and draw at random.
 "\x00\x01\x00\x00"
 "OTTO"
 "true"
@@ -59,3 +63,28 @@
 "\x01\x00"
 "\x02\x00"
 "\x00\x03\x00\x00"
+"\x01\x00\x04\x01"
+"\x01\x00\x04\x02"
+"\x01\x00\x04\x04"
+"\x1c\x00\x00"
+"\x1c\x7f\xff"
+"\x1d\x00\x00\x00\x00"
+"\x1d\x7f\xff\xff\xff"
+"\x1e\x0a\x00\x04\x88\x28\x12\x5f"
+"\x0f"
+"\x10"
+"\x11"
+"\x12"
+"\x13"
+"\x0c\x06"
+"\x0c\x07"
+"\x0c\x1e"
+"\x0c\x22"
+"\x0c\x24"
+"\x0c\x25"
+"\x0c\x26"
+"\x0a"
+"\x1d"
+"\x0b"
+"\x0e"
+"\x0c\x17"

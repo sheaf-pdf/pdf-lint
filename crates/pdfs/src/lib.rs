@@ -36,11 +36,11 @@
 //! - **Create, edit, encrypt, and linearize** documents via [`Document::new`]
 //!   or [`Pdf::edit`]: draw pages with [`standard_font`] and [`pdf_gfx::Canvas`]
 //!   (including multiline `Canvas::text_box` under `text-layout`), draw Unicode
-//!   text in a TrueType font embedded with `Document::embed_font` (`embed`
-//!   feature) and subset to the glyphs drawn at each save, author `/Info`, XMP
-//!   metadata/claims, bookmarks, page labels, attachments, and viewer
-//!   preferences, encrypt with AES-256, and save whole, linearized, or as an
-//!   incremental update. A [`Document`] is a pdf-objects
+//!   text in a TrueType or CFF-outline OpenType font embedded with
+//!   `Document::embed_font` (`embed` feature) and subset to the glyphs drawn at
+//!   each save, author `/Info`, XMP metadata/claims, bookmarks, page labels,
+//!   attachments, and viewer preferences, encrypt with AES-256, and save whole,
+//!   linearized, or as an incremental update. A [`Document`] is a pdf-objects
 //!   [`ObjectStore`](pdf_objects::store::ObjectStore) too, so a plan of
 //!   pdf-annots' or pdf-forms' is written into it by the crate that made it.
 //! - **Use standalone trait functions** in [`page`](mod@page),
@@ -78,7 +78,7 @@
 //! | `images` | `pdf_images` | *(with `images`)* Image XObject and inline image decoding, mask compositing, pixel scrubbing, Flate/JPEG re-encoding, and Group 4 encoding of 1-bit samples. |
 //! | [`content_streams`] | [`pdf_content_streams`] | Content stream lexing, typed operators, graphics-state checks, splicing, and writing. |
 //! | [`semantics`] | [`pdf_semantics`] | Dates, name and number trees, page trees, destinations, actions, `/Info`, and XMP claims. |
-//! | [`fonts`] | [`pdf_fonts`] | Font dictionaries, encodings, CMaps, font programs, Standard 14 metrics, text extraction, TrueType embedding. |
+//! | [`fonts`] | [`pdf_fonts`] | Font dictionaries, encodings, CMaps, font programs, Standard 14 metrics, text extraction, TrueType and CFF-outline OpenType embedding. |
 //! | [`gfx`] | [`pdf_gfx`] | 2D geometry, the graphics and text state interpreter, the content re-encoder, the canvas, `/DA` strings. |
 //! | [`annots`] | [`pdf_annots`] | Annotations, appearance synthesis, builders, reply threads, and page flattening. |
 //! | [`forms`] | [`pdf_forms`] | Interactive forms: the field tree, inherited field values, widgets, button groups' rules, and text, button, and choice fields' appearances. |
@@ -91,19 +91,19 @@
 //!   enable `pdfs::images` (`Page::decode_image`) and `pdfs::raster`
 //!   (`Page::render`, `RenderedDoc` on [`Pdf`], `RustBackend`).
 //! - **`programs`**, **`text-layout`**, **`clock`**, and **`icc`** *(enabled by default)*:
-//!   parse embedded font programs via `skrifa`, assemble `TextPage` spatial
-//!   reading order / search / multiline `Canvas` layout, enable `Date::now` /
-//!   `Date::from_unix` in `pdf-semantics`, and evaluate `ICCBased` /
-//!   `/OutputIntents` profiles via `moxcms`.
-//! - **`embed`** *(enabled by default)*: embed a TrueType program in a
-//!   document, subset to the glyphs its pages draw, and draw Unicode text in
-//!   it (`Document::embed_font`, `EmbeddedFont`), through pdf-fonts' `embed`;
-//!   with pdf-gfx's (`ProgramFont`, which an `EmbeddedFont` lays text out
-//!   through) and pdf-forms' (`appearance::text_with_fallback`), each with
-//!   `text-layout`, which none of them turns on.
-//!   Programs with CFF, CFF2 or bitmap-only outlines are refused, text is
-//!   drawn a character at a time without shaping, and justified text in an
-//!   embedded font is laid out flush left.
+//!   parse embedded font programs via `skrifa` and `cff-font`, assemble
+//!   `TextPage` spatial reading order / search / multiline `Canvas` layout,
+//!   enable `Date::now` / `Date::from_unix` in `pdf-semantics`, and evaluate
+//!   `ICCBased` / `/OutputIntents` profiles via `moxcms`.
+//! - **`embed`** *(enabled by default)*: embed a TrueType or CFF-outline
+//!   OpenType program in a document, subset to the glyphs its pages draw, and
+//!   draw Unicode text in it (`Document::embed_font`, `EmbeddedFont`), through
+//!   pdf-fonts' `embed`; with pdf-gfx's (`ProgramFont`, which an
+//!   `EmbeddedFont` lays text out through) and pdf-forms'
+//!   (`appearance::text_with_fallback`), each with `text-layout`, which none of
+//!   them turns on. Programs with CFF2 or bitmap-only outlines are refused,
+//!   text is drawn a character at a time without shaping, and justified text
+//!   in an embedded font is laid out flush left.
 //! - **`image-ends`**, **`predefined-cmaps`**, **`simd`**, and **`pdfium`**: decode
 //!   inline DCT/CCITTFax images to find their end, bundle Adobe predefined CJK
 //!   CMaps, enable runtime CPU SIMD in `pdf-content-streams`, `pdf-images`, and
@@ -240,7 +240,7 @@ pub use pdf_semantics;
 /// the same items.
 pub use pdf_semantics as semantics;
 
-/// PDF font dictionaries, encodings, CMaps, embedded font programs, Standard 14 metrics, text extraction, and TrueType font embedding.
+/// PDF font dictionaries, encodings, CMaps, embedded font programs, Standard 14 metrics, text extraction, and TrueType and CFF-outline OpenType font embedding.
 pub use pdf_fonts;
 /// [`pdf_fonts`] under its shorter name: the same crate, so either path names
 /// the same items.

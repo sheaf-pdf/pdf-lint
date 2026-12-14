@@ -2,7 +2,7 @@
 # what CI checks, but pdf-structure's tests on Windows (CI's
 # `structure-windows` job), which no recipe runs.
 
-# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt,
+# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, cff-font,
 # pdf-objects, pdf-structure, pdf-content-streams, pdf-semantics, pdf-color,
 # pdf-images, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
 # pdf-linearize, pdfs, pdf-arlington and pdf-lint support, from their
@@ -11,6 +11,7 @@
 tokenizer_msrv := `grep -m1 '^rust-version' crates/pdf-tokenizer/Cargo.toml | cut -d'"' -f2`
 filters_msrv := `grep -m1 '^rust-version' crates/pdf-filters/Cargo.toml | cut -d'"' -f2`
 crypt_msrv := `grep -m1 '^rust-version' crates/pdf-crypt/Cargo.toml | cut -d'"' -f2`
+cff_font_msrv := `grep -m1 '^rust-version' crates/cff-font/Cargo.toml | cut -d'"' -f2`
 objects_msrv := `grep -m1 '^rust-version' crates/pdf-objects/Cargo.toml | cut -d'"' -f2`
 structure_msrv := `grep -m1 '^rust-version' crates/pdf-structure/Cargo.toml | cut -d'"' -f2`
 content_msrv := `grep -m1 '^rust-version' crates/pdf-content-streams/Cargo.toml | cut -d'"' -f2`
@@ -46,7 +47,7 @@ pdfium_build := "8152"
 # The crates that read no file (AGENTS.md's zero-io class, which the
 # layering test, crates/pdf-fixtures/tests/layers.rs, holds this list to),
 # whose libraries `zero-io` lints.
-zero_io := "pdf-tokenizer pdf-filters pdf-crypt pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
+zero_io := "pdf-tokenizer pdf-filters pdf-crypt cff-font pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
 
 # The crates' PDFium cases, each a crate's tests/pdfium.
 pdfium_sets := "crates/pdf-tokenizer/tests/pdfium crates/pdf-objects/tests/pdfium crates/pdf-structure/tests/pdfium crates/pdf-content-streams/tests/pdfium crates/pdf-semantics/tests/pdfium crates/pdf-color/tests/pdfium crates/pdf-fonts/tests/pdfium crates/pdf-gfx/tests/pdfium crates/pdf-annots/tests/pdfium crates/pdf-forms/tests/pdfium crates/pdf-linearize/tests/pdfium"
@@ -510,8 +511,15 @@ tokenizer-no-std:
 tokenizer-core-only:
     cargo +nightly build --locked -p pdf-tokenizer --target thumbv6m-none-eabi -Z build-std=core
 
+# Build cff-font for a target without std, which must be installed
+# (`rustup target add thumbv6m-none-eabi`): the crate alone, as the
+# workspace's other members turn on thiserror's std, which would hide a use
+# of std from it.
+cff-font-no-std:
+    cargo build --locked -p cff-font --target thumbv6m-none-eabi
+
 # Cross-platform, no_std, core-only and release-archive builds.
-targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only
+targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only cff-font-no-std
 
 # Package a crate as a publish would, in a target directory of its own,
 # target/<the crate's name without `pdf-`>-package, made fresh each time (a
@@ -632,6 +640,9 @@ filters-package: (_package "pdf-filters")
 # Package pdf-crypt as a publish would; `_package` says what's checked.
 crypt-package: (_package "pdf-crypt")
 
+# Package cff-font as a publish would; `_package` says what's checked.
+cff-font-package: (_package "cff-font")
+
 # Package pdf-color as a publish would, pdf-objects and pdf-filters beside it
 # while the versions they name aren't published; `_package` says what's checked.
 color-package: (_package "pdf-color" "pdf-objects" "pdf-filters")
@@ -657,34 +668,38 @@ content-streams-package: (_package "pdf-content-streams" "pdf-objects" "pdf-colo
 semantics-package: (_package "pdf-semantics" "pdf-objects" "pdf-filters")
 
 # Package pdf-fonts as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams and pdf-filters beside it while the versions
-# it and they name aren't published; `_package` says what's checked, and lists
-# the data the package holds with its terms.
-fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters")
+# pdf-content-streams, pdf-filters and cff-font beside it while the versions
+# it and they name aren't published (cff-font for its `programs` and
+# `embed`); `_package` says what's checked, and lists the data the package
+# holds with its terms.
+fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "cff-font")
 
 # Package pdf-gfx as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts and pdf-filters
-# beside it while the versions it and they name aren't published; `_package`
-# says what's checked.
-gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-filters and cff-font
+# beside it while the versions it and they name aren't published (cff-font
+# for pdf-fonts' `programs` and `embed`); `_package` says what's checked.
+gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters" "cff-font")
 
 # Package pdf-annots as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx and pdf-filters
-# beside it while the versions it and they name aren't published;
-# `_package` says what's checked.
-annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-filters and
+# cff-font beside it while the versions it and they name aren't published
+# (cff-font for pdf-fonts' `programs` and `embed`); `_package` says what's
+# checked.
+annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters" "cff-font")
 
 # Package pdf-forms as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots
-# and pdf-filters beside it while the versions it and they name
-# aren't published; `_package` says what's checked.
-forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
+# pdf-filters and cff-font beside it while the versions it and they name
+# aren't published (cff-font for pdf-fonts' `programs` and `embed`);
+# `_package` says what's checked.
+forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters" "cff-font")
 
 # Package pdf-raster as a publish would, pdf-objects, pdf-color, pdf-images,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms
-# and pdf-filters beside it while the versions it and they name aren't
-# published; `_package` says what's checked.
-raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
+# pdf-forms, pdf-filters and cff-font beside it while the versions it and
+# they name aren't published (cff-font for pdf-fonts' `programs` and
+# `embed`); `_package` says what's checked.
+raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters" "cff-font")
 
 # Package pdf-linearize as a publish would, pdf-objects, pdf-crypt,
 # pdf-structure, pdf-semantics, pdf-color, pdf-content-streams and pdf-filters
@@ -694,10 +709,11 @@ linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-stru
 
 # Package pdfs as a publish would, pdf-objects, pdf-crypt, pdf-color,
 # pdf-images, pdf-filters, pdf-structure, pdf-content-streams,
-# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster and
-# pdf-linearize beside it while the versions it and they name aren't published;
-# `_package` says what's checked.
-pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
+# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
+# pdf-linearize and cff-font beside it while the versions it and they name
+# aren't published (cff-font for pdf-fonts' `programs` and `embed`, which
+# pdfs turns on); `_package` says what's checked.
+pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize" "cff-font")
 
 # Package pdf-arlington as a publish would, the model it embeds with its
 # licence and notice beside its sources, and pdf-objects, pdf-color and
@@ -708,15 +724,17 @@ arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color" "pdf-filt
 
 # Package pdf-lint as a publish would, pdf-objects, pdf-filters, pdf-crypt,
 # pdf-color, pdf-structure, pdf-content-streams, pdf-semantics, pdf-fonts,
-# pdf-linearize and pdf-arlington beside it while the versions it
-# and they name aren't published; pdf-tokenizer and ccitt are verified against
-# crates.io's, as the versions they name are published. `_package` says what's
-# checked. The package's own tests don't build from it, as its manifest says:
-# their file writer, pdf-fixtures, is never published.
-lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington")
+# pdf-linearize, pdf-arlington and cff-font beside it while the versions it
+# and they name aren't published (cff-font for pdf-fonts' `programs` and
+# `embed`, neither of which pdf-lint turns on); pdf-tokenizer and ccitt are
+# verified against crates.io's, as the versions they name are published.
+# `_package` says what's checked. The package's own tests don't build from
+# it, as its manifest says: their file writer, pdf-fixtures, is never
+# published.
+lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington" "cff-font")
 
 # Package every published crate as a publish would; `_package` says what's checked.
-package: tokenizer-package objects-package filters-package crypt-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
+package: tokenizer-package objects-package filters-package crypt-package cff-font-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
 
 # Check the tokenizer's public API against the version published on
 # crates.io, with cargo-semver-checks, which must be installed (CI installs
@@ -840,6 +858,11 @@ crypt-msrv:
     cargo +{{ crypt_msrv }} nextest run --locked -p pdf-crypt
     cargo +{{ crypt_msrv }} test --locked -p pdf-crypt --doc
 
+# Test cff-font on its oldest supported Rust, which must be installed.
+cff-font-msrv:
+    cargo +{{ cff_font_msrv }} nextest run --locked -p cff-font
+    cargo +{{ cff_font_msrv }} test --locked -p cff-font --doc
+
 # Test pdf-objects on its oldest supported Rust, which must be installed,
 # with default features and with `filters`.
 objects-msrv:
@@ -893,9 +916,9 @@ images-msrv:
     cargo +{{ images_msrv }} nextest run --locked -p pdf-images --features icc,simd,zlib-rs,tracing
     cargo +{{ images_msrv }} test --locked -p pdf-images --features icc,simd,zlib-rs,tracing --doc
 
-# Test pdf-fonts on its oldest supported Rust, as it's published, skrifa among it,
-# with no feature, with its spans, and with what embeds a font, subsetter among
-# it, which must be installed.
+# Test pdf-fonts on its oldest supported Rust, as it's published, skrifa and
+# cff-font among it, with no feature, with its spans, and with what embeds a
+# font, subsetter among it, which must be installed.
 fonts-msrv:
     cargo +{{ fonts_msrv }} nextest run --locked -p pdf-fonts
     cargo +{{ fonts_msrv }} test --locked -p pdf-fonts --doc
@@ -914,8 +937,8 @@ fonts-cmaps-msrv:
 
 # Test pdf-gfx on its oldest supported Rust, as it's published, with no
 # feature, with its spans (`tracing`), and with what lays text out in a font
-# embedded (`embed`), subsetter among it, with `text-layout` and alone, which
-# must be installed.
+# embedded (`embed`), subsetter and cff-font among it, with `text-layout` and
+# alone, which must be installed.
 gfx-msrv:
     cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx
     cargo +{{ gfx_msrv }} test --locked -p pdf-gfx --doc
@@ -951,8 +974,8 @@ annots-cmaps-msrv:
 
 # Test pdf-forms on its oldest supported Rust, as it's published, with no
 # feature, with its spans (`tracing`), and with what draws a value in a
-# fallback font (`embed`), subsetter among it, with `text-layout` and alone,
-# which must be installed.
+# fallback font (`embed`), subsetter and cff-font among it, with `text-layout`
+# and alone, which must be installed.
 forms-msrv:
     cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms
     cargo +{{ forms_msrv }} test --locked -p pdf-forms --doc
@@ -1028,12 +1051,24 @@ lint-msrv:
     cargo +{{ lint_msrv }} test --locked -p pdf-lint --no-default-features --doc
 
 # Test every crate on its oldest supported Rust.
-msrv: tokenizer-msrv filters-msrv crypt-msrv objects-msrv structure-msrv content-msrv semantics-msrv color-msrv images-msrv fonts-msrv fonts-cmaps-msrv gfx-msrv gfx-cmaps-msrv annots-msrv annots-cmaps-msrv forms-msrv forms-cmaps-msrv raster-msrv raster-cmaps-msrv linearize-msrv pdfs-msrv arlington-msrv lint-msrv
+msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structure-msrv content-msrv semantics-msrv color-msrv images-msrv fonts-msrv fonts-cmaps-msrv gfx-msrv gfx-cmaps-msrv annots-msrv annots-cmaps-msrv forms-msrv forms-cmaps-msrv raster-msrv raster-cmaps-msrv linearize-msrv pdfs-msrv arlington-msrv lint-msrv
 
 # Fuzz a target for a while, on nightly with cargo-fuzz: `tokenize`, the
 # tokenizer, by ISO 32000-2's rules and PDFium's; `filters`, the filters,
 # decoding and encoding; `crypt`, pdf-crypt's security handler, new files'
-# dictionaries and a password's forms; `objects`, pdf-objects' parser, by
+# dictionaries and a password's forms; `cff`, cff-font's reading of a font
+# set and its fonts from any bytes, under any caps and whatever hears its
+# faults, a font of any shape built and read back as it was built, then
+# damaged, and a real's exact decimal; `charstrings`, cff-font's analysis of
+# a glyph's Type 2 charstring and of a set of glyphs' closure, of a font set
+# read from any bytes and of programs cut from any bytes and built as a
+# font, under any caps and whatever hears its faults, with its subroutines'
+# summaries and without them, and a glyph's outline drawn of both, its path
+# held to `Path`'s rules; `subset`, cff-font's subset of a font read
+# from any bytes, as a font set, a font's shape built or programs cut and
+# built, to any glyphs, keyed by its source's keys, its GIDs or CIDs drawn,
+# under any caps and limits, read back and held to its source, and its own
+# subset itself; `objects`, pdf-objects' parser, by
 # ISO 32000-2's rules and PDFium's, its writer on what it read, and text
 # strings; `structure`, pdf-structure's reader; `write`, pdf-structure's writer, on
 # what its reader read; `content`, pdf-content-streams' tokens, operations,
@@ -1048,8 +1083,9 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv objects-msrv structure-msrv content
 # re-encoding and Group 4 encoding, read back; `fonts`,
 # pdf-fonts' scan of a Type 1 program, under any caps, its reading of names, and its
 # reading of a font, its program among them, on any parts and in a file;
-# `embed`, pdf-fonts' embedding of a TrueType program, whole or one table of a
-# fixture program, the font it writes read back;
+# `embed`, pdf-fonts' embedding of a TrueType or CFF-outline OpenType program,
+# whole, one table of a fixture program or a `CFF ` table, within bounds the
+# input picks, the font it writes read back;
 # `gfx`, pdf-gfx's geometry, interpreter, text layout and content re-encoder on
 # any parts and in a file; `annots`, pdf-annots' reading of a page's
 # annotations, destinations and reply threads from any objects, an
@@ -1059,8 +1095,8 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv objects-msrv structure-msrv content
 # file, its fields' options and selections read and its button groups
 # pressed, from plain data too, and its text fields', buttons' and choice
 # fields' appearances made, from plain data (a text field's in a font and a
-# TrueType program the input carries as a fallback) and for each widget
-# read; `raster`, pdf-raster's page and content rasterizer across viewports,
+# TrueType or CFF-outline OpenType program the input carries as a fallback)
+# and for each widget read; `raster`, pdf-raster's page and content rasterizer across viewports,
 # clips, text, images, transparency, patterns, shadings and annotations;
 # `linearize`, pdf-linearize's plan of any graph, what's assembled from it, hint tables from any bytes, any facts of a file,
 # and any bytes as a file, laid out, read back and checked; `pdfs`, a file read
@@ -1069,8 +1105,8 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv objects-msrv structure-msrv content
 # evaluator on any predicate over any objects; or `check`, the reader and the
 # checker.
 # `structure`, `write` and `check` begin from the seeds pdf-lint's fuzz module
-# makes, `write`'s with the third byte its input has; `content`, `semantics`,
-# `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `raster`, `linearize`, `pdfs` and `arlington` from those their own crates' fuzz modules make,
+# makes, `write`'s with the third byte its input has; `cff`, `charstrings`,
+# `subset`, `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `raster`, `linearize`, `pdfs` and `arlington` from those their own crates' fuzz modules make,
 # `embed`'s by pdf-fonts with its `embed` feature, without which it has none,
 # and `forms`'s by pdf-forms with its `embed` feature, without which none
 # carries a fallback's program. The nightly is `fuzz_toolchain`. A third
@@ -1097,6 +1133,21 @@ fuzz target="tokenize" seconds="60" features="":
         ;;
     crypt)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" crypt -- -max_total_time={{ seconds }} -timeout=10 -len_control=0
+        ;;
+    cff)
+        CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/cff" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
+        mkdir -p fuzz/corpus/cff
+        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" cff fuzz/corpus/cff fuzz/seeds/cff -- -dict=fuzz/cff.dict -max_total_time={{ seconds }} -timeout=10
+        ;;
+    charstrings)
+        CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/charstrings" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
+        mkdir -p fuzz/corpus/charstrings
+        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" charstrings fuzz/corpus/charstrings fuzz/seeds/charstrings -- -dict=fuzz/charstrings.dict -max_total_time={{ seconds }} -timeout=10
+        ;;
+    subset)
+        CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/subset" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
+        mkdir -p fuzz/corpus/subset
+        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" subset fuzz/corpus/subset fuzz/seeds/subset -- -dict=fuzz/charstrings.dict -max_total_time={{ seconds }} -timeout=10
         ;;
     objects)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" objects -- -dict=fuzz/pdf.dict -max_total_time={{ seconds }} -timeout=10
@@ -1182,7 +1233,7 @@ fuzz target="tokenize" seconds="60" features="":
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" check fuzz/corpus/check fuzz/seeds/check -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
         ;;
     *)
-        echo "just fuzz: tokenize, filters, crypt, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
+        echo "just fuzz: tokenize, filters, crypt, cff, charstrings, subset, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
         exit 2
         ;;
     esac

@@ -211,6 +211,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cff-font"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "read-fonts 0.47.0",
+ "thiserror",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1062,6 +1070,7 @@ dependencies = [
 name = "pdf-fixtures"
 version = "0.0.0"
 dependencies = [
+ "cff-font",
  "pdf-crypt",
  "pdf-filters",
  "pdf-objects",
@@ -1075,6 +1084,7 @@ dependencies = [
 name = "pdf-fonts"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "cff-font",
  "criterion",
  "hayro-cmap",
  "pdf-content-streams",

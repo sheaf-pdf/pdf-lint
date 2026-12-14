@@ -45,11 +45,12 @@ text-layout = [
     "dep:unicode-normalization",
     "dep:unicode-segmentation",
 ]
-# Forwards `pdf-fonts/embed` (which brings in `subsetter`) and `pdf-gfx/embed`;
-# with `text-layout`, a text field's value is drawn in its font and a TrueType
-# program the caller gives for what that font can't draw
-# (`appearance::text_with_fallback`). It doesn't turn `text-layout` on, so a
-# dependent that embeds without laying text out builds without it.
+# Forwards `pdf-fonts/embed` (which brings in `subsetter` and `cff-font`) and
+# `pdf-gfx/embed`; with `text-layout`, a text field's value is drawn in its font
+# and a TrueType or CFF-outline OpenType program the caller gives for what that
+# font can't draw (`appearance::text_with_fallback`). It doesn't turn
+# `text-layout` on, so a dependent that embeds without laying text out builds
+# without it.
 embed = ["pdf-fonts/embed", "pdf-gfx/embed"]
 # Forwards `predefined-cmaps` to `pdf-annots`, `pdf-gfx`, and `pdf-fonts`.
 predefined-cmaps = [

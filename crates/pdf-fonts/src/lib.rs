@@ -1,6 +1,6 @@
 //! PDF font reader, text extractor, Standard 14 metrics, CMap interpreter, and glyph bounding-box
 //! reader (ISO 32000-2, §9), matching PDFium's behavior as of chromium/8152; and, with `embed`, a
-//! TrueType font subsetter and embedder.
+//! TrueType and CFF-outline OpenType font subsetter and embedder.
 //!
 //! `pdf-fonts` operates over any [`Resolve`](pdf_objects::Resolve) and
 //! [`Streams`](pdf_objects::Streams) provider (such as a `pdf-structure` `&Reading` or
@@ -28,26 +28,31 @@
 //!   dictionaries ([`Std14::dict`]) and encoded strings ([`Std14::codes`], [`Encoding::code`],
 //!   refusing unmapped characters via [`Unencodable`]).
 //! - **Font embedding (the `embed` module, with the `embed` feature):** Opens a TrueType
-//!   program for embedding, encodes strings as two-byte codes for a Type 0 font over
-//!   `/Identity-H` (each the glyph's number in the program, unshaped), records the glyphs a
-//!   document draws with their text, and writes the font: its program subset to those glyphs
-//!   as `/FontFile2` (ISO 32000-2, 9.9), with `/W`, `/CIDToGIDMap`, a descriptor and a
-//!   `/ToUnicode` CMap, as `pdf-objects` values.
+//!   program, or an OpenType one whose outlines are CFF's, for embedding, encodes strings as
+//!   two-byte codes for a Type 0 font over `/Identity-H` (each the glyph's number in the
+//!   program, unshaped), records the glyphs a document draws with their text, and writes the
+//!   font: its program subset to those glyphs as `/FontFile2` (ISO 32000-2, 9.9), with `/W`
+//!   and `/CIDToGIDMap`, or a CFF program's as `/FontFile3` keyed by those numbers, with `/W`;
+//!   a descriptor and a `/ToUnicode` CMap; as `pdf-objects` values.
 //!
 //! Spec departures emit [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped when `()` is
 //! passed). Reads spend the caller's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
 //! [`Bounds`](pdf_objects::limits::Bounds), and stop at the crate's constants ([`CMAPS`],
-//! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`]) without panicking: a
-//! font's streams and what drawing its glyphs costs are charged to its memory, a Type 1 program's
-//! scan and its CMaps' and CharProcs' lexing to its work. They fail only when the budget's memory
+//! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`], [`OUTLINE_COMMANDS`])
+//! without panicking: a
+//! font's streams, what drawing its glyphs costs and what a CFF program's charset and encoding
+//! keep are charged to its memory, a Type 1 program's scan, a CFF program's reading and its CMaps'
+//! and CharProcs' lexing to its work. They fail only when the budget's memory
 //! runs out ([`Error::Budget`]) or the underlying provider fails, a stream past the budget's
-//! `stream_bytes` among it ([`Error::Unreadable`]); a Type 1 program past its work is read as
-//! none ([`FontProgram::Capped`]). `pdf-objects` and `pdf-content-streams` are re-exported at
-//! [`pdf_objects`] and [`pdf_content_streams`].
+//! `stream_bytes` among it ([`Error::Unreadable`]); a Type 1 or CFF program past its work is
+//! read as none ([`FontProgram::Capped`]). `pdf-objects` and `pdf-content-streams` are
+//! re-exported at [`pdf_objects`] and [`pdf_content_streams`].
 //!
 //! # Cargo Features
 //!
-//! - **`programs`** *(default)*: Parses embedded font programs via `skrifa` for
+//! - **`programs`** *(default)*: Parses embedded TrueType and Type 1 font programs via
+//!   `skrifa`, and a CFF program via `cff-font` as PDFium reads it, its charset, encoding
+//!   and CIDs and its glyphs' Type 2 charstrings, drawn as PDFium draws them, for
 //!   [`Font::char_box`], vector glyph contours ([`Font::outline`], [`Font::outline_status`],
 //!   [`FallbackProgram`]), fallback heights, and program character mappings ([`FontProgram`]).
 //!   [`Font::read_for_text`] and [`Fonts::for_text`] skip program parsing, while
@@ -56,11 +61,12 @@
 //!   (otherwise reporting [`Fault::PredefinedNotBuilt`]).
 //! - **`tracing`** *(optional)*: Emits numeric `tracing` spans over font reads, program/CMap/CharProc
 //!   parsing, [`shown`] walks, and (with `embed`) font writes.
-//! - **`embed`** *(optional)*: Opens a TrueType program for embedding (the `embed` module): the
-//!   codes text is drawn in, the glyphs a document draws, and the font written as a Type 0 font
-//!   over `/Identity-H`, its program cut to them via `subsetter`, read through `skrifa`. CFF,
-//!   CFF2 and bitmap-only programs are refused. Independent of `programs`, which is the
-//!   reading's.
+//! - **`embed`** *(optional)*: Opens a TrueType program, or an OpenType one whose outlines are
+//!   CFF's, for embedding (the `embed` module): the codes text is drawn in, the glyphs a
+//!   document draws, and the font written as a Type 0 font over `/Identity-H`, its program cut
+//!   to them, a TrueType one's via `subsetter` and a CFF one's via `cff-font` within the call's
+//!   budget, read through `skrifa`. CFF2 and bitmap-only programs are refused. Independent of
+//!   `programs`, which is the reading's.
 //!
 //! # Example
 //!
@@ -116,8 +122,9 @@
 //!
 //! The metrics and the glyph lists are Adobe's, each under its own terms, in the file
 //! itself. [`Std14::NOTICE`] is the metrics' notice, for a binary's list of notices.
-//! What's taken from FreeType is under `FTL.TXT`. The README says what that is, and what
-//! a binary must carry of it and of what the features pull in.
+//! What's taken from FreeType (its `cmap` format 2 and 4 readings and its tricky fonts' and
+//! extra glyph names' tables, in `src/program.rs`) is under `FTL.TXT`. The README says what
+//! that is, and what a binary must carry of it and of what the features pull in.
 
 pub use pdf_content_streams;
 pub use pdf_objects;
@@ -130,11 +137,15 @@ pub use font::{
     FontStyle, GlyphBox, OutlineOutcome, OutlineVerb, Type3Glyph, VerticalMetrics,
 };
 pub use fonts::{FontId, FontScope, Fonts};
-pub use limits::{CMAPS, COMPOSITE_DEPTH, COMPOSITE_GLYPHS, FONT_FUEL, GLYPH_FUEL};
+pub use limits::{
+    CMAPS, COMPOSITE_DEPTH, COMPOSITE_GLYPHS, FONT_FUEL, GLYPH_FUEL, OUTLINE_COMMANDS,
+};
 pub use shown::{Shown, ShownString, Unread, shown};
 pub use std14::{Std14, Unencodable};
 
 mod afm;
+#[cfg(any(feature = "programs", feature = "embed"))]
+mod cff;
 mod cmap;
 #[cfg(feature = "embed")]
 pub mod embed;

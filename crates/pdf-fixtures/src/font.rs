@@ -2,10 +2,20 @@
 //! seeds' writers: a program of the glyphs, characters and tables a test asks for, each
 //! table as OpenType lays it out, and the SFNT or collection that holds them. A test
 //! that wants a malformed program takes its tables ([`TrueType::tables`]), changes one
-//! ([`set`]) and puts them together again ([`sfnt`]).
+//! ([`set`]) and puts them together again ([`sfnt`]). The same parts make an OpenType
+//! program whose outlines are a `CFF ` table instead ([`TrueType::cff_tables`],
+//! [`TrueType::build_cff`]), its glyphs drawn by lines ([`Cff`]).
+
+mod cff;
+
+pub use cff::{Cff, CffKeying};
 
 /// The tag a TrueType program's table directory begins with.
 pub const TRUETYPE: [u8; 4] = 0x0001_0000u32.to_be_bytes();
+
+/// The tag the table directory of an OpenType program whose outlines are CFF's begins
+/// with.
+pub const OTTO: [u8; 4] = *b"OTTO";
 
 /// A glyph's outline in a [`TrueType`] program, in its units.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +185,7 @@ impl TrueType {
             (*b"hmtx", self.hmtx()),
             (*b"loca", loca),
             (*b"maxp", self.maxp()),
-            (*b"post", self.post_table()),
+            (*b"post", self.post_table(self.post)),
         ];
         if let Some(os2) = &self.os2 {
             tables.push((*b"OS/2", os2_table(os2)));
@@ -394,19 +404,20 @@ impl TrueType {
         cmap
     }
 
-    /// Its `post`, of version 2 where it names its glyphs, else 3.
-    fn post_table(&self) -> Vec<u8> {
-        let version: u32 = if self.post.names {
+    /// A `post` of `table`'s fields for its glyphs, of version 2 where it names them,
+    /// else 3.
+    fn post_table(&self, table: Post) -> Vec<u8> {
+        let version: u32 = if table.names {
             0x0002_0000
         } else {
             0x0003_0000
         };
         let mut post = version.to_be_bytes().to_vec();
-        post.extend(self.post.italic_angle.to_be_bytes());
+        post.extend(table.italic_angle.to_be_bytes());
         post.extend(words(&[-100, 50]));
-        post.extend(u32::from(self.post.fixed_pitch).to_be_bytes());
+        post.extend(u32::from(table.fixed_pitch).to_be_bytes());
         post.extend([0; 16]);
-        if self.post.names {
+        if table.names {
             let count = self.glyphs.len();
             post.extend((count as u16).to_be_bytes());
             post.extend(0u16.to_be_bytes());
@@ -582,7 +593,7 @@ pub fn remove(tables: &mut Vec<([u8; 4], Vec<u8>)>, tag: [u8; 4]) {
     tables.retain(|t| t.0 != tag);
 }
 
-/// An SFNT whose table directory begins with `tag` ([`TRUETYPE`], or `OTTO` for CFF
+/// An SFNT whose table directory begins with `tag` ([`TRUETYPE`], or [`OTTO`] for CFF
 /// outlines), of `tables` in the order given, each padded to four bytes: in order of
 /// their tags, as OpenType asks, where they're given so.
 pub fn sfnt(tag: [u8; 4], tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {

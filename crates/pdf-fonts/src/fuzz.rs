@@ -1,9 +1,9 @@
 //! What the fuzz targets check, which unit tests check too: the promises a Type 1
 //! program's scan, a glyph's or a font's name, text written in a standard 14 font, a
 //! font's reading, its program's included, and the strings content shows make, on any
-//! input; and, with `embed`, those a TrueType program opened for embedding and the font
-//! written of it make. It's compiled only for tests and under cargo-fuzz's
-//! `--cfg fuzzing`.
+//! input; and, with `embed`, those a TrueType or CFF-outline OpenType program opened for
+//! embedding and the font written of it make. It's compiled only for tests and under
+//! cargo-fuzz's `--cfg fuzzing`.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -18,20 +18,31 @@ use pdf_objects::object::Stream;
 use pdf_objects::parse::Parser;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why, dict};
 
+use crate::fixture::draw_programs;
 use crate::fixture::{
     OpenType, cff_program, cid_cff_program, composite_bomb_program, composite_of_program,
-    doubled_sign_type1_program, heavy_cff_program, loca_past_end_program, long_cff_program,
-    moving_cff_program, opentype_cid_program, opentype_program, rolling_type1_program,
-    truetype_program, type1_accents_program, type1_integers_program, type1_lookups_program,
-    type1_program,
+    doubled_sign_type1_program, heavy_cff_program, key_programs, loca_past_end_program,
+    long_cff_program, moving_cff_program, opentype_cid_program, opentype_program,
+    rolling_type1_program, truetype_program, type1_accents_program, type1_integers_program,
+    type1_lookups_program, type1_program,
 };
 use crate::limits::Caps;
+#[cfg(feature = "programs")]
+use crate::limits::OUTLINE_COMMANDS;
 use crate::predefined::{Collection, scheme};
+#[cfg(feature = "programs")]
+use crate::program::CidGlyphs;
+#[cfg(feature = "programs")]
+use crate::program::Face;
+#[cfg(feature = "programs")]
+use crate::program::keys::{Name, Seen};
 use crate::type1::{Refusal, scan};
 use crate::{
     Encoding, Error, Fault, FaultKind, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text,
     name_code_point,
 };
+#[cfg(feature = "programs")]
+use crate::{GlyphBox, OutlineOutcome, OutlineVerb};
 
 /// How many of an input's words are read as names, as a run of the target
 /// shouldn't take the square of its input.
@@ -73,6 +84,7 @@ pub fn type1(data: &[u8]) {
             match smaller.0 {
                 Ok(_) | Err(Refusal::Malformed) => assert_eq!(larger, smaller),
                 Err(Refusal::Capped) => {}
+                Err(Refusal::Budget(_)) => panic!("a Type 1 scan holds no memory"),
             }
             if larger.0 == Err(Refusal::Capped) {
                 assert_eq!(smaller.0, larger.0);
@@ -215,8 +227,8 @@ const BUDGET: Bounds = Bounds::DEFAULT.with_memory(1 << 20);
 
 /// The small bounds the checks read under, so that reading stops early: a
 /// font's streams past a KiB, its CMaps and CharProcs lexed, a Type 1 program
-/// scanned and forms drawn within little work, and what a reading keeps within
-/// the memory each check gives.
+/// scanned, a CFF one's keys read and forms drawn within little work, and what
+/// a reading keeps within the memory each check gives.
 const SMALL: Bounds = Bounds::DEFAULT.with_stream_bytes(1 << 10).with_work(8);
 
 /// `data` split at each [`FONT_PART`], into six parts at most.
@@ -481,6 +493,12 @@ fn type1_by_its_bytes(data: &[u8]) -> bool {
     header(data) || data.starts_with(&[0x80, 0x01]) && data.get(6..).is_some_and(header)
 }
 
+/// Whether `data` may be a CFF program as FreeType tells one apart: a bare CFF's major
+/// version, 1, or an OpenType font's tag, `OTTO`, alone or first in a collection.
+fn cff_by_its_bytes(data: &[u8]) -> bool {
+    data.first() == Some(&1) || data.starts_with(b"OTTO") || data.starts_with(b"ttcf")
+}
+
 /// What was read, as what can be held the same: a font's digest and its id, or why it
 /// wasn't.
 fn said(read: &Result<Font, Error>) -> Result<String, Error> {
@@ -558,20 +576,30 @@ where
         assert!(font.approx().codes);
     }
     // A program refused for a cap is a Type 1 program, whose scan alone has one that
-    // refuses it, and it's what the font says of its program.
+    // refuses it, or a CFF one, bare or in an OpenType font, whose keys' reading does,
+    // and it's what the font says of its program.
     let mut capped = false;
     for (place, _) in told.iter().filter(|(_, f)| *f == Fault::ProgramCapped) {
         let data = place
             .object
             .and_then(|id| objects.decoded(id, BUDGET.memory).ok());
         assert!(
-            data.is_some_and(|data| type1_by_its_bytes(&data)),
+            data.is_some_and(|data| type1_by_its_bytes(&data) || cff_by_its_bytes(&data)),
             "{place:?}"
         );
         capped = true;
     }
     if let Ok(font) = &with_sink {
         assert_eq!(capped, font.program() == crate::FontProgram::Capped);
+    }
+    // A program read past a departure from its format is told so once, and is read.
+    let departs = told.iter().filter(|(_, f)| *f == Fault::ProgramDeparture);
+    let departs = departs.count();
+    assert!(departs <= 1, "{departs}");
+    if let Ok(font) = &with_sink
+        && departs == 1
+    {
+        assert_eq!(font.program(), crate::FontProgram::Read);
     }
 
     // Written in the resources, read anew each time and charged each time; by number,
@@ -1074,7 +1102,8 @@ fn font_fixtures() -> Vec<Vec<u8>> {
     .collect()
 }
 
-/// A font over each of the programs built by hand, simple and a CIDFont's.
+/// A font over each of the programs built by hand, simple and a CIDFont's, and over
+/// each probe of a CFF program's keys ([`key_programs`]).
 fn program_fixtures() -> Vec<Vec<u8>> {
     let names = OpenType {
         post_names: true,
@@ -1122,12 +1151,71 @@ fn program_fixtures() -> Vec<Vec<u8>> {
             b"\0\x01\0\x02",
         ]));
     }
+    // The probes of a CFF program's keys and of how its charstrings draw, each as
+    // PDFium's cases read it: a name-keyed one as a symbolic simple font, drawn by the
+    // program's own encoding, and a CIDFont, whose registry and ordering are its first
+    // strings, as a CIDFontType0 under Identity-H, by its CIDs.
+    let descriptor = "/FontDescriptor << /Flags 4 /FontFile3 5 0 R >>";
+    for (_, program) in key_programs().into_iter().chain(draw_seeds()) {
+        if !program.windows(13).any(|w| w == b"AdobeIdentity") {
+            let simple = format!("<< /Subtype /Type1 /BaseFont /Fix {descriptor} >>");
+            out.push(parts(&[simple.as_bytes(), b"", b"", b"", &program, b""]));
+            continue;
+        }
+        let descendant =
+            format!("<< /Subtype /CIDFontType0 /BaseFont /Fix /DW 500 {descriptor} >>");
+        out.push(parts(&[
+            b"<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [2 0 R] >>",
+            descendant.as_bytes(),
+            b"",
+            b"",
+            &program,
+        ]));
+    }
     out
 }
 
+/// The probes of how a CFF program's charstrings draw ([`draw_programs`]) that the
+/// fuzzer begins from: those of no more than [`SEED_BYTES`], and not the two that
+/// run some twenty million numbers and operators (`operations-*`), which every run
+/// of a seed and of each change to it would draw again.
+fn draw_seeds() -> impl Iterator<Item = (String, Vec<u8>)> {
+    (draw_programs().into_iter()).filter(|(name, program)| {
+        program.len() <= SEED_BYTES && !name.starts_with("cff-draw-operations-")
+    })
+}
+
+/// The most bytes of a draw probe's program among the seeds ([`draw_seeds`]): the
+/// fuzzer makes inputs as long as its longest seed, and the others are under 6 KiB,
+/// so the probe of 1,240 subroutines (`bias`) and the two of a charstring of 65,535
+/// bytes and more (`length-*`) are left out, where they'd make every input's run
+/// longer.
+const SEED_BYTES: usize = 1 << 12;
+
+/// The CFF programs built by hand, each as it is, for [`cff_keys`]: the probes of a
+/// program's keys ([`key_programs`]) and of how its charstrings draw
+/// ([`draw_seeds`]), and the fixtures', bare and in OpenType fonts.
+fn cff_fixtures() -> Vec<Vec<u8>> {
+    let names = OpenType {
+        post_names: true,
+        cmap: false,
+    };
+    let fixtures = [
+        cff_program(),
+        cid_cff_program(),
+        opentype_program(names),
+        opentype_cid_program(names),
+        heavy_cff_program(4),
+        moving_cff_program(3),
+        long_cff_program(8),
+    ];
+    let probes = key_programs().into_iter().chain(draw_seeds());
+    probes.map(|(_, program)| program).chain(fixtures).collect()
+}
+
 /// What the fuzzer begins from, and the tests run on: Type 1 programs, as written
-/// and in a PFB's segments, integers in a row, names of each kind, and a font of each
-/// kind in its parts.
+/// and in a PFB's segments, integers in a row, names of each kind, a font of each
+/// kind in its parts, and CFF programs as they are.
 pub fn fixtures() -> Vec<Vec<u8>> {
     let program = type1_program();
     let eexec = program.windows(6).position(|w| w == b"eexec\n").unwrap() + 6;
@@ -1163,6 +1251,7 @@ pub fn fixtures() -> Vec<Vec<u8>> {
     .into_iter()
     .chain(font_fixtures())
     .chain(content_fixtures())
+    .chain(cff_fixtures())
     .collect()
 }
 
@@ -1204,61 +1293,168 @@ const DRAWN: &str =
 #[cfg(feature = "embed")]
 const EMBEDDED_BUDGET: usize = 1 << 26;
 
+/// The licences a program around an input's `CFF ` table is given ([`embedded`]): no
+/// `OS/2`, and one whose `fsType` asks to be embedded whole, restricts it to its
+/// owner's leave, or to its bitmaps.
+#[cfg(feature = "embed")]
+const LICENCES: [Option<u16>; 4] = [None, Some(0x0100), Some(0x0002), Some(0x0200)];
+
+/// The work a program is opened and written within ([`bounds`]): 2^20 units, some
+/// eighty times what pdf-fixtures' CFF programs take to open, so that a seed's is
+/// opened; 2^14, which opens each of them and leaves less than a cut of some needs;
+/// 2^13, which opens some; and 2^11, which opens none.
+#[cfg(feature = "embed")]
+const WORKS: [u64; 4] = [1 << 20, 1 << 14, 1 << 13, 1 << 11];
+
+/// The memory a program is opened and written within ([`bounds`]): a MiB, some forty
+/// times what pdf-fixtures' CFF programs hold at once as they're opened; 32 KiB,
+/// which opens each of them; 8 KiB, which opens some; and 1 KiB, which opens none.
+#[cfg(feature = "embed")]
+const MEMORIES: [usize; 4] = [1 << 20, 1 << 15, 1 << 13, 1 << 10];
+
+/// The bytes a stream written may be ([`bounds`]): a MiB, as much as the memory at
+/// most; 2 KiB, which some of pdf-fixtures' CFF programs cut whole are past; 512,
+/// which they all are, and some of their cuts; and none, which every cut is past.
+#[cfg(feature = "embed")]
+const STREAMS: [usize; 4] = [1 << 20, 1 << 11, 1 << 9, 0];
+
+/// The bounds the program `data` is opened and written within ([`embed`]), from its
+/// first byte's upper six bits: from the lowest, two for the work ([`WORKS`]), two for
+/// the memory ([`MEMORIES`]) and two for the bytes a stream may be ([`STREAMS`]), each
+/// pair a choice of four, the first the most.
+#[cfg(feature = "embed")]
+fn bounds(data: &[u8]) -> Bounds {
+    let mode = data.first().copied().unwrap_or(0);
+    let level = |shift: u8| usize::from((mode >> shift) & 3);
+    Bounds::DEFAULT
+        .with_work(WORKS[level(2)])
+        .with_memory(MEMORIES[level(4)])
+        .with_stream_bytes(STREAMS[level(6)])
+}
+
 /// The program `data` is ([`embed`]), and the face of it asked for. Past its [`HEADER`],
-/// where its first byte is even, its bytes, whole, face 0 to 3 as its second byte says;
-/// where it's odd, its bytes as one table of [`truetype_program`]'s, the one of
-/// [`TABLES`] its second byte picks, put in its place or among them, so that what's
-/// mutated is one table of a program whose others read.
+/// as its first byte's two lowest bits say: where they're 0 or 2, its bytes, whole, face
+/// 0 to 3 as its second byte says; where they're 1, its bytes as one table of
+/// [`truetype_program`]'s, the one of [`TABLES`] its second byte picks, put in its
+/// place or among them, so that what's mutated is one table of a program whose others
+/// read; and where they're 3, its bytes as the `CFF ` table of an OpenType program made
+/// to fit it ([`opentype_around`](crate::fixture::opentype_around)), of as many glyphs
+/// as cff-font reads it to hold and, where its second byte's lowest bit is 0, of the
+/// units an em its `FontMatrix` draws it at ([`cff_shape`]), and where it's 1, of
+/// 1,000, so that a matrix of another scale is given a `head` it disagrees with; and of
+/// the licence its next two bits pick ([`LICENCES`]): so that what's mutated is a
+/// `CFF ` whose program reads but for it.
 #[cfg(feature = "embed")]
 fn embedded(data: &[u8]) -> (Vec<u8>, u32) {
     let (mode, pick) = (data.first().copied(), data.get(1).copied().unwrap_or(0));
     let rest = data.get(HEADER..).unwrap_or_default();
-    if mode.unwrap_or(0) % 2 == 0 {
-        return (rest.to_vec(), u32::from(pick % 4));
+    match mode.unwrap_or(0) % 4 {
+        0 | 2 => (rest.to_vec(), u32::from(pick % 4)),
+        1 => {
+            let tag = TABLES[usize::from(pick) % TABLES.len()];
+            let mut tables = crate::fixture::truetype_tables();
+            match tables.iter_mut().find(|table| table.0 == tag) {
+                Some(table) => table.1 = rest.to_vec(),
+                None => tables.push((tag, rest.to_vec())),
+            }
+            (crate::fixture::sfnt(&mut tables), 0)
+        }
+        _ => {
+            let (glyphs, drawn_at) = cff_shape(rest);
+            let units = [drawn_at, 1000][usize::from(pick & 1)];
+            let licence = LICENCES[usize::from((pick >> 1) & 3)];
+            let program = crate::fixture::opentype_around(rest.to_vec(), glyphs, units, licence);
+            (program, 0)
+        }
     }
-    let tag = TABLES[usize::from(pick) % TABLES.len()];
-    let mut tables = crate::fixture::truetype_tables();
-    match tables.iter_mut().find(|table| table.0 == tag) {
-        Some(table) => table.1 = rest.to_vec(),
-        None => tables.push((tag, rest.to_vec())),
-    }
-    (crate::fixture::sfnt(&mut tables), 0)
 }
 
-/// `data` as a TrueType program embedded ([`crate::embed`]), as [`embedded`] reads it:
-/// opened, or refused, saying why. Opened: its widths whole thousandths, none past its
-/// glyphs, and its heights finite. A fixed text, the input's last [`TAIL`] bytes as
-/// text and the first characters its `cmap` maps drawn in it: each character its
-/// glyph's code, or, where it has none, refused where it is, nothing of the text kept,
-/// and what's after it drawn on; the glyphs kept the same whatever order the texts are
-/// drawn in. The font of what's drawn written under each choice of
-/// [`Options`](crate::embed::Options), each twice the same, and refused only where the
-/// program's licence restricts it and the right isn't given, as every glyph of a
-/// program opened is cut: the right changing nothing else, a `/CIDSet` one more object
-/// and nothing else, and a program whose licence asks to be embedded whole the same cut
-/// or not. Each font written read back by [`Font::read`] with no fault: each glyph's
-/// width the program's, and its text the one the [`Glyphs`](crate::embed::Glyphs)
-/// kept, so each string's text its glyphs'; with `programs`, its program read, and
-/// each glyph's box the same cut as whole, and as the program given reads it, where it
-/// reads one. Then the glyph the input's third and fourth bytes name drawn too, its
-/// text the tail: refused where it's past the program's glyphs, else read back so. How
-/// many fonts were written and read back.
+/// How many glyphs cff-font reads `cff`, a `CFF ` table, to hold, its first font's,
+/// and the units an em its `FontMatrix` draws them at
+/// ([`scale`](crate::embed::cff::scale)), within OpenType's 16 to 16,384, for the
+/// program made to fit it ([`embedded`]): one glyph where it reads none, and 1,000
+/// units where it isn't drawn at one scale within that range.
+#[cfg(feature = "embed")]
+fn cff_shape(cff: &[u8]) -> (u16, u16) {
+    let mut budget = cff_font::Budget::default();
+    let Ok(set) = cff_font::FontSet::read(cff, &mut budget, ()) else {
+        return (1, 1000);
+    };
+    let Ok(font) = set.font(0, &mut budget, ()) else {
+        return (1, 1000);
+    };
+    let glyphs = u16::try_from(font.glyph_count()).unwrap_or(u16::MAX);
+    let units = crate::embed::cff::scale(&font)
+        .map(|scale| (1.0 / scale).round())
+        .filter(|units| (16.0..=16_384.0).contains(units))
+        .map_or(1000, |units| units as u16);
+    font.release(&mut budget);
+    (glyphs, units)
+}
+
+/// `data` as a TrueType or CFF-outline OpenType program embedded ([`crate::embed`]), as
+/// [`embedded`] reads it: opened within the [`bounds`] its first byte says, or refused,
+/// saying why, the memory opening held given back, and its work, where it ran out,
+/// what the budget charged ([`as_charged`]). Opened: a TrueType program's opening spending
+/// nothing; its widths whole thousandths, none past its glyphs, and its heights
+/// finite. A fixed text, the input's last [`TAIL`] bytes as text and the first
+/// characters its `cmap` maps drawn in it: each character its glyph's code, or, where
+/// it has none, refused where it is, nothing of the text kept, and what's after it
+/// drawn on; the glyphs kept the same whatever order the texts are drawn in.
+///
+/// The font of what's drawn written under each choice of
+/// [`Options`](crate::embed::Options), each within a fresh budget of the same bounds,
+/// and refused only where the program's licence restricts it and the right isn't
+/// given, as every glyph of a program opened is cut, or, for a CFF program, where a
+/// cut is past the bytes a stream may be and they're less than the memory, refused
+/// alone, or where a cut written whole, as a cut would hold a charstring too long,
+/// runs out of the work after it: what's spent by each no more than opening spent, the
+/// whole program's cut the same, but for a cut written whole so, which is the whole's,
+/// and spends opening's and no more again; and the stream written charged to the
+/// memory ([`fresh`]). Within the default bounds, each the same, but the stream
+/// refused alone written, as long as it was refused for, and the work run out
+/// written.
+/// Within what opening left of its budget, the font written as within a fresh one, or
+/// refused for the work alone, where opening's and the write's are past the bounds'.
+/// The right changing nothing else, a `/CIDSet` one more object and nothing else, and
+/// a program whose licence asks to be embedded whole the same cut or not.
+///
+/// Each font written read back by [`Font::read`] with no fault, as a CFF program read
+/// with one isn't opened: each glyph's width the program's, and its text the one the
+/// [`Glyphs`](crate::embed::Glyphs) kept, so each string's text its glyphs'; with
+/// `programs`, its program read, and each glyph's box the same cut as whole, and as the
+/// program given reads it, where it reads one ([`given`]). Then the glyph the input's
+/// third and fourth bytes name drawn too, its text the tail: refused where it's past
+/// the program's glyphs, else written within a fresh budget and read back so. How many
+/// fonts were written and read back.
 ///
 /// # Errors
 ///
 /// Why the program wasn't opened.
 #[cfg(feature = "embed")]
 pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
-    use crate::embed::{Error as Refused, Glyphs, Level, Options, Program, write};
+    use crate::embed::{Error as Refused, Glyphs, Kind, Level, Options, Program, write_within};
+    use pdf_objects::limits::BudgetExhausted;
 
     let (bytes, index) = embedded(data);
-    let program = match Program::open(bytes, index) {
+    let bounds = bounds(data);
+    let mut budget = bounds.budget();
+    let opened = Program::open_within(bytes, index, &mut budget);
+    assert_eq!(budget.memory_used(), 0, "what opening held, given back");
+    let program = match opened {
         Ok(program) => program,
         Err(error) => {
             assert!(!error.to_string().is_empty());
+            as_charged(&error, &budget, &bounds);
             return Err(error);
         }
     };
+    let cff = program.outlines != Kind::TrueType;
+    let opening = budget.work_used();
+    assert!(
+        cff || opening == 0,
+        "a TrueType program's opening spends nothing"
+    );
     let count = program.glyph_count();
     assert!(count > 0);
     for glyph in [0, 1, count - 1, count, u16::MAX] {
@@ -1300,21 +1496,23 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
         whole: bits & 2 != 0,
         licensed: bits & 4 != 0,
     };
-    let fonts: [Result<Vec<Object>, Refused>; 8] = std::array::from_fn(|bits| {
+    let written: [(Result<Vec<Object>, Refused>, u64); 8] = std::array::from_fn(|bits| {
         let options = options(bits);
-        let written = write(&program, &glyphs, &options);
-        assert_eq!(write(&program, &glyphs, &options), written, "{options:?}");
+        let (written, work) = fresh(&program, &glyphs, &options, &bounds, opening);
         assert_eq!(embedding.allows(&options), !restricted || options.licensed);
         match &written {
             Err(Refused::Restricted(refused)) => {
                 assert!(restricted && !options.licensed, "{options:?}");
                 assert_eq!(*refused, embedding);
             }
-            Err(other) => panic!("{options:?}: {other:?}"),
+            Err(Refused::Glyph { .. }) => panic!("{options:?}: {written:?}"),
+            Err(_) => {}
             Ok(_) => assert!(!restricted || options.licensed, "{options:?}"),
         }
-        written
+        (written, work)
     });
+    let works = written.each_ref().map(|(_, work)| *work);
+    let fonts = written.map(|(font, _)| font);
     for bits in 0..8 {
         // The right to embed a restricted program changes nothing else.
         if bits & 4 == 0 && !matches!(fonts[bits], Err(Refused::Restricted(_))) {
@@ -1330,6 +1528,24 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
                 (Ok(without), Ok(with)) => with_cid_set(without, with),
                 (without, with) => assert_eq!(without.as_ref().err(), with.as_ref().err()),
             }
+        }
+    }
+    // Within what opening left of its budget, as within a fresh one, or refused for
+    // the work alone, where opening's and the write's are past the bounds': the memory
+    // opening held it gave back.
+    let left = write_within(&program, &glyphs, &options(0), &mut budget);
+    let past = opening + works[0] > bounds.work;
+    match &left {
+        Err(error @ Refused::Budget(BudgetExhausted::Work { .. })) => {
+            assert!(cff && past, "{error:?}");
+            as_charged(error, &budget, &bounds);
+            assert_eq!(budget.memory_used(), 0);
+        }
+        _ => {
+            assert!(!past, "{left:?}");
+            assert_eq!(left, fonts[0]);
+            assert_eq!(budget.work_used(), opening + works[0]);
+            assert_eq!(budget.memory_used(), left.as_deref().map_or(0, file_bytes));
         }
     }
 
@@ -1348,8 +1564,8 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
         }
         read += 1;
     }
-    // Each glyph's box the same cut as whole, with `programs`: the subsetter's glyphs
-    // the program's, by the reader's own outlines. Without, neither has one.
+    // Each glyph's box the same cut as whole, with `programs`: the cut's glyphs the
+    // program's, by the reader's own outlines. Without, neither has one.
     if let [Some(cut), Some(whole)] = &cut_and_whole {
         for &glyph in glyphs.texts.keys() {
             let code = u32::from(glyph);
@@ -1382,7 +1598,7 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
         licensed: true,
         ..Options::default()
     };
-    let written = write(&program, &glyphs, &right);
+    let (written, _) = fresh(&program, &glyphs, &right, &bounds, opening);
     match &written {
         _ if named >= count => {
             let (&glyph, _) = glyphs.texts.last_key_value().unwrap();
@@ -1392,29 +1608,186 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
             read_back(&program, &glyphs, &strings, objects);
             read += 1;
         }
-        Err(other) => panic!("glyph {named}: {other:?}"),
+        Err(Refused::Restricted(_) | Refused::Glyph { .. }) => panic!("{written:?}"),
+        Err(_) => {}
     }
     Ok(read)
 }
 
-/// The font `written`, `program` written whole, is with its `/FontFile2` the program as
-/// it's given, read: none where it's face `index` of a collection, or its `loca`'s
-/// format is one read-fonts, and so this crate's reader, reads otherwise than the
-/// subsetter and FreeType (any but 0 or 1), or a composite of it has a component
-/// flagged for a 24-bit glyph ([`wide_component`]), as then it's the cut that's read as
-/// they read it.
+/// `glyphs` of `program`, which opening within `bounds` took `opening` of their work
+/// for, written as `options` say within a fresh budget of `bounds` ([`embed`]): refused
+/// before anything is spent where the program's licence restricts it, or a glyph is
+/// past its glyphs; else, for a CFF program but one whose licence asks it to be
+/// embedded whole, whose whole cut opening held to them, where the cut is past the
+/// bytes a stream may be, where they're less than the memory, refused alone, the work
+/// of finding it so spent, or, where a cut written whole as it would hold a charstring
+/// too long runs
+/// out of work, which only twice opening's can; and for nothing else. The work spent
+/// no more than opening's, the whole program's cut opening's itself, and a cut's
+/// written whole so more than opening's, no more than twice it, and the whole's
+/// written; and the stream written charged to the memory, a TrueType program's
+/// nothing. Within the default bounds, the same, but for the stream refused alone and
+/// the work run out, written, the stream as long as it was refused for. What was
+/// written, and the work it took.
+#[cfg(feature = "embed")]
+fn fresh(
+    program: &crate::embed::Program,
+    glyphs: &crate::embed::Glyphs,
+    options: &crate::embed::Options,
+    bounds: &Bounds,
+    opening: u64,
+) -> (Result<Vec<Object>, crate::embed::Error>, u64) {
+    use crate::embed::{Error as Refused, Kind, Options, write, write_within};
+    use pdf_objects::limits::BudgetExhausted;
+
+    let cff = program.outlines != Kind::TrueType;
+    let whole = options.whole || !program.embedding().subsetting;
+    let mut budget = bounds.budget();
+    let written = write_within(program, glyphs, options, &mut budget);
+    let work = budget.work_used();
+    // A cut written whole as it was too long: the only write that spends more.
+    let written_whole = work > opening;
+    assert!(
+        !written_whole || cff && !whole && work <= opening.saturating_mul(2),
+        "{options:?}: a cut's work {work}, the whole's {opening}"
+    );
+    match &written {
+        Ok(objects) => {
+            assert_eq!(budget.memory_used(), file_bytes(objects), "{options:?}");
+            assert!(
+                !whole || work == opening,
+                "{options:?}: {work} of {opening}"
+            );
+            if written_whole {
+                let as_whole = Options {
+                    whole: true,
+                    ..*options
+                };
+                assert_eq!(write(program, glyphs, &as_whole).as_ref(), Ok(objects));
+            }
+        }
+        Err(Refused::Restricted(_) | Refused::Glyph { .. }) => assert_eq!(work, 0),
+        // Not of a program whose licence asks it to be embedded whole, whose whole cut
+        // opening held to the stream.
+        Err(error @ Refused::Limit { limit, .. }) if cff && program.embedding().subsetting => {
+            assert!(
+                *limit == bounds.stream_bytes && *limit < bounds.memory,
+                "{error:?}"
+            );
+            as_charged(error, &budget, bounds);
+            assert_eq!(budget.memory_used(), 0);
+        }
+        Err(error @ Refused::Budget(BudgetExhausted::Work { .. }))
+            if cff && !whole && opening.saturating_mul(2) > bounds.work =>
+        {
+            as_charged(error, &budget, bounds);
+            assert_eq!(budget.memory_used(), 0);
+        }
+        Err(other) => panic!("{options:?}: {other:?}"),
+    }
+    let within_default = write(program, glyphs, options);
+    match (&written, &within_default) {
+        (Err(Refused::Limit { bytes, .. }), Ok(objects)) => {
+            assert_eq!(file_bytes(objects), *bytes, "{options:?}");
+        }
+        (Err(Refused::Budget(_)), Ok(_)) => {}
+        _ => assert_eq!(within_default, written, "{options:?}"),
+    }
+    (written, work)
+}
+
+/// How many bytes a font written charges to the memory: its `/FontFile3`'s, a CFF
+/// program's cut; a TrueType program's charge none.
+#[cfg(feature = "embed")]
+fn file_bytes(objects: &[Object]) -> usize {
+    let file = objects[3]
+        .as_stream()
+        .expect("a font's program is a stream");
+    match file.dict.get("Subtype").and_then(Object::as_name) {
+        Some(b"CIDFontType0C") => file.data.bytes().map_or(0, |data| data.len()),
+        _ => 0,
+    }
+}
+
+/// `error`, why a program wasn't opened or written within `budget` of `bounds`, holds
+/// what the budget says ([`embed`]): its work run out where what was spent and what
+/// was asked for pass the bounds', what was spent what the budget was charged; its
+/// memory where what was held and what was asked for pass the bounds'; a program cut
+/// past what a stream may be, or a CFF may place, by as much as it says.
+#[cfg(feature = "embed")]
+fn as_charged(error: &crate::embed::Error, budget: &Budget, bounds: &Bounds) {
+    use crate::embed::Error as Refused;
+    use pdf_objects::limits::BudgetExhausted;
+
+    match *error {
+        Refused::Budget(BudgetExhausted::Work {
+            used,
+            requested,
+            limit,
+        }) => {
+            assert_eq!(
+                (used, limit),
+                (budget.work_used(), bounds.work),
+                "{error:?}"
+            );
+            assert!(used.saturating_add(requested) > limit, "{error:?}");
+        }
+        Refused::Budget(BudgetExhausted::Memory {
+            used,
+            requested,
+            limit,
+        }) => {
+            assert_eq!(limit, bounds.memory, "{error:?}");
+            assert!(used.saturating_add(requested) > limit, "{error:?}");
+        }
+        Refused::Limit { bytes, limit } => {
+            assert!(bytes > limit, "{error:?}");
+            assert!(limit == bounds.stream_bytes || limit == cff_font::OUTPUT_BYTES);
+        }
+        _ => assert!(budget.work_used() <= bounds.work),
+    }
+}
+
+/// The font `written`, `program` written whole, is with its program as it's given,
+/// read: a TrueType program's as `/FontFile2`, a CFF one's as `/FontFile3` of subtype
+/// `/OpenType`, its CIDs its glyphs' numbers. None where it's face `index` of a
+/// collection, where a CFF program's is a CIDFont's, whose CIDs aren't its glyphs'
+/// numbers, or where a TrueType program's `loca`'s format is one read-fonts, and so
+/// this crate's reader, reads otherwise than the subsetter and FreeType (any but 0 or
+/// 1), or a composite of it has a component flagged for a 24-bit glyph
+/// ([`wide_component`]), as then it's the cut that's read as they read it.
 #[cfg(all(feature = "embed", feature = "programs"))]
 fn given(program: &crate::embed::Program, index: u32, written: &[Object]) -> Option<Font> {
+    use crate::embed::Kind;
     use skrifa::raw::{FontRef, TableProvider};
 
-    let font = FontRef::new(&program.data).ok()?;
-    let format = font.head().ok()?.index_to_loc_format();
-    if index != 0 || !matches!(format, 0 | 1) || wide_component(&font) {
+    if index != 0 {
         return None;
     }
+    let data = program.data.to_vec();
+    let file = match program.outlines {
+        Kind::TrueType => {
+            let font = FontRef::new(&program.data).ok()?;
+            let format = font.head().ok()?.index_to_loc_format();
+            if !matches!(format, 0 | 1) || wide_component(&font) {
+                return None;
+            }
+            Stream::new(dict! { "Length1" => data.len() as i64 }, data)
+        }
+        Kind::Cff { .. } => {
+            let table = program.outlines.cff(&program.data)?;
+            let mut budget = cff_font::Budget::default();
+            let set = cff_font::FontSet::read(table, &mut budget, ()).ok()?;
+            let font = set.font(0, &mut budget, ()).ok()?;
+            let cid = font.is_cid();
+            font.release(&mut budget);
+            if cid {
+                return None;
+            }
+            Stream::new(dict! { "Subtype" => Object::name("OpenType") }, data)
+        }
+    };
     let mut objects = written.to_vec();
-    let length = program.data.len() as i64;
-    let file = Stream::new(dict! { "Length1" => length }, program.data.to_vec());
     objects[3] = Object::from(file);
     let objects = numbered(&objects);
     let dict = objects[&ObjectId::new(1, 0)].as_dict()?;
@@ -1590,6 +1963,483 @@ fn read_back(
     };
     assert_eq!(font.program(), read);
     font
+}
+
+/// The work a CFF program is opened within as an input's last byte picks
+/// ([`keys_bounds`]): 2^20 units, far more than the programs built by hand take, each
+/// under 1,500, the most a draw probe of 50 glyphs; 2,048, which opens each of them;
+/// 512, which opens some; and 256, which opens none.
+#[cfg(feature = "programs")]
+const KEYS_WORKS: [u64; 4] = [1 << 20, 1 << 11, 1 << 9, 1 << 8];
+
+/// The memory a CFF program is opened within as an input's last byte picks
+/// ([`keys_bounds`]): a MiB; 512 KiB, which opens each of the programs built by hand,
+/// the most some 257 KiB, a bare CIDFont's table of CIDs to 65,535, the others under
+/// 28 KiB; 4 KiB, which opens some; and 1 KiB, which opens none.
+#[cfg(feature = "programs")]
+const KEYS_MEMORIES: [usize; 4] = [1 << 20, 1 << 19, 1 << 12, 1 << 10];
+
+/// The most a CFF program is opened within by [`cff_keys`], first: the default bounds
+/// but 2^20 units of work and 64 MiB of memory, which each program built by hand opens
+/// well within, and a font of 65,535 glyphs ([`seac_cff_program`]) doesn't, some 1.4
+/// million units. A program refused past them is opened within the small bounds alone
+/// ([`keys_bounds`]), its other promises left, so that an input's time is bounded
+/// however large it is, where within the default bounds' 2^30 units it could be many
+/// seconds.
+///
+/// [`seac_cff_program`]: crate::fixture::seac_cff_program
+#[cfg(feature = "programs")]
+const KEYS_MOST: Bounds = Bounds::DEFAULT.with_work(1 << 20).with_memory(1 << 26);
+
+/// The small bounds a CFF program is opened within ([`cff_keys`]) as `mode`, an input's
+/// last byte, picks: its two lowest bits the work ([`KEYS_WORKS`]) and the two above
+/// them the memory ([`KEYS_MEMORIES`]), each the first the most.
+#[cfg(feature = "programs")]
+fn keys_bounds(mode: u8) -> Bounds {
+    let level = |shift: u8| usize::from((mode >> shift) & 3);
+    Bounds::DEFAULT
+        .with_work(KEYS_WORKS[level(0)])
+        .with_memory(KEYS_MEMORIES[level(2)])
+}
+
+/// How many of a CFF program's glyphs [`cff_keys`] draws, its first: a bare CIDFont's
+/// by their CIDs, any other program's by their numbers. Each costs no more than its
+/// fuel, so a run's time is bounded however many glyphs a program has.
+#[cfg(feature = "programs")]
+const DRAWN_GLYPHS: u32 = 16;
+
+/// The fuel a CFF program's glyphs are drawn within as an input's last byte picks
+/// ([`draw_caps`]), beside the fuel the program's own glyphs have
+/// ([`FONT_FUEL`](crate::limits::FONT_FUEL), [`GLYPH_FUEL`](crate::limits::GLYPH_FUEL)):
+/// 1,024 units and 64, each of which draws all but a few glyphs of the programs built
+/// by hand; 16, which draws some; and 1, which draws none.
+#[cfg(feature = "programs")]
+const DRAW_FUELS: [usize; 4] = [1 << 10, 1 << 6, 1 << 4, 1];
+
+/// The most path commands an outline of a glyph drawn within a small fuel keeps, as
+/// an input's last byte picks ([`draw_caps`]): the crate's own
+/// ([`OUTLINE_COMMANDS`]); 64, which keeps all but a few outlines of the programs
+/// built by hand; 4, one fewer than a rectangle's five, which keeps some; and none,
+/// which keeps only an outline of no command.
+#[cfg(feature = "programs")]
+const DRAW_COMMANDS: [usize; 4] = [OUTLINE_COMMANDS, 1 << 6, 1 << 2, 0];
+
+/// The small fuel a CFF program's glyphs are drawn within ([`cff_keys`]) and the most
+/// path commands an outline of one then keeps, as `mode`, an input's last byte, picks:
+/// its bits 4 and 5 the fuel ([`DRAW_FUELS`]) and the two above them the commands
+/// ([`DRAW_COMMANDS`]), each the first the most.
+#[cfg(feature = "programs")]
+fn draw_caps(mode: u8) -> (usize, usize) {
+    let level = |shift: u8| usize::from((mode >> shift) & 3);
+    (DRAW_FUELS[level(4)], DRAW_COMMANDS[level(6)])
+}
+
+/// What drawing a program's glyphs came to ([`drawn_alike`]), counted a glyph: those
+/// whose outline was drawn within the program's own fuel, `whole`; of those, the ones
+/// drawn the same within a small fuel and its commands, `within`, the ones whose
+/// charstring was past the small fuel, `short`, and the ones whose charstring was
+/// within it and whose outline was past the commands it may keep, `capped`.
+#[cfg(feature = "programs")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Draws {
+    whole: usize,
+    within: usize,
+    short: usize,
+    capped: usize,
+}
+
+/// `data` as a CFF program, its keys read as it's opened ([`Face::open`]) and its
+/// first glyphs drawn: bare, and as the `CFF ` table of an OpenType font of four
+/// glyphs around it, with no `cmap` ([`opentype`](crate::fixture::opentype)), each
+/// within the body's most ([`KEYS_MOST`]) and within the small bounds its last byte
+/// picks ([`keys_bounds`]), its glyphs within their own fuel and within the small
+/// fuel and commands that byte picks ([`draw_caps`]), every promise held
+/// ([`a_cff_program`]). Bytes whose first isn't a CFF's major version, 1, are neither,
+/// and are opened only where they're an OpenType font, as its own program. How many of
+/// its programs opened within the small bounds.
+#[cfg(feature = "programs")]
+pub fn cff_keys(data: &[u8]) -> usize {
+    let mode = data.last().copied().unwrap_or(0);
+    let (small, caps) = ([keys_bounds(mode)], [draw_caps(mode)]);
+    let opened = keys_within(data, &small, &caps, &mut Draws::default());
+    opened
+        .iter()
+        .flatten()
+        .filter(|opened| opened.is_ok())
+        .count()
+}
+
+/// [`cff_keys`] within each of `smalls`, its glyphs drawn within each of `caps`: what
+/// each of `data`'s programs came to within each of `smalls`, and what drawing their
+/// glyphs came to, added to `draws`.
+#[cfg(feature = "programs")]
+fn keys_within(
+    data: &[u8],
+    smalls: &[Bounds],
+    caps: &[(usize, usize)],
+    draws: &mut Draws,
+) -> Vec<Vec<Result<(), Refusal>>> {
+    if data.first() != Some(&1) {
+        return match data.starts_with(b"OTTO") || data.starts_with(b"ttcf") {
+            true => vec![a_cff_program(data, smalls, caps, draws)],
+            false => Vec::new(),
+        };
+    }
+    let of = OpenType {
+        post_names: false,
+        cmap: false,
+    };
+    let otto = crate::fixture::opentype(data.to_vec(), of);
+    vec![
+        a_cff_program(data, smalls, caps, draws),
+        a_cff_program(&otto, smalls, caps, draws),
+    ]
+}
+
+/// `program` opened as a font's program ([`Face::open`]), every promise held. It never
+/// panics. Within any bounds it spends no more than they hold; refused, it holds no
+/// memory, and refused for the work, it has spent all of it ([`opened`]). Within each
+/// of `smalls` it opens as within [`KEYS_MOST`], charged the same, or is refused as it
+/// was there, charged the same, or for the budget. Past [`KEYS_MOST`], that's all;
+/// within it, read as a font's `/FontFile3`, it's read the same with a sink and with
+/// none, and as it was opened, told so ([`told_alike`]). Opened as a CFF program, its
+/// keys are what cff-font reads of it ([`as_its_font`]); within the work it spent it
+/// opens the same, charged the same, and a unit short it's refused for the work; and a
+/// byte short of the memory its keys hold, it's refused for the memory; and its first
+/// glyphs are drawn, the same by it and by itself opened again, and within each of
+/// `caps` the same or past them ([`drawn_alike`]), counted in `draws`. What it came to
+/// within each of `smalls`.
+#[cfg(feature = "programs")]
+fn a_cff_program(
+    program: &[u8],
+    smalls: &[Bounds],
+    caps: &[(usize, usize)],
+    draws: &mut Draws,
+) -> Vec<Result<(), Refusal>> {
+    let (face, used) = opened(program, KEYS_MOST);
+    let past = matches!(face, Err(Refusal::Capped | Refusal::Budget(_)));
+    if !past {
+        told_alike(program, &face);
+    }
+    let mut came = Vec::new();
+    for &small in smalls {
+        let (under, under_used) = opened(program, small);
+        match (&face, &under) {
+            (_, Err(Refusal::Capped | Refusal::Budget(_))) => {}
+            (Ok(_), Ok(_)) => {
+                assert_eq!(seen_of(&under), seen_of(&face));
+                assert_eq!(under_used, used);
+            }
+            (Err(refused), Err(Refusal::Malformed)) => {
+                assert_eq!(*refused, Refusal::Malformed);
+                assert_eq!(under_used, used);
+            }
+            _ => panic!(
+                "within {small:?}, {:?}, where it was {:?}",
+                under.as_ref().err(),
+                face.as_ref().err()
+            ),
+        }
+        came.push(under.map(|_| ()));
+    }
+    let Some((keys, cff)) = face.as_ref().ok().and_then(Face::keys) else {
+        return came;
+    };
+    let seen = keys.seen();
+    as_its_font(&seen, cff, face.as_ref().is_ok_and(|face| !face.is_sfnt()));
+    let (memory, work) = used;
+    assert!(memory > 0 && work > 0, "{used:?}");
+    let (just, just_used) = opened(program, Bounds::DEFAULT.with_work(work));
+    assert_eq!((seen_of(&just), just_used), (Some(seen), used));
+    let (short, _) = opened(program, Bounds::DEFAULT.with_work(work - 1));
+    assert_eq!(short.as_ref().err(), Some(&Refusal::Capped));
+    let (less, _) = opened(program, Bounds::DEFAULT.with_memory(memory - 1));
+    let less = less.as_ref().err();
+    assert!(
+        matches!(
+            less,
+            Some(Refusal::Budget(
+                pdf_objects::limits::BudgetExhausted::Memory { .. }
+            ))
+        ),
+        "{less:?}"
+    );
+    if let (Ok(face), Ok(again)) = (face, just) {
+        drawn_alike(program, face, again, caps, draws);
+    }
+    came
+}
+
+/// The first glyphs ([`DRAWN_GLYPHS`]) of `program`, a CFF program that opened as `face` and
+/// again as `again`, drawn, each by its box and by its unhinted outline, as a
+/// CIDFont's with no `/CIDToGIDMap` draws them ([`Font::char_box`],
+/// [`Font::outline_unhinted`]). It never panics. Within the fuel its own glyphs have,
+/// each draws the same by `face` and by `again` ([`drew`]). Within each of `caps`, a
+/// small fuel and the most commands an outline keeps, a glyph's box and its cost are
+/// what they were within its own fuel wherever its charstring was within the small
+/// one, and past it the glyph cost more within its own, or nothing where it fails
+/// there; and its outline is what it was within its own fuel, or past its budget.
+/// What each glyph drawn within its own fuel came to within each of `caps` is added
+/// to `draws`.
+#[cfg(feature = "programs")]
+fn drawn_alike(
+    program: &[u8],
+    face: Face,
+    again: Face,
+    caps: &[(usize, usize)],
+    draws: &mut Draws,
+) {
+    let fuel_within = |face: &Face, caps: &Caps| {
+        let glyphs = (face.keys()).map_or(1, |(keys, _)| keys.charstrings().glyphs().max(1));
+        (caps.glyph_fuel).max(caps.font_fuel / glyphs as usize)
+    };
+    let fuel = fuel_within(&face, &Caps::DEFAULT);
+    let whole = drew(face, fuel, OUTLINE_COMMANDS);
+    assert_eq!(drew(again, fuel, OUTLINE_COMMANDS), whole);
+    for &(small, commands) in caps {
+        let caps = Caps {
+            font_fuel: small,
+            glyph_fuel: small,
+            outline_commands: commands,
+            ..Caps::DEFAULT
+        };
+        let (under, _) = opened_under(program, KEYS_MOST, &caps);
+        let under = under.expect("it opens under any fuel, which only a drawing spends");
+        assert_eq!(fuel_within(&under, &caps), small);
+        let under = drew(under, small, commands);
+        for (cid, (under, whole)) in under.iter().zip(&whole).enumerate() {
+            let (found, cost, outcome, verbs) = under;
+            let short = found.is_none() && *cost == small;
+            match short {
+                false => assert_eq!((found, cost), (&whole.0, &whole.1), "CID {cid}"),
+                true => assert!(whole.1 == 0 || whole.1 > small, "CID {cid}: {whole:?}"),
+            }
+            match outcome {
+                OutlineOutcome::BudgetExceeded => {}
+                _ => assert_eq!((outcome, verbs), (&whole.2, &whole.3), "CID {cid}"),
+            }
+            if whole.2 == OutlineOutcome::Drawn {
+                draws.whole += 1;
+                match (outcome, short) {
+                    (OutlineOutcome::BudgetExceeded, true) => draws.short += 1,
+                    (OutlineOutcome::BudgetExceeded, false) => draws.capped += 1,
+                    _ => draws.within += 1,
+                }
+            }
+        }
+    }
+}
+
+/// What drawing a glyph came to: its box, what drawing that cost, and its unhinted
+/// outline's outcome and verbs.
+#[cfg(feature = "programs")]
+type Drew = (Option<GlyphBox>, usize, OutlineOutcome, Vec<OutlineVerb>);
+
+/// The first glyphs ([`DRAWN_GLYPHS`]) of `face`, a CFF program whose glyphs have `fuel` and
+/// whose outlines keep at most `commands` path commands, as the constants it was
+/// opened under have them ([`Caps`]), each drawn by its box and by
+/// its unhinted outline. A box costs no more than the fuel. An outline that's drawn
+/// has no more verbs than the commands it may keep, and its glyph has a box wherever
+/// the face's boxes are PDFium's; one that isn't has none; and one past its budget is
+/// of a glyph whose box was past the fuel, all of it spent, or whose box cost more
+/// than the commands, each a unit of it. Asked again, each is the same, from what the
+/// face keeps.
+#[cfg(feature = "programs")]
+fn drew(face: Face, fuel: usize, commands: usize) -> Vec<Drew> {
+    let exact = face.exact();
+    let glyphs = CidGlyphs::new(face, None);
+    let draw = |cid: u32| -> Drew {
+        let (_, found, cost) = glyphs.drawn(cid);
+        assert_eq!(glyphs.char_box(cid), found);
+        let mut verbs = Vec::new();
+        let outcome = glyphs.outline_status(cid, None, &mut verbs);
+        (found, cost, outcome, verbs)
+    };
+    let all: Vec<Drew> = (0..DRAWN_GLYPHS).map(draw).collect();
+    for (cid, drew) in (0..DRAWN_GLYPHS).zip(&all) {
+        let (found, cost, outcome, verbs) = drew;
+        assert!(*cost <= fuel, "CID {cid}: {cost} of {fuel}");
+        match outcome {
+            OutlineOutcome::Drawn => {
+                assert!(verbs.len() <= commands, "CID {cid}: {}", verbs.len());
+                assert!(found.is_some() || !exact, "CID {cid}");
+            }
+            OutlineOutcome::BudgetExceeded => {
+                assert!(verbs.is_empty(), "CID {cid}");
+                let past = (found.is_none() && *cost == fuel) || *cost > commands;
+                assert!(past || !exact, "CID {cid}: {found:?} {cost}");
+            }
+            _ => assert!(verbs.is_empty(), "CID {cid}"),
+        }
+        assert_eq!(draw(cid), *drew, "CID {cid}");
+    }
+    all
+}
+
+/// `program` opened within `bounds` ([`Face::open`]), and what it spent of them, its
+/// memory and its work: no more than they hold; refused, none of the memory, and
+/// refused for the work, all of it.
+#[cfg(feature = "programs")]
+fn opened(program: &[u8], bounds: Bounds) -> (Result<Face, Refusal>, (usize, u64)) {
+    opened_under(program, bounds, &Caps::DEFAULT)
+}
+
+/// [`opened`], under `caps`.
+#[cfg(feature = "programs")]
+fn opened_under(
+    program: &[u8],
+    bounds: Bounds,
+    caps: &Caps,
+) -> (Result<Face, Refusal>, (usize, u64)) {
+    let mut budget = bounds.budget();
+    let face = Face::open(program.to_vec(), b"Fix", caps, &mut budget);
+    let used = spent(&budget);
+    assert!(used.0 <= bounds.memory && used.1 <= bounds.work, "{used:?}");
+    match &face {
+        Ok(_) => {}
+        Err(Refusal::Capped) => assert_eq!(used, (0, bounds.work)),
+        Err(refused) => assert_eq!(used.0, 0, "{refused:?}"),
+    }
+    (face, used)
+}
+
+/// What `face`'s keys hold, where it opened as a CFF program.
+#[cfg(feature = "programs")]
+fn seen_of(face: &Result<Face, Refusal>) -> Option<Seen<'_>> {
+    let (keys, _) = face.as_ref().ok()?.keys()?;
+    Some(keys.seen())
+}
+
+/// `program` as a symbolic simple font's `/FontFile3`, read within the default bounds
+/// with a sink and with none: the same font, charged the same, its cost what's charged
+/// to the memory; or the same error, nothing charged. Its program is read where `face`,
+/// its opening alone, opened, and refused as that was; `ProgramDeparture` is told once
+/// where the face departs, and never else.
+#[cfg(feature = "programs")]
+fn told_alike(program: &[u8], face: &Result<Face, Refusal>) {
+    let font = dict! {
+        "Subtype" => Object::name("Type1"), "BaseFont" => Object::name("Fix"),
+        "FontDescriptor" => dict! { "Flags" => 4, "FontFile3" => Object::reference(5) },
+    };
+    let stream = Stream::new(dict! {}, program.to_vec());
+    let objects = BTreeMap::from([
+        (ObjectId::new(1, 0), Object::from(font)),
+        (ObjectId::new(5, 0), Object::from(stream)),
+    ]);
+    let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
+    let (mut quiet, mut heard) = (Budget::default(), Budget::default());
+    let unheard = Font::read(Map(&objects), dict, Rules::Pdfium, &mut quiet, &mut ());
+    let mut told: Vec<(Place, Fault)> = Vec::new();
+    let read = Font::read(Map(&objects), dict, Rules::Pdfium, &mut heard, &mut told);
+    assert_eq!(said(&read), said(&unheard));
+    assert_eq!(spent(&heard), spent(&quiet));
+    match &read {
+        Ok(font) => assert_eq!(heard.memory_used(), font.cost()),
+        Err(_) => assert_eq!(spent(&heard), (0, 0)),
+    }
+    let program = read.as_ref().map(Font::program);
+    match face {
+        Ok(_) => assert_eq!(program, Ok(crate::FontProgram::Read)),
+        Err(Refusal::Malformed) => assert_eq!(program, Ok(crate::FontProgram::Malformed)),
+        Err(Refusal::Capped) => assert_eq!(program, Ok(crate::FontProgram::Capped)),
+        Err(Refusal::Budget(_)) => assert!(matches!(program, Err(Error::Budget(_)))),
+    }
+    let departs = told.iter().filter(|(_, f)| *f == Fault::ProgramDeparture);
+    let departs = departs.count();
+    assert_eq!(departs, usize::from(face.as_ref().is_ok_and(Face::departs)));
+}
+
+/// `seen`, the keys read of `cff` (bare where `bare` says), against cff-font's own
+/// reading of it as PDFium's, within the default bounds: a CIDFont where that is one,
+/// departing where it told a fault; each glyph's name its glyph's, a standard string or
+/// one within `cff`, a name-keyed glyph's by its SID and a CIDFont's by its CID read as
+/// one, but a bare CIDFont's, which have none; an encoding's charmap for a name-keyed
+/// font alone, where PDFium makes one, its ID Adobe's for it and each code's glyph
+/// cff-font's; a bare CIDFont's table of CIDs, each its first glyph,
+/// and none else; each Standard Encoding code's component the first glyph named by
+/// its SID, a CIDFont's given it as a CID; and every code's, CID's and component's
+/// glyph one the font has.
+#[cfg(feature = "programs")]
+fn as_its_font(seen: &Seen<'_>, cff: &[u8], bare: bool) {
+    use cff_font::{FontSet, Reading, Sid};
+    let mut within = cff_font::Budget::new(crate::cff::limits(&Budget::default()));
+    let mut first = None;
+    let set = FontSet::read(cff, &mut within, &mut first).expect("its keys were read");
+    let font = set.font_as(0, Reading::Pdfium, &mut within, &mut first);
+    let font = font.expect("its keys were read");
+    let (charset, glyphs) = (font.charset(), font.glyph_count());
+    assert_eq!(seen.keyed, font.is_cid());
+    assert_eq!(seen.departs, first.is_some());
+    let by_cid = bare && seen.keyed;
+    let name = |gid: u16| match (by_cid, seen.keyed) {
+        (true, _) => None,
+        (false, true) => font.string(Sid::new(charset.cid(gid)?)),
+        (false, false) => font.glyph_name(gid),
+    };
+    let gids = 0..u16::try_from(glyphs).unwrap_or(u16::MAX);
+    let named: Vec<(u32, &[u8])> = gids
+        .filter_map(|gid| Some((u32::from(gid), name(gid)?)))
+        .collect();
+    let kept: Vec<(u32, &[u8])> = (seen.names.iter())
+        .map(|&(gid, name)| match name {
+            Name::Standard(sid) => (gid, sid.standard().expect("a standard string")),
+            Name::At { at, len } => {
+                let name = cff.get(at..at.saturating_add(len));
+                (gid, name.expect("a name within the program"))
+            }
+        })
+        .collect();
+    assert_eq!(kept, named);
+    let below = |gid: u32| usize::try_from(gid).is_ok_and(|gid| gid < glyphs);
+    // The encoding's charmap, where PDFium makes one: of format 0 always, of format 1
+    // of a range or more, and of a predefined encoding that gives a code a glyph; its
+    // ID the predefined one's, else 2; each code's glyph cff-font's.
+    match (font.encoding(), seen.encoding) {
+        (Some(encoding), kept) => {
+            assert!(!seen.keyed);
+            let gid = |code: u8| encoding.gid(code).map_or(0, u32::from);
+            let (charmapped, id) = match encoding.format() {
+                cff_font::EncodingFormat::Format0 => (true, 2),
+                cff_font::EncodingFormat::Format1 => (encoding.entries() > 0, 2),
+                cff_font::EncodingFormat::Predefined(predefined) => (
+                    (0..=u8::MAX).any(|code| gid(code) != 0),
+                    predefined.id().into(),
+                ),
+                other => panic!("{other:?}"),
+            };
+            let made = kept.map(|(id, codes)| (id, codes.to_vec()));
+            let codes: Vec<u32> = (0..=u8::MAX).map(gid).collect();
+            assert_eq!(made, charmapped.then_some((id, codes)));
+            if let Some((_, codes)) = kept {
+                assert!(codes.iter().all(|&gid| below(gid)), "{codes:?}");
+            }
+        }
+        (None, kept) => assert!(seen.keyed && kept.is_none()),
+    }
+    match seen.cids {
+        Some(cids) => {
+            assert!(by_cid && cids.len() <= 1 << 16);
+            assert!(
+                cids.last().is_some_and(Option::is_some),
+                "to the last CID given"
+            );
+            for (cid, &gid) in cids.iter().enumerate() {
+                assert_eq!(gid, charset.cid_to_gid(cid as u16), "CID {cid}");
+                assert!(gid.is_none_or(|gid| below(gid.into())));
+            }
+        }
+        None => assert!(!by_cid),
+    }
+    for (code, &gid) in seen.seac.iter().enumerate() {
+        let sid = cff_font::PredefinedEncoding::Standard.sid(code as u8);
+        let first = match seen.keyed {
+            true => charset.cid_to_gid(sid.get()),
+            false => charset.sid_to_gid(sid),
+        };
+        assert_eq!(gid, first, "code {code}'s component");
+        assert!(gid.is_none_or(|gid| below(gid.into())));
+    }
+    font.release(&mut within);
 }
 
 #[cfg(test)]
@@ -1783,6 +2633,94 @@ mod tests {
         assert_eq!(told, [Fault::ProgramCapped]);
     }
 
+    /// The CFF keys body ([`cff_keys`]) keeps every promise on the CFF programs built by
+    /// hand, the probes of a program's keys and of how its charstrings draw among them,
+    /// and on an accented character's font, within each of the sixteen small bounds an
+    /// input's last byte picks, which come to each outcome: opened, refused as
+    /// malformed, and refused for the work and for the memory, as [`KEYS_WORKS`] and
+    /// [`KEYS_MEMORIES`] say; their glyphs drawn within each of the sixteen small fuels
+    /// and commands that byte picks, which come to each outcome too: drawn the same,
+    /// past the fuel, and past the commands an outline keeps, as [`DRAW_FUELS`] and
+    /// [`DRAW_COMMANDS`] say; and on their bytes changed.
+    #[cfg(feature = "programs")]
+    #[test]
+    fn the_cff_keys_body_keeps_its_promises() {
+        let smalls: Vec<Bounds> = (0..16).map(keys_bounds).collect();
+        let caps: Vec<(usize, usize)> = (0..16).map(|level| draw_caps(level << 4)).collect();
+        let (mut came, mut opened_in) = ([0; 4], [0; 16]);
+        let mut draws = Draws::default();
+        let programs = cff_fixtures()
+            .into_iter()
+            .chain([crate::fixture::seac_cff_program(8)]);
+        let programs: Vec<Vec<u8>> = programs.collect();
+        for program in &programs {
+            for outcomes in keys_within(program, &smalls, &caps, &mut draws) {
+                // What opens within the most of each opens within 2,048 units of work and
+                // 512 KiB, and nothing within the least work or the least memory.
+                assert_eq!(outcomes[0b0101].is_ok(), outcomes[0].is_ok());
+                assert!(outcomes[0b0011].is_err() && outcomes[0b1100].is_err());
+                for (mode, outcome) in outcomes.into_iter().enumerate() {
+                    opened_in[mode] += usize::from(outcome.is_ok());
+                    came[match outcome {
+                        Ok(()) => 0,
+                        Err(Refusal::Malformed) => 1,
+                        Err(Refusal::Capped) => 2,
+                        Err(Refusal::Budget(_)) => 3,
+                    }] += 1;
+                }
+            }
+        }
+        assert!(came.iter().all(|&n| n > 0), "{came:?}");
+        // Some, not all, within 512 units of work, and within 4 KiB.
+        for some in [0b0010, 0b1000] {
+            assert!(
+                (1..opened_in[0]).contains(&opened_in[some]),
+                "{opened_in:?}"
+            );
+        }
+        // Each glyph drawn within its own fuel came to one of the three within each of
+        // the small fuels and commands, and each of the three was come to.
+        let Draws {
+            whole,
+            within,
+            short,
+            capped,
+        } = draws;
+        assert_eq!(whole, within + short + capped, "{draws:?}");
+        assert!(within > 0 && short > 0 && capped > 0, "{draws:?}");
+        let mut random = generator(0xCFF_4E75);
+        let mut opened = 0;
+        for program in &programs {
+            for _ in 0..8 {
+                let mut data = program.clone();
+                for _ in 0..1 + random() % 4 {
+                    let at = random() % data.len();
+                    data[at] = random() as u8;
+                }
+                if random().is_multiple_of(4) {
+                    data.truncate(random() % data.len());
+                }
+                opened += cff_keys(&data);
+            }
+        }
+        assert!(opened > 0);
+    }
+
+    /// A program past the CFF keys body's most ([`KEYS_MOST`]), a font of 65,535
+    /// glyphs, is refused there for the work, and the body opens it within its small
+    /// bounds alone, and within none of them.
+    #[cfg(feature = "programs")]
+    #[test]
+    fn the_cff_keys_body_opens_no_program_past_its_most() {
+        let program = crate::fixture::seac_cff_program(u16::MAX);
+        let (face, used) = opened(&program, KEYS_MOST);
+        assert_eq!(face.err(), Some(Refusal::Capped));
+        assert_eq!(used, (0, KEYS_MOST.work));
+        let (face, _) = opened(&program, Bounds::DEFAULT.with_work(KEYS_MOST.work * 2));
+        assert!(face.is_ok());
+        assert_eq!(cff_keys(&program), 0);
+    }
+
     #[test]
     fn random_bytes_keep_every_promise() {
         let mut random = generator(0xB17E5);
@@ -1827,6 +2765,60 @@ mod tests {
         [&[1, pick][..], &glyph.to_be_bytes(), table].concat()
     }
 
+    /// An input of `cff` as the `CFF ` of a program made to fit it, of the units an em
+    /// its matrix draws it at and [`LICENCES`]' licence `licence`, naming `glyph`
+    /// ([`embed`]).
+    #[cfg(feature = "embed")]
+    fn as_cff(cff: &[u8], licence: u8, glyph: u16) -> Vec<u8> {
+        [&[3, licence << 1][..], &glyph.to_be_bytes(), cff].concat()
+    }
+
+    /// [`as_cff`], its program of 1,000 units an em whatever the `CFF `'s matrix says.
+    #[cfg(feature = "embed")]
+    fn as_cff_at_1000(cff: &[u8], licence: u8, glyph: u16) -> Vec<u8> {
+        [&[3, 1 | licence << 1][..], &glyph.to_be_bytes(), cff].concat()
+    }
+
+    /// `input` within the bounds of the levels given ([`bounds`]): its work's, its
+    /// memory's and a stream's bytes', each 0, the most, to 3.
+    #[cfg(feature = "embed")]
+    fn within(mut input: Vec<u8>, work: u8, memory: u8, stream: u8) -> Vec<u8> {
+        input[0] |= work << 2 | memory << 4 | stream << 6;
+        input
+    }
+
+    /// pdf-fonts' bare CFF of four glyphs, `.notdef`, the space, `A` and `g`, the
+    /// space's and `A`'s charstrings `space` and `a`, its local subroutines `subrs`,
+    /// its Top DICT's first entries `first` and its set of `fonts` fonts.
+    #[cfg(feature = "embed")]
+    fn bare_cff(space: &[u8], a: &[u8], subrs: &[Vec<u8>], first: &[u8], fonts: usize) -> Vec<u8> {
+        use crate::fixture::{cff_with, cs};
+        let line = [cs(&[0, 0]), vec![21], cs(&[10, 10]), vec![5, 14]].concat();
+        let charstrings = [vec![14], space.to_vec(), a.to_vec(), line];
+        cff_with(&charstrings, &[1, 34, 72], subrs, first, fonts)
+    }
+
+    /// `outcome`, a budget's running out but for the counts it gives, which hold to the
+    /// bounds it names ([`embed`]'s own promise): the seeds' outcomes name the bound.
+    #[cfg(feature = "embed")]
+    fn bound(outcome: Result<usize, crate::embed::Error>) -> Result<usize, crate::embed::Error> {
+        use crate::embed::Error::Budget;
+        use pdf_objects::limits::BudgetExhausted::{Memory, Work};
+        match outcome {
+            Err(Budget(Work { limit, .. })) => Err(Budget(Work {
+                used: 0,
+                requested: 0,
+                limit,
+            })),
+            Err(Budget(Memory { limit, .. })) => Err(Budget(Memory {
+                used: 0,
+                requested: 0,
+                limit,
+            })),
+            outcome => outcome,
+        }
+    }
+
     /// The fixture program's table `tag`.
     #[cfg(feature = "embed")]
     fn fixture_table(tag: &[u8; 4]) -> Vec<u8> {
@@ -1854,7 +2846,7 @@ mod tests {
     /// to be hostile, each refused for what it holds or cut where it can be.
     #[cfg(feature = "embed")]
     fn embed_seeds() -> Vec<(&'static str, Vec<u8>, Result<usize, crate::embed::Error>)> {
-        use crate::embed::{Error::*, Outlines};
+        use crate::embed::Error::*;
         use pdf_fixtures::font::{self, Glyph, Os2, TrueType};
 
         let sample = font::sample(1000);
@@ -1973,12 +2965,13 @@ mod tests {
                     0,
                     1,
                 ),
-                Err(Outlines(Outlines::Cff)),
+                Ok(9),
             ),
+            // Its `CFF `'s four glyphs where its `maxp` counts the TrueType program's.
             (
                 "loca-past-end",
                 whole(&loca_past_end_program(), 0, 1),
-                Err(Outlines(Outlines::Cff)),
+                Err(Malformed { table: "maxp" }),
             ),
         ];
 
@@ -2138,6 +3131,299 @@ mod tests {
         glyf.splice(68..98, wide.iter().flat_map(|word| word.to_be_bytes()));
         glyf[98..108].fill(0);
         seeds.push(("wide-component", spliced(b"glyf", &glyf, 2), Ok(9)));
+        seeds.extend(cff_seeds());
+        seeds
+    }
+
+    /// The seeds whose outlines are CFF's ([`embed_seeds`]): pdf-fixtures' programs,
+    /// each keying, with subroutines and without, their `FontMatrix` in the Top DICT
+    /// and in the Font DICTs, as a `CFF ` table and some whole, and this crate's; each
+    /// licence; each bound reached at `open` or at a write; a `FontMatrix` drawing at
+    /// other than the `head`'s units per em; and programs built to be hostile, each
+    /// refused for what it holds, or for the work it would take.
+    #[cfg(feature = "embed")]
+    fn cff_seeds() -> Vec<(&'static str, Vec<u8>, Result<usize, crate::embed::Error>)> {
+        use crate::embed::Error::{self as Refused, Charstring, Malformed};
+        use crate::embed::{Glyphs, Options, Program, write};
+        use crate::fixture::cs;
+        use pdf_fixtures::font::{self, Cff, CffKeying, OTTO};
+        use pdf_objects::limits::BudgetExhausted::{Memory, Work};
+
+        let table = |font: &font::TrueType, keying, subrs| {
+            let tables = font.cff_tables(Cff { keying, subrs });
+            tables.into_iter().find(|t| &t.0 == b"CFF ").unwrap().1
+        };
+        let cids = |matrix_in_font_dicts| CffKeying::Cids {
+            font_dicts: 2,
+            matrix_in_font_dicts,
+        };
+        let mut seeds = Vec::new();
+        for (name, font) in [
+            ("cff-sample", font::sample(1000)),
+            ("cff-sample-2048", font::sample(2048)),
+            ("cff-latin", font::latin(1000)),
+        ] {
+            let mut keyings = vec![CffKeying::Names, cids(false)];
+            if font.units_per_em != 1000 {
+                keyings.push(cids(true));
+            }
+            for keying in keyings {
+                for subrs in [false, true] {
+                    let cff = table(&font, keying, subrs);
+                    seeds.push((name, as_cff(&cff, 0, 2), Ok(9)));
+                }
+            }
+        }
+        let sample = font::sample(1000);
+        let names = table(&sample, CffKeying::Names, true);
+        let text = "Ag \u{1DE} \u{4E2D}\u{1D11E}".as_bytes();
+        let build = |keying, subrs| sample.build_cff(Cff { keying, subrs });
+        let cff_collection = font::collection(&[
+            build(CffKeying::Names, true),
+            font::sample(2048).build_cff(Cff {
+                keying: cids(true),
+                subrs: false,
+            }),
+        ]);
+        seeds.extend([
+            (
+                "cff-sample-whole",
+                [&whole(&build(CffKeying::Names, true), 0, 2), text].concat(),
+                Ok(9),
+            ),
+            (
+                "cff-sample-cids-whole",
+                whole(&build(cids(false), false), 0, 320),
+                Ok(9),
+            ),
+            // A collection of two faces whose outlines are CFF's, each face of it.
+            ("cff-collection-0", whole(&cff_collection, 0, 2), Ok(9)),
+            ("cff-collection-1", whole(&cff_collection, 1, 2), Ok(9)),
+            ("cff-program", as_cff(&cff_program(), 0, 3), Ok(9)),
+            (
+                "cff-program-names",
+                whole(
+                    &opentype_program(OpenType {
+                        post_names: true,
+                        cmap: true,
+                    }),
+                    0,
+                    2,
+                ),
+                Ok(9),
+            ),
+            // A CIDFont whose charset gives two glyphs one CID: read with a fault.
+            (
+                "cid-twice",
+                whole(
+                    &opentype_cid_program(OpenType {
+                        post_names: false,
+                        cmap: true,
+                    }),
+                    0,
+                    1,
+                ),
+                Err(Malformed { table: "CFF " }),
+            ),
+            (
+                "cid-twice-cff",
+                as_cff(&cid_cff_program(), 0, 1),
+                Err(Malformed { table: "CFF " }),
+            ),
+            // Its licence: embedded whole, then restricted to its owner's leave and to
+            // its bitmaps, which only the right writes.
+            ("cff-whole-licence", as_cff(&names, 1, 2), Ok(9)),
+            ("cff-restricted", as_cff(&names, 2, 2), Ok(5)),
+            ("cff-bitmaps-only", as_cff(&names, 3, 2), Ok(5)),
+        ]);
+
+        // A `FontMatrix` that draws the glyphs at other than the `head`'s units per em:
+        // 2,048 units, in the Top DICT and in the Font DICTs, under a `head` of 1,000;
+        // the default's 1,000 under one of 2,000. And the default's under 1,000 itself.
+        let mismatched = Err(Malformed { table: "CFF " });
+        let large = font::sample(2048);
+        for keying in [CffKeying::Names, cids(true)] {
+            let cff = table(&large, keying, false);
+            seeds.push((
+                "cff-2048-head-1000",
+                as_cff_at_1000(&cff, 0, 2),
+                mismatched.clone(),
+            ));
+        }
+        let glyphs = sample.glyphs.len() as u16;
+        let at_2000 = crate::fixture::opentype_around(names.clone(), glyphs, 2000, None);
+        seeds.extend([
+            ("cff-1000-head-2000", whole(&at_2000, 0, 2), mismatched),
+            ("cff-1000-head-1000", as_cff_at_1000(&names, 0, 2), Ok(9)),
+        ]);
+
+        // Each bound: the work and the memory opening it within, and the bytes its
+        // cut whole is past, or every cut is: pdf-fixtures' latin program's whole cut,
+        // with subroutines, is past 2 KiB and its cuts aren't.
+        let at = |work, memory, stream| within(as_cff(&names, 0, 2), work, memory, stream);
+        let latin = table(&font::latin(1000), CffKeying::Names, true);
+        let work = |limit| {
+            let exhausted = Work {
+                used: 0,
+                requested: 0,
+                limit,
+            };
+            Err(Refused::Budget(exhausted))
+        };
+        let memory = |limit| {
+            let exhausted = Memory {
+                used: 0,
+                requested: 0,
+                limit,
+            };
+            Err(Refused::Budget(exhausted))
+        };
+        // The licence asking it to be embedded whole, opened only within a stream.
+        let whole_only = as_cff(&names, 1, 2);
+        let opened = Program::open(embedded(&whole_only).0, 0).unwrap();
+        let written = write(&opened, &Glyphs::new(), &Options::default()).unwrap();
+        let limit = Err(Refused::Limit {
+            bytes: file_bytes(&written),
+            limit: STREAMS[2],
+        });
+        seeds.extend([
+            (
+                "cff-whole-licence-stream-1",
+                within(whole_only.clone(), 0, 0, 1),
+                Ok(9),
+            ),
+            (
+                "cff-whole-licence-stream-2",
+                within(whole_only, 0, 0, 2),
+                limit,
+            ),
+        ]);
+        seeds.extend([
+            ("cff-work-1", at(1, 0, 0), Ok(9)),
+            ("cff-work-2", at(2, 0, 0), work(WORKS[2])),
+            ("cff-work-3", at(3, 0, 0), work(WORKS[3])),
+            ("cff-memory-1", at(0, 1, 0), Ok(9)),
+            ("cff-memory-2", at(0, 2, 0), memory(MEMORIES[2])),
+            ("cff-memory-3", at(0, 3, 0), memory(MEMORIES[3])),
+            ("cff-stream-1", at(0, 0, 1), Ok(9)),
+            (
+                "cff-stream-1-latin",
+                within(as_cff(&latin, 0, 2), 0, 0, 1),
+                Ok(5),
+            ),
+            ("cff-stream-2", at(0, 0, 2), Ok(0)),
+            ("cff-stream-3", at(0, 0, 3), Ok(0)),
+        ]);
+
+        // Glyphs a cut can't keep: `A` using `random`, calling a subroutine by a number
+        // computed as it runs, and the space an accented glyph by `seac`.
+        let line =
+            |end: &[u8]| [cs(&[0, 0]), vec![21], cs(&[10, 10]), vec![5], end.to_vec()].concat();
+        let random = line(&[12, 23, 12, 18, 14]);
+        let computed = [cs(&[0, 0]), vec![21], cs(&[-107, 0]), vec![12, 10, 10, 14]].concat();
+        let subr = [cs(&[10, 10]), vec![5, 11]].concat();
+        let seac = [cs(&[0, 0, 65, 103]), vec![14]].concat();
+        let charstring = |glyph, why| Err(Charstring { glyph, why });
+        let malformed = Err(Malformed { table: "CFF " });
+        let ends = line(&[14]);
+        seeds.extend([
+            (
+                "cff-random",
+                as_cff(&bare_cff(&[14], &random, &[], &[], 1), 0, 2),
+                charstring(2, "it uses `random`, whose numbers no subset can keep"),
+            ),
+            (
+                "cff-computed-subr",
+                as_cff(&bare_cff(&[14], &computed, &[subr], &[], 1), 0, 2),
+                charstring(2, "a subroutine's number is computed as it runs"),
+            ),
+            (
+                "cff-seac",
+                as_cff(&bare_cff(&seac, &ends, &[], &[], 1), 0, 1),
+                charstring(
+                    1,
+                    "it's an accented glyph by `seac`, which a CID-keyed font can't name",
+                ),
+            ),
+            // Charstrings of Type 1; two fonts; `A` without `endchar`, read with a fault.
+            (
+                "cff-type-1",
+                as_cff(&bare_cff(&[14], &ends, &[], &[140, 12, 6], 1), 0, 2),
+                malformed.clone(),
+            ),
+            (
+                "cff-two-fonts",
+                as_cff(&bare_cff(&[14], &ends, &[], &[], 2), 0, 2),
+                malformed.clone(),
+            ),
+            (
+                "cff-no-endchar",
+                as_cff(&bare_cff(&[14], &line(&[]), &[], &[], 1), 0, 2),
+                malformed.clone(),
+            ),
+        ]);
+
+        // A `CFF ` of 321 glyphs where its `maxp` counts 320.
+        let cff = Cff {
+            keying: CffKeying::Names,
+            subrs: false,
+        };
+        let mut tables = sample.cff_tables(cff);
+        let mut maxp = 0x0000_5000u32.to_be_bytes().to_vec();
+        maxp.extend(320u16.to_be_bytes());
+        font::set(&mut tables, *b"maxp", maxp);
+        let fewer = font::sfnt(OTTO, &tables);
+        seeds.push((
+            "cff-more-than-maxp",
+            whole(&fewer, 0, 2),
+            Err(Malformed { table: "maxp" }),
+        ));
+
+        // A CIDFont's one Font DICT made empty, so with no Private DICT: its INDEX's
+        // last offset its first.
+        let one = CffKeying::Cids {
+            font_dicts: 1,
+            matrix_in_font_dicts: false,
+        };
+        let mut cff = table(&sample, one, false);
+        let mut budget = cff_font::Budget::default();
+        let set = cff_font::FontSet::read(&cff, &mut budget, ()).unwrap();
+        let top = set.font(0, &mut budget, ()).unwrap();
+        let operator = cff_font::dict::Operator::FdArray;
+        let at = top.top_dict().integer(operator).unwrap() as usize;
+        drop(top);
+        let size = usize::from(cff[at + 2]);
+        let last = at + 3 + size;
+        cff[last..last + size - 1].fill(0);
+        cff[last + size - 1] = 1;
+        seeds.push(("cff-no-private", as_cff(&cff, 0, 2), malformed));
+
+        // `A` calling a subroutine that calls the next eight times, eight deep, the
+        // last running arithmetic, which no run is summed up for: 8^7 runs of it,
+        // more work than an input is given.
+        let leaf = [cs(&[1, 1]), vec![12, 10, 12, 18, 11]].concat();
+        let subrs: Vec<Vec<u8>> = (0..8)
+            .map(|k| match k {
+                7 => leaf.clone(),
+                _ => [[cs(&[k - 106]), vec![10]].concat().repeat(8), vec![11]].concat(),
+            })
+            .collect();
+        let a = [
+            cs(&[0, 0]),
+            vec![21],
+            cs(&[-107]),
+            vec![10],
+            cs(&[10, 10]),
+            vec![5, 14],
+        ];
+        let chain = bare_cff(&[14], &a.concat(), &subrs, &[], 1);
+        seeds.push(("cff-chain", as_cff(&chain, 0, 2), work(WORKS[0])));
+
+        // A cut too long once its subroutines are renumbered for it: the glyphs drawn,
+        // which the `cmap` maps, the 95 after `.notdef`, glyph 1's among them, without
+        // the 96th, which the whole keeps. Written whole.
+        let past = crate::fixture::renumbered_past_cff(97);
+        seeds.push(("cff-renumbered-past", as_cff(&past, 0, 1), Ok(9)));
         seeds
     }
 
@@ -2149,7 +3435,7 @@ mod tests {
     #[test]
     fn the_embed_seeds_come_to_what_they_hold() {
         for (i, (name, seed, outcome)) in embed_seeds().into_iter().enumerate() {
-            assert_eq!(embed(&seed), outcome, "{i} {name}");
+            assert_eq!(bound(embed(&seed)), outcome, "{i} {name}");
         }
     }
 
@@ -2178,6 +3464,64 @@ mod tests {
             }
         }
         data
+    }
+
+    /// A name-keyed CFF program as given, as `/FontFile3 /OpenType` beside the font
+    /// written of it, draws each glyph as the cut does, so that [`embed`] holds a cut's
+    /// boxes to it; a CIDFont's isn't given, its CIDs not its glyphs' numbers.
+    #[cfg(all(feature = "embed", feature = "programs"))]
+    #[test]
+    fn a_name_keyed_cff_program_given_draws_as_its_cut() {
+        use crate::embed::{Glyphs, Options, Program, write};
+        use pdf_fixtures::font::{Cff, CffKeying, sample};
+
+        for (keying, given_one) in [
+            (CffKeying::Names, true),
+            (
+                CffKeying::Cids {
+                    font_dicts: 2,
+                    matrix_in_font_dicts: false,
+                },
+                false,
+            ),
+        ] {
+            let font = sample(2048);
+            let program = Program::open(
+                font.build_cff(Cff {
+                    keying,
+                    subrs: true,
+                }),
+                0,
+            )
+            .unwrap();
+            let mut glyphs = Glyphs::new();
+            let strings = drawn(&program, &mut glyphs, "Ag H\u{C4}");
+            let licensed = Options {
+                licensed: true,
+                ..Options::default()
+            };
+            let cut = write(&program, &glyphs, &licensed).unwrap();
+            let cut = read_back(&program, &glyphs, &strings, &cut);
+            let whole = Options {
+                whole: true,
+                ..licensed
+            };
+            let written = write(&program, &glyphs, &whole).unwrap();
+            let Some(given) = given(&program, 0, &written) else {
+                assert!(!given_one, "{keying:?}");
+                continue;
+            };
+            assert!(given_one, "{keying:?}");
+            // `A`, `g`, `H` and `Ä`, each with an area; the space, none.
+            let mut drawn = 0;
+            for &glyph in glyphs.texts.keys() {
+                let code = u32::from(glyph);
+                let given = given.char_box(code).unwrap();
+                assert_eq!(cut.char_box(code), Some(given), "glyph {glyph}");
+                drawn += usize::from(given != crate::GlyphBox::default());
+            }
+            assert_eq!(drawn, 4);
+        }
     }
 
     /// The embedding's seeds of a few KiB, mutated, keep every promise ([`embed`]).
@@ -2209,13 +3553,13 @@ mod tests {
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
         for (i, (name, seed, _)) in embed_seeds().into_iter().enumerate() {
-            let file = match seed[0] % 2 {
-                0 => format!("{i:02}-{name}"),
-                _ => {
+            let file = match seed[0] % 4 {
+                1 => {
                     let tag = TABLES[usize::from(seed[1]) % TABLES.len()];
                     let tag = String::from_utf8_lossy(&tag).replace(['/', ' '], "");
                     format!("{i:02}-{tag}-{name}")
                 }
+                _ => format!("{i:02}-{name}"),
             };
             std::fs::write(dir.join(file), seed).unwrap();
         }

@@ -41,8 +41,9 @@ const STREAMS: Version = Version::new(1, 5);
 /// for modification with [`Pdf::edit`](crate::Pdf::edit) (which borrows the source
 /// reading `'p` so unchanged objects can be copied directly). Add pages with
 /// [`Document::add_page`]—shared resources such as fonts are automatically
-/// deduplicated across pages, and Unicode text is drawn in a TrueType font
-/// embedded with `Document::embed_font` (`embed`)—and write output via
+/// deduplicated across pages, and Unicode text is drawn in a TrueType or
+/// CFF-outline OpenType font embedded with `Document::embed_font`
+/// (`embed`)—and write output via
 /// [`Document::save`], [`Document::save_linearized`], or
 /// [`Document::save_update`]. For direct object manipulation, access the
 /// underlying [`pdf_structure::Document`] via [`Document::structure`] and
@@ -283,8 +284,9 @@ impl<'p> Document<'p> {
         &mut self.added[at].writer
     }
 
-    /// `program`, a TrueType program's bytes, embedded in it to draw Unicode
-    /// text in, as [`Document::embed_font_with`] embeds face 0 of it under
+    /// `program`, a TrueType or OpenType font's bytes whose outlines are
+    /// TrueType's or CFF's, embedded in it to draw Unicode text in, as
+    /// [`Document::embed_font_with`] embeds face 0 of it under
     /// pdf-fonts' default [`embed::Options`]: cut to the glyphs drawn,
     /// without a `/CIDSet`, and refused where its licence restricts it.
     ///
@@ -292,7 +294,7 @@ impl<'p> Document<'p> {
     /// use pdfs::prelude::*;
     ///
     /// # let program = pdf_fixtures::font::sample(1000).build();
-    /// // A TrueType program's bytes, embedded.
+    /// // A TrueType program's bytes (a CFF-outline OpenType one's alike), embedded.
     /// let mut doc = Document::new();
     /// let font = doc.embed_font(program).unwrap();
     /// let text = "Ag \u{4E2D}\u{6587} \u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{1D11E}";
@@ -316,22 +318,23 @@ impl<'p> Document<'p> {
     }
 
     /// Face `index` of `program` (0 unless it's a collection, `.ttc`), a
-    /// TrueType or OpenType font's bytes whose outlines are TrueType's,
-    /// embedded in it to draw Unicode text in, to be written as `options`
-    /// say (pdf-fonts' [`embed::Options`]): the font a page draws in
+    /// TrueType or OpenType font's bytes whose outlines are TrueType's or
+    /// CFF's, embedded in it to draw Unicode text in, to be written as
+    /// `options` say (pdf-fonts' [`embed::Options`]): the font a page draws in
     /// ([`EmbeddedFont`]), at a number the document reserves for it now
     /// ([`pdf_structure::Document::new_id`]). An `Arc` given is kept, never
     /// copied.
     ///
     /// The font is written at each save, before the pages added: a Type 0
     /// font over `/Identity-H`, its CIDFont's program cut to the glyphs drawn
-    /// in it by then (pdf-fonts' [`embed::write`]), each of its streams
-    /// deflated as the save deflates the rest. Its first save takes numbers
-    /// for its objects past the first, which each save after writes it at
-    /// again: so a save after more text is drawn rewrites the same objects,
-    /// the program cut to more glyphs, and the codes drawn before still show
-    /// theirs. A font embedded and never drawn in is written all the same,
-    /// its `.notdef` alone.
+    /// in it by then (pdf-fonts' [`embed::write`]: a CFF program's descendant
+    /// a `/CIDFontType0` over its `CFF ` cut, a TrueType one's a
+    /// `/CIDFontType2`), each of its streams deflated as the save deflates the
+    /// rest. Its first save takes numbers for its objects past the first,
+    /// which each save after writes it at again: so a save after more text is
+    /// drawn rewrites the same objects, the program cut to more glyphs, and
+    /// the codes drawn before still show theirs. A font embedded and never
+    /// drawn in is written all the same, its `.notdef` alone.
     ///
     /// Text is drawn in it a character at a time, without shaping, and kept a
     /// glyph, not a character ([`EmbeddedFont`]); justified text in it is
@@ -362,12 +365,16 @@ impl<'p> Document<'p> {
     /// [`Error::Embed`], with nothing changed: as pdf-fonts'
     /// [`Program::open`](embed::Program::open) refuses the program (bytes that
     /// aren't a TrueType or OpenType font or a collection of them, a face
-    /// past its faces, outlines that aren't TrueType's, a table it needs
-    /// that's malformed, or one no cut of it could take whole), so that every
-    /// save can write a font it takes; and [`embed::Error::Restricted`] for a
-    /// program whose
-    /// licence (its `OS/2` table's `fsType`) restricts it to its owner's leave
-    /// or to its bitmaps, unless `options` says the caller has the right
+    /// past its faces, outlines CFF2's or bitmaps alone, a table it needs
+    /// that's malformed, or one no cut of it could take whole: a CFF program
+    /// that reads with a fault, or whose glyph's charstring no cut keeps,
+    /// [`embed::Error::Charstring`]), so that every save can write a font it
+    /// takes ([`Document::save_with_to`]), but for a CFF program cut whole past
+    /// what pdf-fonts' default budget gives a stream, as `options` may ask
+    /// ([`embed::Options::whole`]); and
+    /// [`embed::Error::Restricted`] for a program whose licence (its `OS/2`
+    /// table's `fsType`) restricts it to its owner's leave or to its bitmaps,
+    /// unless `options` says the caller has the right
     /// ([`embed::Options::licensed`]), as [`embed::write`] would refuse it at
     /// every save ([`embed::Embedding::allows`]).
     #[cfg(feature = "embed")]
@@ -434,7 +441,7 @@ impl<'p> Document<'p> {
     /// let mut doc = Document::new();
     /// doc.add_page(Rect::LETTER);
     /// let page = doc.page_ids().unwrap()[0].unwrap();
-    /// // A TrueType program's bytes, embedded: the label's font.
+    /// // A TrueType or CFF-outline OpenType program's bytes, embedded: the label's font.
     /// let font = doc.embed_font(program).unwrap();
     /// let regions = [QuadPoints::from_rect(Rect::new(72.0, 700.0, 272.0, 720.0))];
     /// let mark = RedactMark::new()
@@ -853,9 +860,16 @@ impl<'p> Document<'p> {
     /// count the pages added; `Error::Embed` (with `embed`) where a font
     /// embedded in it isn't written, its program not cut to the glyphs drawn
     /// in it (pdf-fonts' `embed::write`), which it has no reason to be of a
-    /// program `embed_font` took; and [`Error::Write`] where
-    /// pdf-structure's writer refuses, its file changed since it was read
-    /// among it ([`write::Error::Changed`]).
+    /// program `embed_font` took: a CFF program whose cut would hold a
+    /// charstring past the 65,535 bytes it may be, its subroutines' numbers
+    /// written anew for the cut, is written whole. But a CFF program cut whole,
+    /// as `embed_font_with`'s options asked or as a cut was too long, is past
+    /// the 256 MiB pdf-fonts' default budget gives a stream
+    /// (`embed::Error::Limit`), or, so written after the cut, past the work it
+    /// has left, which only a program whose opening took half of it can be
+    /// (`embed::Error::Budget`); and [`Error::Write`]
+    /// where pdf-structure's writer refuses, its file changed since it was
+    /// read among it ([`write::Error::Changed`]).
     pub fn save_with_to(
         &mut self,
         out: &mut Vec<u8>,

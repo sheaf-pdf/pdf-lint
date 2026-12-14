@@ -1,8 +1,10 @@
 # The fuzz targets, in cargo-fuzz's layout, outside the workspace: they
 # build on nightly with libFuzzer. Locally, `just fuzz tokenize`,
-# `just fuzz filters`, `just fuzz crypt`, `just fuzz objects`, `just fuzz structure`,
-# `just fuzz write`, `just fuzz content`, `just fuzz semantics`,
-# `just fuzz color`, `just fuzz images`, `just fuzz fonts`, `just fuzz embed`,
+# `just fuzz filters`, `just fuzz crypt`, `just fuzz cff`,
+# `just fuzz charstrings`, `just fuzz subset`, `just fuzz objects`,
+# `just fuzz structure`, `just fuzz write`, `just fuzz content`,
+# `just fuzz semantics`, `just fuzz color`, `just fuzz images`,
+# `just fuzz fonts`, `just fuzz embed`,
 # `just fuzz gfx`, `just fuzz annots`, `just fuzz forms`, `just fuzz raster`,
 # `just fuzz linearize`, `just fuzz pdfs`, `just fuzz arlington` or
 # `just fuzz check`, or:
@@ -31,7 +33,68 @@
 # `pdf_filters::fuzz::encoders`, which a third runs; `crypt` calls
 # `pdf_crypt::fuzz::handler`, on any dictionary and on new files'
 # dictionaries, and `pdf_crypt::fuzz::password`, which three stable unit
-# tests run, one on new files'; `objects`
+# tests run, one on new files'; `cff` calls `cff_font::fuzz::container`, a
+# font set read from any bytes and each of its fonts read, under the default
+# caps and a cap on a DICT's operands the input chooses, the same through
+# any sink with the same work, its faults no more than its work, its
+# working memory given back by a release or a failure, its work and memory
+# limits the reading's exactly and one unit short refused, and every lookup
+# inside the data, each DICT's entries what their operators take, each
+# glyph's Font DICT one the font has, the charset's lookups each other's
+# inverse and each code's glyph one the font has; `cff_font::fuzz::built`,
+# a font of the shape the input chooses (name-keyed or a CIDFont, each
+# charset and encoding, Font DICTs and FDSelect, and each DICT operator a
+# font may give in each of its operands' forms) built, read back as it was
+# built with no fault, and read again with bytes the input chooses changed;
+# and `cff_font::fuzz::decimal`, the input as reals' exact decimals, each
+# normalized, written and read back, and its `f64` the nearest; which
+# stable unit tests (`the_container_body_keeps_its_promises_on_seeded_inputs`,
+# `the_container_body_keeps_its_promises_on_every_seed_and_each_byte_changed`,
+# `the_built_body_keeps_its_promises_on_seeded_inputs` and
+# `the_decimal_body_keeps_its_promises_on_seeded_inputs_and_the_ends`) run
+# on seeded inputs, on cff-font's seeds and on their bytes changed;
+# `charstrings` calls `cff_font::fuzz::charstrings`, a font set read from
+# any bytes and 64 of its first font's glyphs analysed, from a GID the
+# input chooses, under the default caps and under caps the input chooses on
+# the argument stack, the stem hints, the calls' depth, a charstring's
+# bytes and the transient array, the same through any sink with the same
+# work, its faults no more than its work and each placed with its glyph, a
+# refusal placed in the INDEX of the program it names, its working memory
+# given back, its work and memory met exactly, one unit short and a byte
+# short refused, and each glyph's width its Private DICT's, and the closure
+# of the glyphs analysed made so; and `cff_font::fuzz::programs`, the
+# input cut into a glyph's charstrings and local and global subroutines,
+# built as a name-keyed font or a CIDFont of two Font DICTs, every glyph
+# analysed with the same promises, the closure of every glyph made through
+# any sink, its sets within the font's INDEXes and given back by its
+# release, and each glyph's analysis and the closure the same with the
+# subroutines' summaries as without them; each body bounded by
+# `cff_font::fuzz::CHARSTRINGS_WORK`, so an input built to spend it all
+# runs well inside the timeout; which a stable unit test
+# (`the_charstring_bodies_keep_their_promises_on_seeded_inputs`) runs on
+# cff-font's seeds, on their bytes changed and on seeded inputs, and
+# another (`summaries_give_what_the_run_without_them_gives_on_generated_programs`)
+# the last of on generated programs; `subset` calls
+# `cff_font::fuzz::subset`, a font read from the input, as a font set, as a
+# font's shape built, as programs cut and built or as those with a Subr INDEX
+# grown past a thousand subroutines, under caps the input
+# chooses, subset to glyphs the input chooses, keyed by its source's keys,
+# by its GIDs or by CIDs and a collection the input draws, under work and
+# output limits it chooses: refused with `out` as it was and nothing held,
+# each refusal what it says, or written within its limits and read back as
+# one font of no fault its source's read didn't give, its glyphs the closure
+# of those asked, each named or keyed as asked, the first 64 glyphs'
+# analyses and recordings the source's, its subroutines exactly those the
+# closure keeps, its own closure keeping them all, a name-keyed font's
+# encoding by its promise, its programs the same keyed by CIDs as by its
+# source's keys, its own subset byte for byte itself, at the work, memory
+# and output it took written alike and one short of each refused, and its
+# table given back by its release; bounded by
+# `cff_font::fuzz::SUBSET_WORK` and `cff_font::fuzz::SUBSET_OUTPUT`, so an
+# input built to spend it all runs well inside the timeout; which a stable
+# unit test (`the_subset_body_keeps_its_promises_on_seeded_inputs`) runs on
+# cff-font's seeds behind a head of each keying and on seeded inputs;
+# `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
 # PDFium's and the two side by side, the walk of what it read's references
 # and the writer on what it read,
@@ -129,20 +192,27 @@
 # standard 14 font, its codes read back as it; `fonts`, its parts read as a font, a
 # program among them; `shown`, the input as a page's content, the strings it shows
 # in those fonts and in forms, the same over fonts kept and less under smaller caps
-# and a smaller budget; and `over`, as a file, each font in it the same; which five
-# stable unit tests (`mutated_seeds_keep_every_promise`,
-# `random_bytes_keep_every_promise`, `the_fonts_among_the_seeds_read`,
-# `the_contents_among_the_seeds_show_strings`,
-# `files_read_alike_through_a_reading_and_a_map`) run;
-# `embed` calls `pdf_fonts::fuzz::embed`, its bytes as a TrueType program
-# opened for embedding, whole or as one table of a fixture program, refused
-# or opened, text drawn in it, each character its glyph or refused where it
-# is, and the font written under each choice, each twice the same, refused
-# only for its licence or a glyph it can't cut, and read back by pdf-fonts'
-# reader without a fault, each glyph's width and text as drawn, its program
-# read and its glyphs' boxes the same cut as whole; which two stable unit
-# tests (`the_embed_seeds_come_to_what_they_hold` and
-# `mutated_programs_keep_every_promise`) run, with `embed`;
+# and a smaller budget; `over`, as a file, each font in it the same; and
+# `cff_keys`, the input as a CFF program, bare and in an OpenType font, its keys
+# what cff-font reads, the same within less or refused for the budget, and refused
+# a unit of work or a byte of memory short; which six stable unit tests
+# (`mutated_seeds_keep_every_promise`, `random_bytes_keep_every_promise`,
+# `the_fonts_among_the_seeds_read`, `the_contents_among_the_seeds_show_strings`,
+# `files_read_alike_through_a_reading_and_a_map`,
+# `the_cff_keys_body_keeps_its_promises`) run;
+# `embed` calls `pdf_fonts::fuzz::embed`, its bytes as a TrueType or
+# CFF-outline OpenType program opened for embedding, whole, as one table of a
+# fixture program, or as the `CFF ` table of a program made to fit it, within
+# bounds the input picks, refused or opened, text drawn in it, each character
+# its glyph or refused where it is, and the font written under each choice,
+# within the same bounds and the default the same, refused only for its
+# licence, a CFF glyph too long once its calls are renumbered or a cut past
+# what a stream may be, a budget's running out as the budget says, and read
+# back by pdf-fonts' reader without a fault, each glyph's width and text as
+# drawn, its program read and its glyphs' boxes the same cut as whole; which
+# three stable unit tests (`the_embed_seeds_come_to_what_they_hold`,
+# `mutated_programs_keep_every_promise` and
+# `a_name_keyed_cff_program_given_draws_as_its_cut`) run, with `embed`;
 # `gfx` calls `pdf_gfx::fuzz::check` and `pdf_gfx::fuzz::over`, interpreting and
 # re-encoding content streams and nested Form XObjects under tight caps;
 # `annots` calls `pdf_annots::fuzz::check` and `pdf_annots::fuzz::over`, reading
@@ -234,6 +304,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+cff-font = { path = "../crates/cff-font" }
 pdf-arlington = { path = "../crates/pdf-arlington" }
 # With `image-ends`, so the content target can read with DCT and CCITTFax
 # data decoded to find where an inline image's ends, as it asks to.
@@ -300,6 +371,27 @@ bench = false
 [[bin]]
 name = "crypt"
 path = "fuzz_targets/crypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cff"
+path = "fuzz_targets/cff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "charstrings"
+path = "fuzz_targets/charstrings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "subset"
+path = "fuzz_targets/subset.rs"
 test = false
 doc = false
 bench = false

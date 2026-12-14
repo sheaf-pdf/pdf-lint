@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sheaf-pdf/pdf-lint"
-description = "Synthetic PDF test-file and TrueType program builders and qpdf oracle helpers for workspace tests (unpublished)"
+description = "Synthetic PDF test-file, TrueType and CFF-outline OpenType program builders and qpdf oracle helpers for workspace tests (unpublished)"
 # The workspace's own: every crate whose tests use it takes it by its path
 # alone, a dev-dependency, which a published package leaves out.
 publish = false
@@ -26,6 +26,9 @@ pdf-tokenizer.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
+# The CFF-outline programs' `CFF ` tables read back, each glyph's charstring
+# analysed.
+cff-font.workspace = true
 # zlib-rs beside miniz_oxide, so that stored zlib data is checked on each
 # Flate backend.
 pdf-filters = { workspace = true, features = ["zlib-rs"] }

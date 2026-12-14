@@ -5,7 +5,9 @@
 //!   stream-filter encodings, and deterministic test encryption.
 //! - **TrueType program builders ([`font`]):** Assemble TrueType programs of given glyphs
 //!   (boxes, contours, composites), `cmap` subtables of formats 4 and 12, `OS/2`, `post`,
-//!   `name` and hinting tables, or tables changed by hand, in an SFNT or a collection.
+//!   `name` and hinting tables, or tables changed by hand, in an SFNT or a collection; and
+//!   from the same parts, OpenType programs whose outlines are a `CFF ` table drawing the
+//!   glyphs by lines, name-keyed or CID-keyed, with subroutines or without.
 //! - **`qpdf` oracle runner ([`qpdf`]):** Invokes `PDF_LINT_QPDF` (or `qpdf` on `PATH`) to parse
 //!   files as JSON and decode streams, object streams, or encrypted strings for differential
 //!   testing against workspace crates.
