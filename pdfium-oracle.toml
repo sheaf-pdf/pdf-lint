@@ -34,6 +34,9 @@ path = "crates/pdf-gfx/tests/pdfium"
 path = "crates/pdf-annots/tests/pdfium"
 
 [[set]]
+path = "crates/pdf-forms/tests/pdfium"
+
+[[set]]
 path = "crates/pdf-linearize/tests/pdfium"
 
 [pins]
