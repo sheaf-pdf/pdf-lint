@@ -4056,7 +4056,9 @@ impl Pages {
     /// and 3; 6 a reference to stream 1; 7 an empty array; 8 to 11 objects
     /// that don't read, damaged, past a cap, locked and not given; 12 a stream
     /// whose data is locked; 13 and 14 streams whose data doesn't decode,
-    /// damaged and through a filter the reader doesn't take.
+    /// damaged and through a filter the reader doesn't take; 15 an object that
+    /// doesn't read for that, in an object stream through such a filter, and
+    /// 16 a reference to it.
     fn new() -> Pages {
         let id = |n| ObjectId::new(n, 0);
         let stream = || Ok(Object::stream(dict! {}));
@@ -4074,6 +4076,7 @@ impl Pages {
             ),
             (id(6), Ok(Object::reference(1))),
             (id(7), Ok(Object::from(Vec::new()))),
+            (id(16), Ok(Object::reference(15))),
             (id(12), stream()),
             (id(13), stream()),
             (id(14), stream()),
@@ -4083,6 +4086,7 @@ impl Pages {
             (9, Why::Capped),
             (10, Why::Locked),
             (11, Why::Source),
+            (15, Why::Filter),
         ] {
             objects.insert(id(n), Err(why));
         }
@@ -4232,6 +4236,50 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
     assert!(join.finish().undecoded().is_empty());
     // One of no data is still past the cap, its space and all.
     let contents = Parser::at(b"[1 0 R 13 0 R]", 0).value(&mut ()).unwrap();
+    let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(1));
+    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium);
+    assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 1 })));
+    assert!(join.finish().undecoded().is_empty());
+}
+
+/// An element whose own object doesn't read for the file's own reason, in an
+/// object stream through a filter the reader doesn't take, is gone without as
+/// a stream whose data doesn't decode is: joined as one of no data, its place
+/// kept, and said, the streams after it joined, as a render joins them and
+/// PDFium draws the rest. So is `/Contents` itself, and the end of a chain of
+/// references under ISO 32000-2's rules. Past the cap it's refused, as one of
+/// no data is.
+#[test]
+fn a_page_s_element_a_filter_hides_is_gone_without_and_said() {
+    let pages = Pages::new();
+    for (contents, rules, bytes, streams) in [
+        ("[1 0 R 15 0 R 3 0 R]", Rules::Pdfium, &b"q  Q"[..], 3),
+        ("[1 0 R 15 0 R 3 0 R]", Rules::Iso, b"q  Q", 3),
+        ("15 0 R", Rules::Pdfium, b"", 1),
+        ("15 0 R", Rules::Iso, b"", 1),
+        ("[1 0 R 16 0 R 3 0 R]", Rules::Iso, b"q  Q", 3),
+        ("16 0 R", Rules::Iso, b"", 1),
+    ] {
+        let written = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
+        let mut join = Join::new(&Lim::DEFAULT.bounds());
+        join.push_contents(&pages.0, &written, rules)
+            .unwrap_or_else(|refused| panic!("{contents} {rules:?}: {refused:?}"));
+        let page = join.finish();
+        let joined = (page.bytes(), page.stream_count());
+        assert_eq!(joined, (bytes, streams), "{contents} {rules:?}");
+        let undecoded: Vec<_> = (page.undecoded().iter())
+            .map(|e| (e.id.number, e.why))
+            .collect();
+        assert_eq!(undecoded, [(15, Why::Filter)], "{contents} {rules:?}");
+    }
+    // Under PDFium's rules a reference to a reference names no stream, and
+    // the object it names isn't read.
+    assert_eq!(
+        pages.joined("[1 0 R 16 0 R 3 0 R]").unwrap(),
+        ["q  Q", "q", "", "Q"]
+    );
+    // Past the cap, its space and all, it's refused and not said.
+    let contents = Parser::at(b"[1 0 R 15 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(1));
     let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium);
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 1 })));

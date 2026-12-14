@@ -10,11 +10,11 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use pdf_content_streams::{Concat, Join, Operations, ResCx};
+use pdf_content_streams::{Concat, Join, Operations, Pushed, ResCx};
 use pdf_fonts::{Font, Fonts, Shown};
 use pdf_objects::access;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, Resolve, Streams, Unreadable};
 use pdf_semantics::pages::{self, Inheritable};
@@ -83,7 +83,7 @@ impl fmt::Debug for Content {
 /// `page`'s content, as `objects` give its streams' data: its `/Contents`,
 /// a stream or an array of them (ISO 32000-2, 7.7.3.3), read by `rules`, as
 /// a render by the same rules reads it, and joined within `bounds`'
-/// `stream_bytes` as PDFium joins them (pdf-content-streams'
+/// `stream_bytes` and its memory as PDFium joins them (pdf-content-streams'
 /// [`Join::push_contents`]), and the color spaces its resources name, its
 /// own `/Resources` or what it inherits, sized within a fresh budget of
 /// `bounds` ([`ResCx::read`]). What it gives back is the caller's to hold:
@@ -94,7 +94,9 @@ impl fmt::Debug for Content {
 /// damaged or through a filter the reader doesn't take, is joined as one of
 /// no data, its place kept, and said ([`Concat::undecoded`]), where PDFium
 /// reads its data as written: the one way this joins them otherwise than
-/// PDFium.
+/// PDFium. An element of `/Contents`, or `/Contents` itself, whose object is
+/// in an object stream through a filter the reader doesn't take is joined
+/// so too, as PDFium finds no object there.
 ///
 /// Over any reader of a file's objects and streams' data, such as
 /// pdf-objects' `WithStreams` of a map and a function:
@@ -137,9 +139,11 @@ impl fmt::Debug for Content {
 /// [`Why::Capped`](pdf_objects::Why::Capped),
 /// [`Why::Locked`](pdf_objects::Why::Locked),
 /// [`Why::Source`](pdf_objects::Why::Source), as the reader says it), its
-/// `Why` kept (pdf-content-streams' [`Pushed`](pdf_content_streams::Pushed));
-/// never for the file's own damage. [`Error::Unreadable`] where an object of
-/// its resources doesn't read for the reader's own reason.
+/// `Why` kept (pdf-content-streams' [`Pushed`]);
+/// never for the file's own damage. [`Error::Budget`] where they're past
+/// `bounds`' memory, where that's no more than its `stream_bytes`.
+/// [`Error::Unreadable`] where an object of its resources doesn't read for the
+/// reader's own reason.
 pub fn content<'o, O>(
     objects: O,
     page: &pages::Page<'o>,
@@ -158,8 +162,8 @@ where
 }
 
 /// `page`'s content joined, as [`content`](fn@content) joins it, within
-/// `budget`'s `stream_bytes`, and the color spaces its resources name sized
-/// within `budget`.
+/// `budget`'s `stream_bytes` and what's left of its memory, and the color
+/// spaces its resources name sized within `budget`.
 fn joined<'o, O>(
     objects: O,
     page: &pages::Page<'o>,
@@ -180,10 +184,11 @@ where
     Ok((concat, res))
 }
 
-/// `page`'s `/Contents` joined, within `budget`'s `stream_bytes`: its streams
-/// as `rules` read `/Contents` and each element of it (pdf-content-streams'
-/// [`contents`](fn@pdf_content_streams::contents)), as a render by the same
-/// rules draws them.
+/// `page`'s `/Contents` joined, within `budget`'s `stream_bytes` and what's
+/// left of its memory: its streams as `rules` read `/Contents` and each element
+/// of it (pdf-content-streams' [`contents`](fn@pdf_content_streams::contents)),
+/// as a render by the same rules draws them. The join charges nothing: whoever
+/// holds the joined content charges it.
 fn streams<'o, O>(
     objects: O,
     page: &pages::Page<'o>,
@@ -193,18 +198,29 @@ fn streams<'o, O>(
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    let mut join = join(budget);
+    let mut join = Join::for_budget(budget);
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-        join.push_contents(objects, contents, rules)?;
+        join.push_contents(objects, contents, rules)
+            .map_err(|pushed| past(budget, pushed))?;
     }
     Ok(join.finish())
 }
 
-/// No streams joined yet, within what `budget` gives one stream, its
-/// [`stream_bytes`](Budget::stream_bytes), as a page's content is joined
-/// within the [`Bounds`] the budget is of.
-fn join(budget: &Budget) -> Join {
-    Join::new(&Bounds::DEFAULT.with_stream_bytes(budget.stream_bytes()))
+/// What a join within what's left of `budget` refused with: past what's left of
+/// its memory, where that's no more than its `stream_bytes`, the budget's own
+/// [`Error::Budget`], which [`Error::budget`] finds; past its `stream_bytes`, or a
+/// stream that doesn't read, as the join says ([`Error::Content`]).
+pub(crate) fn past(budget: &Budget, pushed: Pushed<Unreadable>) -> Error {
+    match pushed {
+        Pushed::TooLarge(_) if budget.memory_remaining() <= budget.stream_bytes() => {
+            Error::Budget(BudgetExhausted::Memory {
+                used: budget.memory_used(),
+                requested: budget.memory_remaining().saturating_add(1),
+                limit: budget.memory_limit(),
+            })
+        }
+        pushed => Error::Content(pushed),
+    }
 }
 
 /// A font a page's resources name ([`fonts`](fn@fonts)): its name in their
@@ -310,10 +326,14 @@ where
 /// The strings `page`'s content shows, in order, each in its font, the forms it
 /// draws followed, as PDFium reads them for its text, with no layout
 /// (pdf-fonts' [`shown`](fn@pdf_fonts::shown)): its content read by `rules`
-/// and joined as [`content`](fn@content) joins it, within `budget`'s `stream_bytes`, handed
-/// to it with the page's resources, sized within `budget`, and its fonts read
-/// through `fonts` within `budget`, what its fonts, its forms' content and the
-/// strings kept spend charged to it. What isn't read is in
+/// and joined as [`content`](fn@content) joins it, within `budget`'s
+/// `stream_bytes` and what's left of its memory, handed to it with the page's
+/// resources, sized within `budget`, and its fonts read through `fonts` within
+/// `budget`, what its fonts, its forms' content, the walk's steps and the
+/// strings kept spend charged to it. The joined content is charged to
+/// `budget`'s memory while it's read, and given back as the call returns, as
+/// what the walk holds is; the fonts and the strings kept stay charged. What
+/// isn't read is in
 /// the answer ([`Shown::unread`]), never guessed: a stream of the page's or a
 /// form's whose data doesn't decode among it, which PDFium reads as written
 /// ([`Unread::Undecoded`](pdf_fonts::Unread::Undecoded)).
@@ -350,8 +370,9 @@ where
 /// As [`content`](fn@content) fails: [`Error::Content`] where its streams are
 /// past `budget`'s `stream_bytes` or one doesn't read for the reader's own
 /// reason (past a cap, behind a password or not given), its
-/// [`Why`](pdf_objects::Why) kept, and [`Error::Unreadable`] where its
-/// resources don't read for it.
+/// [`Why`](pdf_objects::Why) kept, [`Error::Budget`] where they're past what's
+/// left of its memory, where that's no more than its `stream_bytes`, and
+/// [`Error::Unreadable`] where its resources don't read for it.
 pub fn text<'o, O>(
     objects: O,
     fonts: &Fonts,
@@ -363,15 +384,33 @@ where
     O: Resolve<'o> + Streams + Copy,
 {
     phase!(DEBUG, "text");
-    let (concat, res) = joined(objects, page, rules, budget)?;
-    let resources = page.attribute(Inheritable::Resources);
+    phase!(DEBUG, "content");
+    let concat = streams(objects, page, rules, budget)?;
+    // The joined content is held while what it shows is read, and given back
+    // after, failing or not.
+    let held = concat.bytes().len();
+    budget.charge_memory(held)?;
+    let shown = shown_of(objects, fonts, page, &concat, budget);
+    budget.release_memory(held);
+    shown
+}
+
+/// What `concat`, `page`'s content, shows ([`text`](fn@text)), the color spaces
+/// its resources name sized within `budget`.
+fn shown_of<'o, O>(
+    objects: O,
+    fonts: &Fonts,
+    page: &pages::Page<'o>,
+    concat: &Concat<'_>,
+    budget: &mut Budget,
+) -> Result<Shown, Error>
+where
+    O: Resolve<'o> + Streams + Copy,
+{
+    let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
+    let res = ResCx::read(objects, resources, budget)?;
     Ok(pdf_fonts::shown(
-        objects,
-        fonts,
-        resources.map(|resources| resources.written),
-        &concat,
-        &res,
-        budget,
+        objects, fonts, resources, concat, &res, budget,
     ))
 }
 
@@ -470,7 +509,8 @@ pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// `budget`'s `stream_bytes`, or [`Error::Gfx`] if interpretation hits a cap
+/// `budget`'s `stream_bytes`, [`Error::Budget`] if under what's left of its
+/// memory, where that's no more, or [`Error::Gfx`] if interpretation hits a cap
 /// or the budget, overflows `f32`, fails to lex, or encounters an unreadable
 /// indirect object/stream.
 pub fn interpret<'o, O>(
@@ -525,7 +565,8 @@ where
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// `budget`'s `stream_bytes`, or [`Error::Gfx`] if `page` has undecoded
+/// `budget`'s `stream_bytes`, [`Error::Budget`] if under what's left of its
+/// memory, where that's no more, or [`Error::Gfx`] if `page` has undecoded
 /// streams, capped inline images, unwritable constructs, or interpretation
 /// fails, the budget run out among it.
 pub fn encode<'o, O>(
@@ -576,7 +617,8 @@ where
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// `budget`'s `stream_bytes`, or [`Error::Gfx`] if interpretation fails
+/// `budget`'s `stream_bytes`, [`Error::Budget`] if under what's left of its
+/// memory, where that's no more, or [`Error::Gfx`] if interpretation fails
 /// or what's kept is past the budget's memory.
 #[cfg(feature = "text-layout")]
 pub fn text_page<'o, O>(
@@ -696,7 +738,8 @@ where
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// `budget`'s `stream_bytes`, or [`Error::Gfx`] if interpretation fails or
+/// `budget`'s `stream_bytes`, [`Error::Budget`] if under what's left of its
+/// memory, where that's no more, or [`Error::Gfx`] if interpretation fails or
 /// exhausts `budget`.
 pub fn detect_invisible_text<'o, O>(
     objects: O,

@@ -928,7 +928,8 @@ pub fn shown(data: &[u8]) -> usize {
                 Unread::Form { error, .. }
                 | Unread::Font { error, .. }
                 | Unread::State { error, .. }
-                | Unread::Strings { error, .. } => error,
+                | Unread::Strings { error, .. }
+                | Unread::Steps { error, .. } => error,
                 _ => continue,
             };
             let past = |u: &Unreadable| u.why == Why::Limit;
@@ -962,6 +963,7 @@ pub fn shown(data: &[u8]) -> usize {
                 | Unread::Font { .. }
                 | Unread::State { .. }
                 | Unread::Strings { .. }
+                | Unread::Steps { .. }
         )
     });
     if !read_hit_shared_cap {
@@ -978,8 +980,9 @@ pub fn shown(data: &[u8]) -> usize {
 }
 
 /// What content is read within here ([`shown`]): a form drawn within itself twice is
-/// drawn until this memory is spent, which a run spends in a few milliseconds.
-const SHOWN_BUDGET: Bounds = Bounds::DEFAULT.with_memory(1 << 16);
+/// drawn until this memory is spent on what it shows, or this work on its draws where
+/// it shows nothing, which a run spends in a few milliseconds.
+const SHOWN_BUDGET: Bounds = Bounds::DEFAULT.with_memory(1 << 16).with_work(1 << 16);
 
 /// What's been spent of `budget`: its memory and its work.
 fn spent(budget: &Budget) -> (usize, u64) {
@@ -2549,14 +2552,21 @@ mod tests {
 
     /// A self-recursive form with two `/X Do` calls that exhausts `SHOWN_BUDGET` along the
     /// first branch still leaves budget for the second branch within less; `shown` must
-    /// not assert subsequence monotonicity in that case. Its memory is spent on the
-    /// first branch's draws and strings, 21 `A`s, and then on 8 `B`s as it unwinds, until
-    /// a string past it stops the walk.
+    /// not assert subsequence monotonicity in that case. Its memory, beside the form's
+    /// content and the steps, held once, is spent on the strings, `A`s and `B`s as it
+    /// goes down and back up the first branches, until a string past it stops the walk.
     #[test]
     fn shown_recursive_form_exhausting_budget_keeps_every_promise() {
         let mut content = b"/H 9 Tf (A) Tj /X Do (B) Tj /X Do ".to_vec();
         content.resize(3_181, b' ');
-        assert_eq!(shown(&content), 29);
+        assert_eq!(shown(&content), 953);
+    }
+
+    /// A form drawn within itself twice that shows nothing, which no memory it keeps
+    /// bounds, is drawn until `SHOWN_BUDGET`'s work is spent.
+    #[test]
+    fn shown_recursive_form_showing_nothing_ends_on_the_work() {
+        assert_eq!(shown(b"/X Do /X Do "), 0);
     }
 
     /// A seed's objects as a file, each stream's data as it is; a seed that's no such

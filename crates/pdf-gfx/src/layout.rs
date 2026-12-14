@@ -30,7 +30,7 @@ use unicode_bidi::{BidiClass, BidiInfo};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::geom::{Matrix, Point, Quad, Rect};
-use crate::interp::{Forms, Kind, Opts, Summary, Wants, interpret_with};
+use crate::interp::{Forms, Kind, Opts, Summary, Wants, holding, interpret_held};
 use crate::marked::Marks;
 use crate::phases::phase;
 use crate::text::TextShow;
@@ -408,7 +408,7 @@ impl TextPage {
     ///
     /// # Errors
     ///
-    /// Propagates any [`Error`] returned by [`interpret_with`], and
+    /// Propagates any [`Error`] returned by [`interpret_with`](crate::interpret_with), and
     /// [`Error::Budget`] where what's kept is past what's left of `budget`'s
     /// memory.
     pub fn extract<'a, S>(
@@ -446,6 +446,27 @@ impl TextPage {
         F: Sink<Fault> + ?Sized,
     {
         phase!(DEBUG, "gfx.text_page", content_len = content.bytes().len());
+        holding(content, budget, |budget, held| {
+            Self::extract_held(streams, content, resources, fonts, opts, budget, held, sink)
+        })
+    }
+
+    /// [`TextPage::extract_with`]'s work, `content` held by it ([`holding`]).
+    #[allow(clippy::too_many_arguments)]
+    fn extract_held<'a, S, F>(
+        streams: S,
+        content: &Concat<'_>,
+        resources: Option<&'a pdf_objects::Object>,
+        fonts: &Fonts,
+        opts: TextPageOpts,
+        budget: &mut Budget,
+        held: &mut usize,
+        sink: &mut F,
+    ) -> Result<Self, Error>
+    where
+        S: Resolve<'a> + Streams + Copy,
+        F: Sink<Fault> + ?Sized,
+    {
         let mut raw: Vec<RawCluster> = Vec::new();
         let mut pending_actual: Option<ActualPending> = None;
         let mut ran_out = None;
@@ -458,15 +479,16 @@ impl TextPage {
             },
         };
 
-        let summary = interpret_with(
+        let summary = interpret_held(
             streams,
             content,
             resources,
             fonts,
             interp_opts,
             budget,
+            held,
             sink,
-            |ev| {
+            &mut |ev| {
                 let before = raw.len();
                 let active_actual = if opts.actual_text {
                     outermost_actual(ev.marks)

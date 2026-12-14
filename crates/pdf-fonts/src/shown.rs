@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_content_streams::{Concat, FORM_DEPTH, Join, Operand, Operator, Pushed, ResCx};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::object::Stream;
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams, Unreadable};
 
@@ -54,14 +54,18 @@ const GIVEN: ObjectId = ObjectId::new(0, 0);
 ///   within itself too, to [`FORM_DEPTH`] deep: PDFium draws none deeper.
 ///
 /// What it reads spends `budget`: lexing `content` and
-/// each form's content, once a call, as pdf-content-streams' lexing spends it; each
-/// form's content, decoded once a call, its bytes of memory each time it's drawn, as
-/// reading it is work each time, and a unit of work each time; what each font
-/// costs, once a call ([`FontScope::font`]); and each string kept, its bytes and its
-/// place in [`Shown::strings`], of memory as it's kept. Forms that each draw another
-/// twice are drawn 2 to the 40 times, each little work, but not so many: past what's
-/// left of `budget`'s work, a form isn't drawn, and past what's left of its memory,
-/// a string isn't kept, nor anything shown after it. A Type 3 font's glyphs, which
+/// each form's content, once a call, as pdf-content-streams' lexing spends it; what
+/// it holds while it runs, of memory, given back as it returns: each form's content,
+/// decoded once a call, its bytes once, and what it keeps of each operation it
+/// reads of `content` and of each form, a step of the walk, its place and the name
+/// or the string it holds, as it's lexed; each time a form is drawn, a unit of work,
+/// and a unit for each step of it walked; what each font costs, once a call
+/// ([`FontScope::font`]); and each string kept, its bytes and its place in
+/// [`Shown::strings`], of memory as it's kept, which isn't given back: the strings
+/// are the caller's. Forms that each draw another twice are drawn 2 to the 40
+/// times, each little work, but not so many: past what's left of `budget`'s work, a
+/// form isn't drawn, and past what's left of its memory, a string isn't kept, nor
+/// anything shown after it, and the steps of content stop at the operation past it. A Type 3 font's glyphs, which
 /// are content, aren't walked: a string in one is its codes' text, as for any font.
 /// Nor is anything an annotation draws: only `content` and the forms it draws. Nor is
 /// any position, size or order on the page: strings are given as the content shows
@@ -72,7 +76,8 @@ const GIVEN: ObjectId = ObjectId::new(0, 0);
 /// or past what's left of `budget`'s work; a form or a font past what's left of its
 /// memory, or that doesn't read for a reason that's the caller's ([`Error`]), whose
 /// strings then aren't shown, and a graphics state that doesn't, after which none are
-/// until a font is picked; a string past what's left of its memory, and the rest;
+/// until a font is picked; a string past what's left of its memory, and the rest; an
+/// operation whose step is past it, and what follows it in its content;
 /// content that doesn't lex past a point, a constant of pdf-content-streams' or
 /// what's left of `budget` among it; and a stream whose data doesn't decode, damaged
 /// or through a filter the reader doesn't take, one of `content`'s
@@ -129,12 +134,13 @@ where
     O: Resolve<'o> + Streams + Copy,
 {
     phase!(DEBUG, "shown", bytes = content.bytes().len());
+    let mut held = 0;
     let page = Frame {
         form: None,
         owner: GIVEN,
         resources,
         res: ResOf::Given,
-        script: Rc::new(steps_of(content, res, budget)),
+        script: Rc::new(steps_of(content, res, budget, &mut held)),
         next: 0,
         current: Current::None,
         saved: Vec::new(),
@@ -147,6 +153,7 @@ where
         forms: HashMap::new(),
         scripts: HashMap::new(),
         spaces: Vec::new(),
+        held,
         shown: Shown::default(),
     };
     for error in content.undecoded() {
@@ -211,9 +218,18 @@ where
                 walk.shown.unread.push(Unread::Content { form, error });
                 None
             }
+            Step::Past(past) => {
+                let (form, (at, exhausted)) = (frame.form, **past);
+                let error = Error::Budget(exhausted);
+                walk.shown.unread.push(Unread::Steps { form, at, error });
+                None
+            }
         };
         frames.extend(drawn);
     }
+    // What the walk held while it ran, the forms' content and the steps, is let
+    // go with it; the strings kept are the caller's.
+    walk.budget.release_memory(walk.held);
     walk.shown
 }
 
@@ -385,6 +401,18 @@ pub enum Unread {
         /// Why it isn't kept: the budget run out ([`Error::Budget`]).
         error: Error,
     },
+    /// The operation written at `at` in a form's content or the content given, and
+    /// what follows it: keeping what the walk reads of it, its step, is past what's
+    /// left of the budget's memory, which each operation the walk reads is charged
+    /// as it's lexed, so what it shows after that isn't read.
+    Steps {
+        /// The form whose content it's in; none for the content given.
+        form: Option<ObjectId>,
+        /// Where the operation starts in that content.
+        at: usize,
+        /// Why its step isn't kept: the budget run out ([`Error::Budget`]).
+        error: Error,
+    },
     /// A stream of the content given, or of a form's content, whose data doesn't
     /// decode for the file's own reason, damaged or through a filter the reader
     /// doesn't take ([`Why::Damaged`](pdf_objects::Why::Damaged),
@@ -431,6 +459,12 @@ impl fmt::Debug for Unread {
                 .field("at", at)
                 .field("error", error)
                 .finish(),
+            Unread::Steps { form, at, error } => f
+                .debug_struct("Steps")
+                .field("form", form)
+                .field("at", at)
+                .field("error", error)
+                .finish(),
             Unread::Undecoded { form, error } => f
                 .debug_struct("Undecoded")
                 .field("form", form)
@@ -441,9 +475,11 @@ impl fmt::Debug for Unread {
 }
 
 /// What content does that the walk reads, in order: its operations lexed once, so a
-/// form drawn many times isn't lexed again.
+/// form drawn many times isn't lexed again. Each is charged to the budget's memory
+/// as it's kept ([`Step::kept`]), as many as content of a few bytes an operation
+/// makes being many times its length.
 #[derive(Debug)]
-enum Step {
+pub(crate) enum Step {
     /// `q`.
     Save,
     /// `Q`.
@@ -458,13 +494,33 @@ enum Step {
     Draw(Vec<u8>),
     /// The content lexed no further.
     Stop(pdf_content_streams::Error),
+    /// The operation at the place given read, and its step past what's left of the
+    /// budget's memory: the steps go no further. Boxed, so that the steps' size is
+    /// a string's.
+    Past(Box<(usize, BudgetExhausted)>),
 }
 
-/// `content`'s steps, lexed with `res`, spending `budget`.
-fn steps_of(content: &Concat<'_>, res: &ResCx, budget: &mut Budget) -> Vec<Step> {
+impl Step {
+    /// What keeping it is charged of the budget's memory: its place in the steps,
+    /// and the name or the string it holds.
+    pub(crate) fn kept(&self) -> usize {
+        let held = match self {
+            Step::Font(name) | Step::State(name) | Step::Draw(name) => name.len(),
+            Step::Show { bytes, .. } => bytes.len(),
+            Step::Save | Step::Restore | Step::Stop(_) | Step::Past(_) => 0,
+        };
+        size_of::<Step>().saturating_add(held)
+    }
+}
+
+/// `content`'s steps, lexed with `res`, spending `budget`: each step kept charged
+/// to its memory as it's kept, and what that comes to added to `held`, for the walk
+/// to give back as it returns. Past what's left of its memory, the steps end at the
+/// operation that's past it ([`Step::Past`]).
+fn steps_of(content: &Concat<'_>, res: &ResCx, budget: &mut Budget, held: &mut usize) -> Vec<Step> {
     let mut steps = Vec::new();
     let mut operations = content.operations(res, budget.take());
-    for operation in &mut operations {
+    while let Some(operation) = operations.next() {
         let operation = match operation {
             Ok(operation) => operation,
             Err(error) => {
@@ -472,6 +528,7 @@ fn steps_of(content: &Concat<'_>, res: &ResCx, budget: &mut Budget) -> Vec<Step>
                 break;
             }
         };
+        let before = steps.len();
         match operation.operator() {
             Operator::Save => steps.push(Step::Save),
             Operator::Restore => steps.push(Step::Restore),
@@ -514,6 +571,17 @@ fn steps_of(content: &Concat<'_>, res: &ResCx, budget: &mut Budget) -> Vec<Step>
             }
             _ => {}
         }
+        let kept: usize = steps[before..].iter().map(Step::kept).sum();
+        if kept == 0 {
+            continue;
+        }
+        if let Err(exhausted) = operations.budget_mut().charge_memory(kept) {
+            steps.truncate(before);
+            let at = operation.range().start;
+            steps.push(Step::Past(Box::new((at, exhausted))));
+            break;
+        }
+        *held = held.saturating_add(kept);
     }
     *budget = operations.into_budget();
     steps
@@ -593,6 +661,9 @@ struct Walk<'w, 'o, O> {
     scripts: HashMap<(ObjectId, ResOf), Rc<Vec<Step>>>,
     /// The color spaces of the forms' own resources that have some.
     spaces: Vec<ResCx>,
+    /// What the walk holds charged to the budget's memory, each form's content and
+    /// each script's steps, given back as it returns.
+    held: usize,
     shown: Shown,
 }
 
@@ -709,17 +780,6 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
                 return None;
             }
         };
-        let len = read.content.bytes().len();
-        if let Err(exhausted) = self.budget.charge_memory(len) {
-            let (name, form, error) = (name.to_vec(), Some(id), Error::Budget(exhausted));
-            self.shown.unread.push(Unread::Form { name, form, error });
-            return None;
-        }
-        let _ = self.budget.charge_work(1);
-        for error in read.content.undecoded() {
-            let (form, error) = (Some(id), error.clone());
-            self.shown.unread.push(Unread::Undecoded { form, error });
-        }
         let (owner, resources, res) = match read.own {
             Some((own, res)) => (id, Some(own), res),
             None => (caller.owner, caller.resources, caller.res),
@@ -731,11 +791,23 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
                     ResOf::Given => self.given.1,
                     ResOf::Own(i) => &self.spaces[i],
                 };
-                let script = Rc::new(steps_of(&read.content, res_cx, self.budget));
+                let script = steps_of(&read.content, res_cx, self.budget, &mut self.held);
+                let script = Rc::new(script);
                 self.scripts.insert((id, res), Rc::clone(&script));
                 script
             }
         };
+        // A unit of work each form drawn, and a unit each step of it walked again:
+        // past what's left, it isn't drawn.
+        let walked = u64::try_from(script.len()).unwrap_or(u64::MAX);
+        if self.budget.charge_work(walked.saturating_add(1)).is_err() {
+            self.shown.unread.push(Unread::Many { form: id });
+            return None;
+        }
+        for error in read.content.undecoded() {
+            let (form, error) = (Some(id), error.clone());
+            self.shown.unread.push(Unread::Undecoded { form, error });
+        }
         Some(Frame {
             form: Some(id),
             owner,
@@ -813,6 +885,11 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             // which leaves the form unread as that does.
             Err(_) => return Err(past(self.budget, id, None)),
         }
+        let content = join.finish();
+        // Held while the walk lasts, charged once however often it's drawn.
+        let len = content.bytes().len();
+        self.budget.charge_memory(len)?;
+        self.held = self.held.saturating_add(len);
         let own = match (own, spaces) {
             (Some(own), true) => {
                 let res = ResCx::read(self.objects, Some(own), self.budget)?;
@@ -822,9 +899,6 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             (Some(own), false) => Some((own, ResOf::Given)),
             (None, _) => None,
         };
-        Ok(FormRead {
-            content: join.finish(),
-            own,
-        })
+        Ok(FormRead { content, own })
     }
 }

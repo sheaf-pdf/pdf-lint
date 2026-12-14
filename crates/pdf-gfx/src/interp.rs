@@ -312,7 +312,7 @@ pub struct Summary {
     pub interpreted: usize,
     /// Bytes decompressed and charged to the budget's memory: the page's
     /// content, distinct Form XObject streams, font streams, and CID glyph
-    /// outlines.
+    /// outlines; the content and the forms' streams while the call runs.
     pub decompressed: usize,
     /// Placed path segments across painted and clipping paths.
     pub segments: usize,
@@ -338,14 +338,17 @@ pub struct Summary {
 /// form it draws: of its work, a unit each operator, each glyph placed and each
 /// path segment painted or clipped, and a unit each
 /// [`WORK_BYTES`] of content interpreted, a
-/// form's content again each time it's drawn; of its memory, the page's content,
-/// each form's stream the first time it's drawn, the fonts' streams and glyph
-/// outlines (as pdf-fonts charges them) with the note of each glyph whose outline
-/// is charged, the path segments held at once (the path being built and the clip)
-/// as they reach a new peak, and each glyph's box held for a clip of text as it's
-/// held; and what reading the content and its resources spends
-/// (pdf-content-streams'). A form drawn [`FORM_DEPTH`] deep is refused
-/// ([`Refused::Depth`]).
+/// form's content again each time it's drawn; of its memory, what it holds while
+/// it runs, the content it's given, as it starts, and each form's stream the
+/// first time it's drawn, all given back as it returns, failing or not, so
+/// content interpreted again under one budget is charged once a call, not once a
+/// time it's read; and what it charges and doesn't give back: the fonts' streams
+/// and glyph outlines (as pdf-fonts charges them, kept by `fonts`) with the note of
+/// each glyph whose outline is charged, the path segments held at once (the path
+/// being built and the clip) as they reach a new peak, and each glyph's box held
+/// for a clip of text as it's held; and what reading the content and its
+/// resources spends (pdf-content-streams'). A form drawn [`FORM_DEPTH`] deep is
+/// refused ([`Refused::Depth`]).
 ///
 /// What `visit` keeps of the events it's handed it charges to the same budget,
 /// through [`Event::budget`], and stops ([`ControlFlow::Break`]) where a charge is
@@ -411,7 +414,53 @@ where
     S: Sink<Fault> + ?Sized,
 {
     phase!(DEBUG, "interpret", bytes = content.bytes().len());
-    budget.charge_memory(content.bytes().len())?;
+    holding(content, budget, |budget, held| {
+        interpret_held(
+            objects, content, resources, fonts, opts, budget, held, sink, &mut visit,
+        )
+    })
+}
+
+/// `body`, a public entry's, run with `content` held: its length charged to
+/// `budget`'s memory first, and given back as `body` returns, whatever it
+/// returns, with what `body` adds to the count it's handed, each form's stream an
+/// interpretation under it read ([`interpret_held`]). So the content an entry is
+/// given is charged once while it runs, however many times it's read, and what's
+/// held while it runs isn't charged past it. What `body` charges otherwise, and
+/// what a visitor charges through [`Event::budget`], stays charged: it's what the
+/// caller is given back, or keeps.
+pub(crate) fn holding<T>(
+    content: &Concat<'_>,
+    budget: &mut Budget,
+    body: impl FnOnce(&mut Budget, &mut usize) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let mut held = content.bytes().len();
+    budget.charge_memory(held)?;
+    let ran = body(budget, &mut held);
+    budget.release_memory(held);
+    ran
+}
+
+/// Interprets `content` as [`interpret_with`] does, the content held by the
+/// caller and charged by it ([`holding`]): it charges nothing for the content,
+/// and adds to `held` the bytes of each form's stream it charges as it reads one,
+/// on every path, for the caller to give back once the run's forms are let go.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn interpret_held<'o, O, S>(
+    objects: O,
+    content: &Concat<'_>,
+    resources: Option<&'o Object>,
+    fonts: &Fonts,
+    opts: Opts,
+    budget: &mut Budget,
+    held: &mut usize,
+    sink: &mut S,
+    visit: &mut dyn FnMut(Event<'_>) -> ControlFlow<()>,
+) -> Result<Summary, Error>
+where
+    O: Resolve<'o> + Streams + Copy,
+    S: Sink<Fault> + ?Sized,
+{
     let page_res = ResCx::read(objects, resources, budget)?;
     let reader = ObjReader::new(objects, sink);
     let mut run = Run {
@@ -420,7 +469,7 @@ where
         page_res: &page_res,
         fonts: fonts.scope(),
         opts,
-        visit: &mut visit,
+        visit,
         summary: Summary::default(),
         saved: 0,
         path: Vec::new(),
@@ -429,6 +478,7 @@ where
         outlines: HashSet::new(),
         budget,
         held: 0,
+        forms: 0,
     };
     run.summary.decompressed = content.bytes().len();
     let top = Frame {
@@ -439,10 +489,11 @@ where
         owner: PAGE_OWNER,
         res: &page_res,
     };
-    match run
+    let ran = run
         .stream(&top, State::default(), Marks::default())
-        .map_err(|e| e.within(None))
-    {
+        .map_err(|e| e.within(None));
+    *held = held.saturating_add(run.forms);
+    match ran {
         Ok(()) => {}
         Err(Halt::Break) => run.summary.stopped = true,
         Err(Halt::Fail(e)) => return Err(e),
@@ -472,6 +523,10 @@ struct Run<'a, 'c, 'o, O, S: ?Sized> {
     /// The most path segments held at once so far (the path being built and
     /// the clip), what the budget's memory has been charged for.
     held: usize,
+    /// The bytes of each form's stream charged to the budget's memory as it was
+    /// read and kept in `xobjects`, which the entry gives back as it returns
+    /// ([`holding`]).
+    forms: usize,
 }
 
 enum Drawn<'o> {
@@ -1383,6 +1438,10 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         let read = XObject::read(self.reader, id, self.budget, decode_forms)?;
         let drawn = match read {
             XObject::Form(form) => {
+                // Its stream is kept while the run lasts, charged as it is and
+                // given back once the run's done.
+                self.budget.charge_memory(form.data.len())?;
+                self.forms = self.forms.saturating_add(form.data.len());
                 self.summary.decompressed += form.data.len();
                 let res = match form
                     .resources

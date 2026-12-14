@@ -22,7 +22,7 @@ use pdf_gfx::{
     InvisibleTextOpts, PageGeom, PlacedLine, PlacedWord, Rect, Rotation, StripOpts, StrippedStreams,
 };
 use pdf_objects::access;
-use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Data, Stream};
 use pdf_objects::store::ObjectStore;
 use pdf_objects::{
@@ -40,6 +40,7 @@ use pdf_structure::Document;
 use pdf_structure::write::{self, Deflate};
 
 use crate::error::Error;
+use crate::page::past;
 
 /// The resource a standard 14 font is, to draw text in it
 /// ([`ContentWriter::font`]): its dictionary, pdf-fonts'
@@ -828,9 +829,12 @@ pub(crate) fn add_invisible_text_lines_in(
 /// With nothing changed: [`Error::NoPageTree`] if `page_id` does not resolve
 /// to a page dictionary, [`Error::Semantics`] if walking `/Parent` fails,
 /// [`Error::Content`] if joining `/Contents` exceeds `budget`'s `stream_bytes`
-/// or fails to decode for a caller reason, [`Error::Gfx`] if stripping fails
-/// or exhausts `budget`, [`Error::Unreadable`] for caller-level read failures,
-/// or [`Error::Write`] if stream deflation fails.
+/// or fails to decode for a caller reason, [`Error::Budget`] if it exceeds
+/// what's left of `budget`'s memory, where that's no more, [`Error::Gfx`] if
+/// stripping fails or exhausts `budget`, or the content has a stream whose data
+/// doesn't decode, or an element whose object a filter hides
+/// ([`pdf_gfx::Error::PageStream`]), [`Error::Unreadable`] for caller-level read
+/// failures, or [`Error::Write`] if stream deflation fails.
 pub fn strip_invisible_text(
     doc: &mut Document,
     page_id: ObjectId,
@@ -904,9 +908,9 @@ pub(crate) fn strip_invisible_text_with_streams(
             streams,
         };
         let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
-        let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(budget.stream_bytes()));
+        let mut join = Join::for_budget(budget);
         if let Some(contents) = page_dict.get(b"Contents") {
-            join.push_contents(view, contents, rules)?;
+            (join.push_contents(view, contents, rules)).map_err(|pushed| past(budget, pushed))?;
         }
         let concat = join.finish();
         let inherited_res = pages::inherited(view, page_dict, Inheritable::Resources, rules)?;

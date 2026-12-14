@@ -4365,6 +4365,65 @@ fn a_fan_out_of_one_pixel_fills_and_strokes_stops_on_the_renders_memory() {
     out_of_memory(render(&forms(20)));
 }
 
+/// A Type 3 glyph's content is held while it's drawn, charged to the render's
+/// memory as the interpreter takes it and given back as it returns, so a glyph
+/// shown many times holds its content once at a time: what a string of it needs of
+/// memory is what one glyph's does, however long the string.
+#[test]
+fn a_type3_glyph_shown_many_times_holds_its_content_once_at_a_time() {
+    // A glyph that draws no path, so that nothing of its own is kept between draws.
+    let mut glyph = b"1 0 d0".to_vec();
+    glyph.extend_from_slice(&b" q Q".repeat(256));
+    let font = Object::from(dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("Type3"),
+        "FontBBox" => vec![Object::from(0), Object::from(0), Object::from(1), Object::from(1)],
+        "FontMatrix" => vec![
+            Object::from(1), Object::from(0), Object::from(0),
+            Object::from(1), Object::from(0), Object::from(0),
+        ],
+        "CharProcs" => dict! { "a" => Object::reference(5) },
+        "Encoding" => dict! {
+            "Type" => Object::name("Encoding"),
+            "Differences" => vec![Object::from(65), Object::name("a")],
+        },
+        "FirstChar" => 65,
+        "LastChar" => 65,
+        "Widths" => vec![Object::from(1)],
+    });
+    let shown = |times: usize| {
+        let content = format!("BT /F3 1 Tf 0 0 Td ({}) Tj ET", "A".repeat(times));
+        let resources = Object::from(dict! { "Font" => dict! { "F3" => font.clone() } });
+        let glyph = Object::from(Stream::new(dict! {}, glyph.clone()));
+        one_page(64, content.as_bytes(), resources, vec![(5, glyph)])
+    };
+    // The least memory `pdf` renders within, found by halves.
+    let least = |pdf: &[u8]| {
+        let draws = |memory| {
+            render_spending(pdf, 64, &mut Bounds::DEFAULT.with_memory(memory).budget()).is_ok()
+        };
+        let (mut no, mut yes) = (0, 1 << 24);
+        assert!(draws(yes));
+        while yes - no > 1 {
+            let mid = no + (yes - no) / 2;
+            if draws(mid) { yes = mid } else { no = mid }
+        }
+        yes
+    };
+    let once = least(&shown(1));
+    let many = shown(200);
+    // The page's content is 199 bytes longer, held while it's interpreted.
+    assert_eq!(least(&many), once + 199);
+    assert!(
+        render_spending(
+            &many,
+            64,
+            &mut Bounds::DEFAULT.with_memory(once + 198).budget()
+        )
+        .is_err()
+    );
+}
+
 /// The glyph outlines text holds at once, in the paths a string is drawn
 /// into until it's painted and a clip's until its text object ends, are
 /// charged to the render's memory as far as they pass the most held before: a

@@ -32,7 +32,7 @@ use pdf_objects::{Object, ObjectId, Resolve, Streams, serialize};
 use crate::error::{Error, Unwritable};
 use crate::fault::Fault;
 use crate::geom::{Matrix, Point};
-use crate::interp::{At, Event, Forms, Kind, Opts, Wants, interpret_with, scanned};
+use crate::interp::{At, Event, Forms, Kind, Opts, Wants, holding, interpret_held, scanned};
 use crate::phases::phase;
 use crate::state::nums;
 
@@ -117,7 +117,25 @@ where
     if let Some(unreadable) = content.undecoded().first() {
         return Err(Error::PageStream(unreadable.clone()));
     }
+    holding(content, budget, |budget, held| {
+        encode_held(objects, content, resources, fonts, budget, held, sink)
+    })
+}
 
+/// [`encode_with`]'s work, `content` held by it ([`holding`]).
+fn encode_held<'o, O, S>(
+    objects: O,
+    content: &Concat<'_>,
+    resources: Option<&'o Object>,
+    fonts: &Fonts,
+    budget: &mut Budget,
+    held: &mut usize,
+    sink: &mut S,
+) -> Result<EncodedPage, Error>
+where
+    O: Resolve<'o> + Streams + Copy,
+    S: Sink<Fault> + ?Sized,
+{
     let mut page = StreamOut::default();
     let mut form_index: HashMap<ObjectId, usize> = HashMap::new();
     let mut forms: Vec<(ObjectId, StreamOut)> = Vec::new();
@@ -132,15 +150,16 @@ where
         },
     };
 
-    interpret_with(
+    interpret_held(
         objects,
         content,
         resources,
         fonts,
         opts,
         budget,
+        held,
         sink,
-        |event| {
+        &mut |event| {
             match event.kind {
                 Kind::FormBegin(form) => {
                     let (idx, first) = match form_index.get(&form.form) {

@@ -623,6 +623,9 @@ fn every_case_reads_and_reencodes_as_pdfium_reads_it() {
                         why: Unwritable::InlineStream,
                         ..
                     }) if name == "images-inline-broken-filter" => {}
+                    // An element gone without isn't written back: the content
+                    // isn't re-encoded.
+                    Err(Error::PageStream(_)) if name == "contents-element-hidden-by-a-filter" => {}
                     Err(err) => {
                         wrong.push(format!("{name} failed to re-encode: {err}"));
                     }

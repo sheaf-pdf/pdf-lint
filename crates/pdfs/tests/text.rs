@@ -9,10 +9,13 @@ use pdf_fixtures::fixture::{self, Body, Xref};
 use pdfs::pdf_content_streams::Pushed;
 use pdfs::pdf_crypt::Password;
 use pdfs::pdf_crypt::writer::{Kind, Settings};
+use pdfs::pdf_fonts::Fonts;
 use pdfs::pdf_fonts::{Error as FontError, Unread};
 use pdfs::pdf_objects::limits::{Bounds, BudgetExhausted};
 use pdfs::pdf_objects::{Dict, Object, ObjectId, Why, dict};
-use pdfs::{Error, Options};
+use pdfs::pdf_semantics::pages::{self, Inheritable};
+use pdfs::pdf_tokenizer::Rules;
+use pdfs::{Error, Options, pdf_fonts};
 
 fn r(n: u32) -> Object {
     Object::reference(n)
@@ -68,9 +71,10 @@ const A_IS_Z: &str =
     "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <005A> endbfchar";
 
 /// F1's `/ToUnicode` in [`two_pages`]: [`A_IS_Z`], with room after it, so that
-/// it's longer than what a page's strings and forms are charged, kept and drawn.
+/// it's longer than what reading a page's text holds and keeps: its content, the
+/// steps the walk reads of it, its forms and its strings.
 fn a_is_z_spaced() -> String {
-    format!("{A_IS_Z}{}", " ".repeat(256))
+    format!("{A_IS_Z}{}", " ".repeat(1 << 10))
 }
 
 /// Two pages over the same fonts: F1, Courier with a `/ToUnicode` (20, 21), F2
@@ -351,4 +355,198 @@ fn a_stream_that_does_not_decode_is_read_as_none_and_said() {
         assert_eq!(said, [(None, page_stream), (Some(form), form)], "{filter}");
         assert!(!text.is_whole());
     }
+}
+
+/// A file of one page, 3, whose `/Contents` is `[10 0 R 11 0 R 12 0 R]`: 10 and 12
+/// streams of `before` and `after`, and 11 an object in object stream 13, whose
+/// data is through a filter no reader takes, listed by cross-reference stream 14;
+/// the page's `/Font` F1 is Courier.
+fn hidden_by_a_filter(before: &str, after: &str) -> Vec<u8> {
+    let mut file = b"%PDF-1.7\n".to_vec();
+    let mut at = [0; 15];
+    let mut object = |file: &mut Vec<u8>, n: usize, body: &[u8]| {
+        at[n] = file.len();
+        file.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        file.extend_from_slice(body);
+        file.extend_from_slice(b"\nendobj\n");
+    };
+    let stream = |dict: &str, data: &[u8]| {
+        let head = format!("<< {dict} /Length {} >>\nstream\n", data.len());
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    object(&mut file, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+    object(&mut file, 2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+        /Contents [10 0 R 11 0 R 12 0 R] /Resources << /Font << /F1 << /Type /Font \
+        /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >> >> >> >>";
+    object(&mut file, 3, page.as_bytes());
+    object(&mut file, 10, &stream("", before.as_bytes()));
+    object(&mut file, 12, &stream("", after.as_bytes()));
+    let packed = "/Type /ObjStm /N 1 /First 5 /Filter /JBIG2Decode";
+    object(&mut file, 13, &stream(packed, b"11 0 [ ]"));
+    let row = |kind: u8, field: usize, index: u16| {
+        let [a, b, c, d] = (field as u32).to_be_bytes();
+        let [e, f] = index.to_be_bytes();
+        [kind, a, b, c, d, e, f]
+    };
+    at[14] = file.len();
+    let rows: Vec<u8> = (0..15)
+        .flat_map(|n| match n {
+            1 | 2 | 3 | 10 | 12 | 13 | 14 => row(1, at[n], 0),
+            11 => row(2, 13, 0),
+            _ => row(0, 0, 65535),
+        })
+        .collect();
+    let xref = format!(
+        "14 0 obj\n<< /Type /XRef /Size 15 /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n",
+        rows.len()
+    );
+    file.extend_from_slice(xref.as_bytes());
+    file.extend_from_slice(&rows);
+    let end = format!("\nendstream\nendobj\nstartxref\n{}\n%%EOF\n", at[14]);
+    file.extend_from_slice(end.as_bytes());
+    file
+}
+
+/// An element of a page's `/Contents` whose object is in an object stream through
+/// a filter the reader doesn't take is gone without, as a stream of no data, and
+/// said, by either rules: PDFium finds no object there and draws the rest. The
+/// page's content is the rest joined, and its text the rest's strings.
+#[test]
+fn an_element_a_filter_hides_is_gone_without_and_said() {
+    let file = hidden_by_a_filter("BT /F1 9 Tf (AB) Tj ET", "BT /F1 9 Tf (CD) Tj ET");
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let mut options = Options::DEFAULT;
+        options.rules = rules;
+        let pdf = options.from_bytes(&file[..]).unwrap();
+        let pages = pdf.pages().unwrap();
+        let page = pages.get(0).unwrap();
+        let content = page.content().unwrap();
+        assert_eq!(content.concat().stream_count(), 3, "{rules:?}");
+        assert_eq!(content.concat().stream(1), b"", "{rules:?}");
+        let said: Vec<_> = (content.concat().undecoded().iter())
+            .map(|e| (e.id, e.why))
+            .collect();
+        let hidden = ObjectId::new(11, 0);
+        assert_eq!(said, [(hidden, Why::Filter)], "{rules:?}");
+        let text = page.text().unwrap();
+        assert_eq!(text.text(), "ABCD", "{rules:?}");
+        match &text.unread[..] {
+            [Unread::Undecoded { form: None, error }] => {
+                assert_eq!((error.id, error.why), (hidden, Why::Filter), "{rules:?}");
+            }
+            other => panic!("{rules:?}: {other:?}"),
+        }
+    }
+}
+
+/// A page's content joined is held while its text is read, charged to the call's
+/// budget beside what the walk spends, and given back as it returns: what reading
+/// its text needs of memory is what the walk needs over the content and the
+/// content's length.
+#[test]
+fn a_pages_content_is_held_while_its_text_is_read() {
+    let pdf = pdfs::from_bytes(two_pages()).unwrap();
+    let reading = pdf.reading();
+    let catalog = pdf.catalog().unwrap();
+    let table = pages::pages(reading, catalog, Rules::Pdfium, &mut ()).unwrap();
+    let page = table.get(1).unwrap();
+    let content = pdfs::page::content(reading, page, Rules::Pdfium, &Bounds::DEFAULT).unwrap();
+    let len = content.bytes().len();
+    let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
+    // The walk alone, over the content joined, within `memory`.
+    let walked = |memory| {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        let fonts = Fonts::default();
+        let concat = content.concat();
+        let shown = pdf_fonts::shown(
+            reading,
+            &fonts,
+            resources,
+            concat,
+            content.res(),
+            &mut budget,
+        );
+        (shown.is_whole(), budget.memory_used())
+    };
+    let need = (0..1 << 12).find(|&memory| walked(memory).0).unwrap();
+    let text = |memory| {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        let fonts = Fonts::default();
+        let shown = pdfs::page::text(reading, &fonts, page, Rules::Pdfium, &mut budget).unwrap();
+        (shown.is_whole(), budget.memory_used())
+    };
+    assert_eq!(text(need + len), walked(need));
+    assert!(!text(need + len - 1).0);
+}
+
+/// A page's streams joined past what's left of the call's memory, where that's
+/// no more than its `stream_bytes`, are the budget's error, which `Error::budget`
+/// finds, for its content, its text and a strip of its invisible text alike.
+#[test]
+fn a_join_past_the_memory_left_is_the_budgets() {
+    let pdf = pdfs::from_bytes(two_pages()).unwrap();
+    let len = pdf
+        .pages()
+        .unwrap()
+        .get(1)
+        .unwrap()
+        .content()
+        .unwrap()
+        .bytes()
+        .len();
+    let mut options = Options::DEFAULT;
+    options.bounds = Bounds::DEFAULT.with_memory(len - 1);
+    let pdf = options.from_bytes(two_pages()).unwrap();
+    let pages = pdf.pages().unwrap();
+    let page = pages.get(1).unwrap();
+    let past = BudgetExhausted::Memory {
+        used: 0,
+        requested: len,
+        limit: len - 1,
+    };
+    let content = page.content().map(|_| ()).unwrap_err();
+    assert_eq!(content.budget(), Some(&past), "{content:?}");
+    let text = page.text().map(|_| ()).unwrap_err();
+    assert_eq!(text.budget(), Some(&past), "{text:?}");
+    // The strip's join too, before pdf-gfx is asked anything.
+    let mut doc = pdf.edit().unwrap();
+    let opts = pdfs::pdf_gfx::StripOpts::default();
+    let strip = doc
+        .strip_invisible_text(ObjectId::new(4, 0), &opts)
+        .unwrap_err();
+    assert!(
+        matches!(strip, Error::Budget(spent) if spent == past),
+        "{strip:?}"
+    );
+    // Within it, the content is joined.
+    options.bounds = Bounds::DEFAULT.with_memory(len);
+    let pdf = options.from_bytes(two_pages()).unwrap();
+    let pages = pdf.pages().unwrap();
+    assert_eq!(pages.get(1).unwrap().content().unwrap().bytes().len(), len);
+}
+
+/// Stripping invisible text from a page whose content has an element a filter
+/// hides is refused, as for a stream whose data doesn't decode, since what's
+/// written back would leave it out: nothing's written.
+#[test]
+fn a_strip_of_content_a_filter_hides_is_refused_and_writes_nothing() {
+    let file = hidden_by_a_filter("BT /F1 9 Tf 3 Tr (AB) Tj ET", "BT /F1 9 Tf (CD) Tj ET");
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let mut doc = pdf.edit().unwrap();
+    let before = doc.to_bytes().unwrap();
+    let opts = pdfs::pdf_gfx::StripOpts::default();
+    let refused = doc
+        .strip_invisible_text(ObjectId::new(3, 0), &opts)
+        .unwrap_err();
+    match refused {
+        Error::Gfx(pdfs::pdf_gfx::Error::PageStream(unreadable)) => {
+            assert_eq!(
+                (unreadable.id, unreadable.why),
+                (ObjectId::new(11, 0), Why::Filter)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(doc.to_bytes().unwrap(), before);
 }

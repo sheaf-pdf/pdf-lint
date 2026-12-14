@@ -272,6 +272,14 @@ fn small(n: usize) -> u32 {
 /// joins an empty stream too, its space and all, so a [`Pos`]'s stream is
 /// the index of the stream the caller gave.
 ///
+/// A join caps and doesn't charge: it charges no budget's memory for the
+/// bytes it joins. Whoever holds the joined content while the call goes on
+/// charges it, once, and gives it back when it lets it go, as pdf-gfx's
+/// interpreter charges the content it's given while it runs; a call that
+/// returns the content to its caller charges nothing for it, since the
+/// caller holds it. A join within what's left of a budget's memory
+/// ([`Join::for_budget`]) never holds more than that charge would allow.
+///
 /// ```
 /// use pdf_content_streams::pdf_objects::limits::Bounds;
 /// use pdf_content_streams::{Join, Pos};
@@ -330,8 +338,8 @@ impl Join {
     /// None yet, within what `budget` allows one stream as it stands
     /// ([`Budget::stream_limit`]: its `stream_bytes`, or what's left of its
     /// memory where that's less), and under 4 GiB, as [`Join::new`] is. The
-    /// join charges the budget nothing: what reads the joined bytes charges
-    /// what it keeps of them.
+    /// join charges the budget nothing: whoever holds the joined bytes charges
+    /// them ([`Join`]).
     ///
     /// ```
     /// use pdf_content_streams::pdf_objects::limits::Bounds;
@@ -610,9 +618,13 @@ impl Join {
     /// an array among them, adds an empty stream, its place kept. A reference
     /// to nothing is null, and so is one to an object that doesn't read for
     /// the file's own damage ([`Why::Damaged`]), and one on a loop of
-    /// references. A stream written in place, which only a document built in
-    /// memory can hold, has no number to ask its data by, and is no stream
-    /// here.
+    /// references. An element, or `/Contents` itself, whose own object is in
+    /// an object stream through a filter the reader doesn't take
+    /// ([`Why::Filter`]) is gone without as a stream whose data doesn't decode
+    /// is: a stream of no data, and said ([`Join::push_without`]), where PDFium
+    /// finds no object there and draws the rest. A stream written in place,
+    /// which only a document built in memory can hold, has no number to ask
+    /// its data by, and is no stream here.
     ///
     /// ```
     /// use pdf_content_streams::pdf_objects::{
@@ -646,16 +658,16 @@ impl Join {
     /// # Errors
     ///
     /// [`Pushed::Decode`] with the [`Unreadable`] `objects` give where
-    /// `/Contents` or an element doesn't read for any reason but the file's
-    /// damage ([`Why::Damaged`]), as [`contents`] gives it: never read as no
-    /// stream. Under [`Rules::Iso`], that's a chain of references past
+    /// `/Contents` or an element doesn't read for the reader's own reason, as
+    /// [`contents`] gives it and [`Join::push_without`] refuses it: never read
+    /// as no stream. Under [`Rules::Iso`], that's a chain of references past
     /// [`HOPS`](pdf_objects::limits::HOPS) too ([`Why::Capped`]). And for each stream, what
     /// [`Join::push_or_empty`] refuses. The streams added before it stay
     /// joined.
     ///
     /// [`Why::Capped`]: pdf_objects::Why::Capped
-    ///
     /// [`Why::Damaged`]: pdf_objects::Why::Damaged
+    /// [`Why::Filter`]: pdf_objects::Why::Filter
     pub fn push_contents<'o, O: Resolve<'o> + Streams>(
         &mut self,
         objects: O,
@@ -665,9 +677,13 @@ impl Join {
         // The list reads the objects alone, and the join their data.
         let listed: &dyn Resolve<'o> = &objects;
         for element in self::contents(listed, contents, rules) {
-            match element.map_err(Pushed::Decode)? {
-                Some(id) => self.push_or_empty(&objects, id)?,
-                None => self.push(&[]).map_err(Pushed::TooLarge)?,
+            match element {
+                Ok(Some(id)) => self.push_or_empty(&objects, id)?,
+                Ok(None) => self.push(&[]).map_err(Pushed::TooLarge)?,
+                // An element, or `/Contents` itself, whose own object the file
+                // broke so, in an object stream through a filter the reader
+                // doesn't take, is gone without as a stream whose data is.
+                Err(unreadable) => self.push_without(unreadable)?,
             }
         }
         Ok(())
@@ -747,8 +763,8 @@ fn named<'o, O: Resolve<'o>>(
 /// [`HOPS`](pdf_objects::limits::HOPS), is an `Err` item, never read as no stream, and the
 /// elements after it are still given: whether to stop there, or go without
 /// it ([`Join::push_without`]), is the caller's, as [`Join::push_contents`]
-/// stops. A `/Contents` that doesn't read so is one `Err` item, and the
-/// last.
+/// goes without one through a filter it doesn't take and stops at the rest. A
+/// `/Contents` that doesn't read so is one `Err` item, and the last.
 ///
 /// The list is as long as the array is written, which the file's reading
 /// bounds: it has no cap of its own, tells no fault, and spends no budget.

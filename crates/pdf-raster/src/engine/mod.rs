@@ -308,9 +308,11 @@ impl RenderState {
     }
 
     /// Content stream `id`, decoded within what the budget allows one stream
-    /// ([`Budget::stream_limit`]), and not charged: the interpreter charges the
-    /// content it's given to the budget's memory as it starts
-    /// ([`pdf_gfx::interpret_with`]). A stream past the budget's
+    /// ([`Budget::stream_limit`]), and not charged here: the interpreter charges
+    /// the content it's given to the budget's memory while it reads it, and gives
+    /// it back as it returns ([`pdf_gfx::interpret_with`]), so a glyph's or a
+    /// pattern's content drawn many times is held once at a time; what the
+    /// render's caches keep of it they charge. A stream past the budget's
     /// `stream_bytes` is refused alone ([`Why::Limit`], as
     /// [`Streams::decoded`] says); one past what's left of its memory is
     /// [`Error::Budget`] ([`RenderState::past`]). Any other refusal is
@@ -838,6 +840,8 @@ where
         }
         state.gfx = stream_summary?;
     }
+    // Let go as the interpreter gave it back, before the annotations are drawn.
+    drop(concat);
 
     if pushed_page_group {
         canvas.pop_layer();
@@ -1002,8 +1006,10 @@ where
 /// A page's content: the streams its `/Contents` names, as PDFium reads it
 /// ([`contents`]), joined with a space between each, within what the budget
 /// allows one stream as the render stands ([`Join::for_budget`]), and not
-/// charged: the interpreter charges the content it's given to the budget's
-/// memory as it starts ([`pdf_gfx::interpret_with`]). Each element is a unit
+/// charged here: the interpreter charges the content it's given to the
+/// budget's memory while it reads it, and gives it back as it returns
+/// ([`pdf_gfx::interpret_with`]), and the render lets the content go then,
+/// before it draws the page's annotations. Each element is a unit
 /// of the render's work and a look at its stop flag, which is what bounds an
 /// array of elements that name nothing.
 ///

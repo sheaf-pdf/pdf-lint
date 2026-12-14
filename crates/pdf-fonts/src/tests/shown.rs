@@ -22,6 +22,12 @@ const fn kept(len: usize) -> usize {
     size_of::<ShownString>() + len
 }
 
+/// What a step of the walk that holds `len` bytes, a name or a string, is charged of
+/// the budget's memory while the walk holds it.
+const fn step(len: usize) -> usize {
+    size_of::<crate::shown::Step>() + len
+}
+
 /// A file's objects in a map, each stream's data as it is but one's, which doesn't
 /// read for `why`, and each object as it is but one, which doesn't read for its own.
 #[derive(Default)]
@@ -699,8 +705,9 @@ fn forms_are_followed_to_the_cap() {
     assert_eq!(read.strings.len(), pdf_content_streams::FORM_DEPTH);
     assert_eq!(read.text(), "1234567890".repeat(4));
     assert_eq!(read.unread, [Unread::Deep { form: ids[0] }]);
-    // Within as little work as the forms drawn, the same.
-    let mut budget = Bounds::DEFAULT.with_work(40).budget();
+    // Within as little work as the forms drawn, a unit each and one for each of its
+    // two steps, the same.
+    let mut budget = Bounds::DEFAULT.with_work(40 * 3).budget();
     let within = walk_with(&file, &resources, "/F1 9 Tf /X Do", &mut budget);
     assert_eq!(
         (texts(&within), &within.unread),
@@ -725,10 +732,10 @@ fn forms_are_followed_to_the_cap() {
     assert_eq!(read.unread, [Unread::Deep { form: itself }]);
 }
 
-/// Forms are drawn as many times a call as its budget's work, a unit each, and no
-/// more, a form a form draws among them, each past it told as not followed; forms that
-/// each draw another twice, 40 deep, are drawn so far and stop, on the work or on the
-/// memory each draw and each string kept is charged.
+/// Forms are drawn as many times a call as its budget's work, a unit each and a unit
+/// for each step of it walked, and no more, a form a form draws among them, each past
+/// it told as not followed; forms that each draw another twice, 40 deep, are drawn so
+/// far and stop, on the work or on the memory each string kept is charged.
 #[test]
 fn forms_are_drawn_as_many_times_as_the_budget_allows() {
     let mut file = File::default();
@@ -741,7 +748,9 @@ fn forms_are_drawn_as_many_times_as_the_budget_allows() {
         "Font" => dict! { "F1" => courier() },
         "XObject" => dict! { "X" => Object::from(outer) },
     });
-    let mut budget = Bounds::DEFAULT.with_work(3).budget();
+    // The outer form's two steps and the inner's one: what draws the outer, the
+    // inner and the outer again.
+    let mut budget = Bounds::DEFAULT.with_work(3 + 2 + 3).budget();
     let read = walk_with(&file, &resources, "/F1 9 Tf /X Do /X Do /X Do", &mut budget);
     assert_eq!(read.text(), "ABA");
     let many = |form| Unread::Many { form };
@@ -761,26 +770,31 @@ fn forms_are_drawn_as_many_times_as_the_budget_allows() {
     let own = Object::from(own);
     let mut budget = Bounds::DEFAULT.with_work(1 << 16).budget();
     let read = walk_with(&file, &own, "/X Do", &mut budget);
-    assert_eq!(read.strings.len(), 1 << 16);
+    // A unit each draw and one for each of its four steps; a string each draw.
+    assert_eq!(read.strings.len(), (1 << 16) / 5);
     assert!(read.unread.contains(&Unread::Many { form: twice }));
     // Each deepest draw, 41 deep, is past the depth; the rest, past the work.
     let deep = Unread::Deep { form: twice };
     let many = Unread::Many { form: twice };
     assert!(read.unread.iter().all(|u| *u == deep || *u == many));
-    // Or where the memory its draws and their strings are charged runs out first.
-    let len = "/F1 9 Tf (A) Tj /X Do /X Do".len();
-    let each = len + kept(1);
-    let mut budget = bytes(1000 * each);
+    // Or where the memory the strings are charged runs out first, the form's content
+    // and the steps held once, while the walk lasts.
+    let form = "/F1 9 Tf (A) Tj /X Do /X Do";
+    let held = step(1) + form.len() + step(2) + 3 * step(1);
+    let limit = held + 1000 * kept(1);
+    let mut budget = bytes(limit);
     let read = walk_with(&file, &own, "/X Do", &mut budget);
     assert_eq!(read.strings.len(), 1000);
-    let out = Unread::Form {
-        name: b"X".to_vec(),
+    let out = Unread::Strings {
         form: Some(twice),
-        error: out_of(1000 * each, len, 1000 * each),
+        at: 9..12,
+        error: out_of(limit, kept(1), limit),
     };
-    assert!(read.unread.contains(&out));
+    assert_eq!(read.unread.last(), Some(&out));
     assert!(read.unread.iter().all(|u| *u == deep || *u == out));
-    assert_eq!(budget.work_used(), 1000);
+    // The 1,001st draw is drawn; its string isn't kept, and the walk stops there.
+    assert_eq!(budget.work_used(), 1001 * 5);
+    assert_eq!(budget.memory_used(), 1000 * kept(1));
 }
 
 /// A form whose stream doesn't read for a reason that's the caller's is told, with
@@ -848,10 +862,11 @@ fn a_font_that_doesnt_read_is_told() {
     );
 }
 
-/// A font, a form and a string kept are charged to the budget: a font once a call, a
-/// form each time it's drawn, a string as it's kept. One past what's left is told, and
-/// what's shown in it isn't; what's within it after is read. A string past it is
-/// told, and the walk stops there.
+/// A font, a form, the steps the walk reads and a string kept are charged to the
+/// budget: a font once a call, a form's content and the steps once a call, while the
+/// walk holds them, a string as it's kept. One past what's left is told, and what's
+/// shown in it isn't; what's within it after is read. A string past it is told, and
+/// the walk stops there.
 #[test]
 fn what_s_past_the_budget_is_told() {
     let mut file = File::default();
@@ -871,11 +886,15 @@ fn what_s_past_the_budget_is_told() {
         "XObject" => dict! { "X" => Object::from(form) },
     });
     let content = "/M 9 Tf (A) Tj /F1 9 Tf /X Do /X Do /M 9 Tf (A) Tj";
+    // What the walk holds while it runs: the page's steps, each `Tf`, `Tj` and `Do`,
+    // and the form's content and its one step.
+    let page = 6 * step(1) + step(2);
+    let held = page + c.len() + step(1);
     let mut budget = bytes(BUDGET);
     let read = walk_with(&file, &resources, content, &mut budget);
     assert_eq!(read.text(), "BCCB");
-    assert_eq!(budget.memory_used(), map.len() + 2 * c.len() + 4 * kept(1));
-    assert_eq!(budget.work_used(), 2);
+    assert_eq!(budget.memory_used(), map.len() + 4 * kept(1));
+    assert_eq!(budget.work_used(), 2 * 2);
     // Too little for the font: it's told each time it's picked, the forms read.
     let less = map.len() - 1;
     let mut budget = bytes(less);
@@ -885,33 +904,57 @@ fn what_s_past_the_budget_is_told() {
         name: b"M".to_vec(),
         error: out_of(used, less - used + 1, less),
     };
-    let forms = 2 * (c.len() + kept(1));
-    assert_eq!(read.unread, [font(0), font(forms)]);
-    assert_eq!(budget.memory_remaining(), less - forms);
-    // Enough for the font, one use of the form and the strings.
-    let enough = map.len() + c.len() + 3 * kept(1);
-    let mut budget = bytes(enough);
+    let forms = c.len() + step(1) + 2 * kept(1);
+    assert_eq!(read.unread, [font(page), font(page + forms)]);
+    assert_eq!(budget.memory_remaining(), less - 2 * kept(1));
+    // Enough for the font, the page's steps and the strings, and a byte short of the
+    // form's content: it's told each time it's drawn.
+    let short = page + map.len() + kept(1) + c.len() - 1;
+    let mut budget = bytes(short);
     let read = walk_with(&file, &resources, content, &mut budget);
-    assert_eq!(read.text(), "BCB");
+    assert_eq!(read.text(), "BB");
     let unread = Unread::Form {
         name: b"X".to_vec(),
         form: Some(form),
-        error: out_of(enough - kept(1), c.len(), enough),
+        error: out_of(short - (c.len() - 1), c.len(), short),
     };
-    assert_eq!(read.unread, [unread]);
-    assert_eq!(budget.memory_remaining(), 0);
+    assert_eq!(read.unread, [unread.clone(), unread]);
+    assert_eq!(budget.memory_used(), map.len() + 2 * kept(1));
+    // Enough for all of it: what's held is given back.
+    let enough = held + map.len() + 4 * kept(1);
+    let mut budget = bytes(enough);
+    let read = walk_with(&file, &resources, content, &mut budget);
+    assert_eq!(read.text(), "BCCB");
+    assert_eq!(read.unread, []);
+    assert_eq!(budget.memory_remaining(), held);
     // A byte less: the last string isn't kept, and that's told where it's written.
     let mut budget = bytes(enough - 1);
     let read = walk_with(&file, &resources, content, &mut budget);
-    assert_eq!(read.text(), "BC");
+    assert_eq!(read.text(), "BCC");
     let last = content.rfind("(A)").unwrap();
     let strings = Unread::Strings {
         form: None,
         at: last..last + 3,
         error: out_of(enough - kept(1), kept(1), enough - 1),
     };
-    assert_eq!(read.unread[1..], [strings]);
-    assert_eq!(budget.memory_remaining(), kept(1) - 1);
+    assert_eq!(read.unread, [strings]);
+    assert_eq!(budget.memory_remaining(), held + kept(1) - 1);
+    // Too little for the page's steps: they stop at the operation past it, which is
+    // told, and what's before it is read.
+    let long = "B".repeat(kept(1));
+    let content = format!("/F1 9 Tf (A) Tj ({long}) Tj (A) Tj");
+    let limit = step(2) + step(1) + kept(1);
+    let mut budget = bytes(limit);
+    let read = walk_with(&file, &resources, &content, &mut budget);
+    assert_eq!(read.text(), "A");
+    let at = content.find("(B").unwrap();
+    let steps = Unread::Steps {
+        form: None,
+        at,
+        error: out_of(step(2) + step(1), step(long.len()), limit),
+    };
+    assert_eq!(read.unread, [steps]);
+    assert_eq!(budget.memory_used(), kept(1));
     // A form past the budget's `stream_bytes` is refused alone, the rest read.
     let mut budget = Bounds::DEFAULT.with_stream_bytes(5).budget();
     let read = walk_with(&file, &resources, "/F1 9 Tf /X Do (A) Tj", &mut budget);
@@ -928,6 +971,40 @@ fn what_s_past_the_budget_is_told() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// A form drawn many times is read once a walk, and its content and its steps
+/// charged to the budget's memory once, while the walk holds them, and given back as
+/// the walk returns: a budget whose memory holds them once holds every draw. A byte
+/// less, and the last string kept is past it.
+#[test]
+fn a_form_drawn_many_times_is_held_once() {
+    let mut file = File::default();
+    let c = "(C) Tj";
+    let form = file.form(c, None);
+    let resources = Object::from(dict! {
+        "Font" => dict! { "F1" => courier() },
+        "XObject" => dict! { "X" => Object::from(form) },
+    });
+    let content = format!("/F1 9 Tf {}", "/X Do ".repeat(100));
+    // The page's steps (`Tf`, and each `Do`), the form's content and its one step,
+    // and the strings kept.
+    let steps = step(2) + 100 * step(1) + step(1);
+    let need = steps + c.len() + 100 * kept(1);
+    let mut budget = bytes(need);
+    let read = walk_with(&file, &resources, &content, &mut budget);
+    assert_eq!(read.unread, []);
+    assert_eq!(read.text(), "C".repeat(100));
+    assert_eq!(budget.memory_used(), 100 * kept(1));
+    let mut budget = bytes(need - 1);
+    let read = walk_with(&file, &resources, &content, &mut budget);
+    assert_eq!(read.text(), "C".repeat(99));
+    let strings = Unread::Strings {
+        form: Some(form),
+        at: 0..3,
+        error: out_of(need - kept(1), kept(1), need - 1),
+    };
+    assert_eq!(read.unread, [strings]);
 }
 
 /// A second page's walk over the same fonts is charged for each it picks again, as
@@ -947,7 +1024,9 @@ fn each_page_is_charged_for_its_fonts() {
     let content = Concat::new(&[b"/F1 9 Tf (A) Tj /F1 9 Tf (A) Tj"]);
     let fonts = Fonts::default();
     let page = map.len() + 2 * kept(1);
-    let mut budget = bytes(2 * page);
+    // The steps a walk holds while it runs, given back as it returns.
+    let steps = 2 * step(2) + 2 * step(1);
+    let mut budget = bytes(2 * page + steps);
     for _ in 0..2 {
         let read = shown(
             &file,
@@ -960,7 +1039,7 @@ fn each_page_is_charged_for_its_fonts() {
         assert_eq!(read.text(), "BB");
         assert!(read.is_whole());
     }
-    assert_eq!(budget.memory_remaining(), 0);
+    assert_eq!(budget.memory_remaining(), steps);
     let read = shown(
         &file,
         &fonts,
@@ -972,7 +1051,7 @@ fn each_page_is_charged_for_its_fonts() {
     assert_eq!(read.text(), "");
     let past = Unread::Font {
         name: b"F1".to_vec(),
-        error: out_of(2 * page, map.len(), 2 * page),
+        error: out_of(2 * page + steps, map.len(), 2 * page + steps),
     };
     assert_eq!(read.unread, [past.clone(), past]);
 }
