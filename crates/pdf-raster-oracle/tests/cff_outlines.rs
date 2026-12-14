@@ -1,8 +1,15 @@
 //! Live PDFium (`as of chromium/8152`): the glyphs of pdf-fonts' probes of how a CFF
 //! program's charstrings draw, rendered large by this workspace's renderer and by
 //! PDFium, glyph by glyph. pdf-fonts' own tests hold each probe glyph's box to
-//! PDFium's; a box says nothing of what's drawn inside it, and this does: a point a
-//! few units off, a subpath left out or a curve drawn as a line moves ink.
+//! PDFium's; a box says nothing of what's drawn inside it, and this does, as far as
+//! ink tells it. Each probe is held to a bound on the share of a glyph's ink the two
+//! renderings differ by, twice what they differed by when the bound was set: so it
+//! holds the drawing to what it was then, and it tells what moves more ink than
+//! that. Two tests here show how much it tells: a glyph a tenth of its em out of
+//! place is past every probe's bound, and a probe's glyphs a hundredth of an em out
+//! of place, some nine units, are past its own. Less isn't told of every probe (three
+//! units are within the widest bounds), and what a subpath left out or a curve drawn
+//! as a line moves isn't measured here.
 //!
 //! The probes are read from pdf-fonts' `tests/pdfium/programs`: every `cff-draw-*`
 //! and `cff-keys-seac*` program PDFium draws, each shown as pdf-fonts' cases show it.
@@ -79,7 +86,9 @@ const SEAC: Shown = Shown::Codes(b"A\xc1\xc0BC");
 /// own, not this renderer's, and its cause not known. And a thin glyph's edges are
 /// more of its ink. A glyph a tenth of its em out of place differs by four fifths of
 /// its ink or more (818.5 thousandths at the least, measured), which the second test
-/// here holds.
+/// here holds; and with every glyph a hundredth of an em out of place each probe's
+/// worst glyph is past the probe's bound (184 thousandths of `matrix-real`'s 120, the
+/// widest, and 47 of `matrix-twice`'s 10, the nearest), which the third holds.
 const PROBES: &[(&str, Shown, u32)] = &[
     // 22.8 measured.
     ("cff-draw-operators", Shown::Letters, 46),
@@ -364,6 +373,40 @@ fn pdfium_draws_each_cff_probes_glyphs_as_the_rust_backend_draws_them() {
         }
     }
     assert!(past.is_empty(), "\n{}", past.join("\n"));
+}
+
+/// The measure tells a probe's glyphs a hundredth of an em out of place, some nine
+/// units: PDFium's rendering of each probe against this workspace's of the same page
+/// with every glyph three pixels to the right is past the probe's own bound in its
+/// worst cell, so the first test would fail of it. It doesn't tell less of every
+/// probe: a pixel, three units, is within the widest bounds (`matrix-real`'s, whose
+/// worst cell then differs by 63 thousandths of a bound of 120).
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_cff_measure_tells_each_probes_glyphs_a_hundredth_of_an_em_out_of_place() {
+    let rust = RustBackend::new();
+    let pdfium = require_pdfium_backend();
+    let mut within = Vec::new();
+    for &(name, shown, bound) in PROBES {
+        let program = program(name);
+        let (file, cells, rows) = page(&program, shown, 0);
+        let (moved, ..) = page(&program, shown, SIZE / 100);
+        let theirs = rendered(&pdfium, &file, COLUMNS * CELL);
+        let ours = rendered(&rust, &moved, COLUMNS * CELL);
+        let mut worst = 0.0_f64;
+        for i in 0..cells {
+            let (ink_ours, ink_theirs, differ) = cell(&ours, &theirs, i, rows);
+            let ink = ink_ours.max(ink_theirs);
+            if ink >= INK {
+                worst = worst.max(1000.0 * differ / ink);
+            }
+        }
+        println!("{name} {shown:?}: moved, {worst:.1} thousandths at the most, of {bound}");
+        if worst <= f64::from(bound) {
+            within.push(format!("{name} {shown:?}: {worst:.1} within {bound}"));
+        }
+    }
+    assert!(within.is_empty(), "\n{}", within.join("\n"));
 }
 
 /// The measure tells a glyph out of place: PDFium's rendering of a probe against
