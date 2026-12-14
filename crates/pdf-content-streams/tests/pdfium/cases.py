@@ -1,7 +1,7 @@
 """pdf-content-streams' PDFium cases: content streams, each drawn on a
 one-page PDF with the resources beside it, PDFium's answer the page's
-objects (oracle/README.md, `content`). Every case's bytes are written here,
-from literals and the standard library; oracle/pdfium.py's `cases` writes
+objects (pdfium-oracle's README, `content`). Every case's bytes are written
+here, from literals and the standard library; pdfium-oracle's `cases` writes
 them into cases/ and cases.tsv. A case whose content and resources an
 earlier one has already is left out, the earlier one's name kept."""
 

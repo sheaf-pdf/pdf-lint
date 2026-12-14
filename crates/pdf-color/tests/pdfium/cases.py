@@ -1,7 +1,7 @@
 """pdf-color's cases, each a file whose page draws an inline image in a color
 space its resources name: what PDFium sized the image by is what it counted
-(oracle/README.md, `spaces`). Written from literals; oracle/pdfium.py's `cases`
-writes them into cases/ and cases.tsv.
+(pdfium-oracle's README, `spaces`). Written from literals; pdfium-oracle's
+`cases` writes them into cases/ and cases.tsv.
 
 A case's objects are its own: 1 a catalog, 2 the pages, 3 the page, 4 its
 content, and any others from 5 on, in the order given."""

@@ -46,7 +46,7 @@ fn probe(name: &str) -> Vec<u8> {
 }
 
 /// Writes the probes into `tests/pdfium/programs`: run it when a probe's builder
-/// changes, then `oracle/pdfium.py cases --write`.
+/// changes, then `just pdfium-answers` (`pdfium-oracle cases --write`).
 #[test]
 #[ignore = "writes into the source tree"]
 fn the_key_programs_are_written() {

@@ -4,8 +4,8 @@ appearance PDFium makes for a text field that has none; and `forms-ap-all`
 and `forms-press`, every appearance PDFium makes for a button or a choice
 field that has none, and its widgets' states after a press.
 
-Written using Python's standard library alone; `oracle/pdfium.py cases --write`
-materializes `cases/*.pdf` and `cases.tsv`, and `oracle/pdfium.py record`
+Written using Python's standard library alone; `pdfium-oracle cases --write`
+materializes `cases/*.pdf` and `cases.tsv`, and `pdfium-oracle record`
 records `chromium-8152.txt`. The embedded TrueType cases read pdf-fonts' own
 program, `../../../pdf-fonts/tests/pdfium/programs/truetype` from here (which
 pdf-fonts' `the_programs_are_the_builders` holds to its builder). `written()`

@@ -48,7 +48,7 @@ fn read_tsv<const N: usize>(name: &str) -> Vec<[String; N]> {
         .collect()
 }
 
-/// Bytes as one word, as `oracle/pdfium.py`'s `esc` writes them: printable
+/// Bytes as one word, as pdfium-oracle writes them in an answer: printable
 /// ASCII as it is but `%`, any other byte `%XX`, none `%` alone, and past 64
 /// bytes (its `LONG`) `#`, the length, `:` and the bytes' FNV-1a 64 hash.
 fn esc(data: &[u8]) -> String {
@@ -387,8 +387,8 @@ struct Made {
     tx: Option<Tx>,
 }
 
-/// A record's words, read in the order `oracle/pdfium.py`'s `ap_record` and
-/// `forms_ap` write them; a word out of place panics, naming the record.
+/// A record's words, read in the order pdfium-oracle's `forms-ap` kind
+/// writes them; a word out of place panics, naming the record.
 struct Words<'a> {
     words: std::iter::Peekable<std::str::SplitWhitespace<'a>>,
     record: &'a str,
@@ -753,7 +753,7 @@ fn esc_writes_long_strings_by_their_hash() {
     assert_eq!(esc(b""), "%");
     assert_eq!(esc(b"a b%"), "a%20b%25");
     assert_eq!(esc(&[b'a'; 64]), "a".repeat(64));
-    // FNV-1a 64 of 65 bytes of `a`, as `oracle/pdfium.py`'s `fnv` gives it.
+    // FNV-1a 64 of 65 bytes of `a`, as pdfium-oracle writes it.
     assert_eq!(esc(&[b'a'; 65]), "#65:8087e9a889f8a14c");
 }
 

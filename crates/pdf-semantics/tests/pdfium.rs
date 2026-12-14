@@ -1,8 +1,8 @@
 //! pdf-semantics' page tree by PDFium's rules held to PDFium's own, case by
 //! case. Each case is in `tests/pdfium` (`cases.tsv`, its bytes in `cases/`,
 //! written by `cases.py`), with PDFium's answer for it recorded beside it at
-//! the pinned build (`chromium-N.txt`, by the repository's `oracle/pdfium.py`,
-//! which `oracle/README.md` describes); here the same answer is made from the
+//! the pinned build (`chromium-N.txt`, by pdfium-oracle (`just pdfium-answers`),
+//! whose README describes the kinds); here the same answer is made from the
 //! table [`pages`] gives, and the two must agree, but for the cases `differ.tsv`
 //! names, which must still differ.
 //!
@@ -32,7 +32,7 @@ use pdf_semantics::pages::{Error, FANOUT, Origin, Page, Pages, PdfBox, counted, 
 use pdf_semantics::{Fault, catalog, files, labels, outlines, viewer};
 use pdf_structure::read::{self, Options, Reading};
 
-/// How many pages of a file the oracle asks for, as `oracle/pdfium.py` has it.
+/// How many pages of a file the oracle asks for, as its `pages` kind has it.
 const PAGES: usize = 64;
 
 /// How many bytes of an embedded file are read.
@@ -145,7 +145,7 @@ fn answer(table: &Pages) -> String {
     format!("count {count} : {}", each.join(" ; "))
 }
 
-/// Encodes bytes as one word matching `oracle/pdfium.py`'s `esc(data)`.
+/// Encodes bytes as one word, as pdfium-oracle writes bytes in an answer.
 fn esc(data: &[u8]) -> String {
     if data.is_empty() {
         return "%".to_string();

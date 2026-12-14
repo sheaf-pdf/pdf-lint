@@ -1,8 +1,8 @@
 //! `check` held to PDFium's answers, case by case. Each case is in
 //! `tests/pdfium` (`cases.tsv`, its bytes in `cases/`, written by `cases.py`),
 //! with PDFium's answer for it recorded beside it at the pinned build
-//! (`chromium-N.txt`, by the repository's `oracle/pdfium.py`, which
-//! `oracle/README.md` describes); here the same words are made from what the
+//! (`chromium-N.txt`, by pdfium-oracle (`just pdfium-answers`), whose
+//! README describes the kind); here the same words are made from what the
 //! check says of the file, and the two must agree, but for the cases
 //! `differ.tsv` names, which must still differ.
 //!

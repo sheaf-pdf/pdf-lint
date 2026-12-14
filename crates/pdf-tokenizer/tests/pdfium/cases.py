@@ -1,7 +1,6 @@
 """pdf-tokenizer's PDFium cases: what PDFium reads a word as, by the kinds
-oracle/README.md describes. Every case's bytes are written here, from
-literals; oracle/pdfium.py's `cases` writes them into cases/ and
-cases.tsv."""
+pdfium-oracle's README describes. Every case's bytes are written here, from
+literals; pdfium-oracle's `cases` writes them into cases/ and cases.tsv."""
 
 
 def word(kind, name, w):

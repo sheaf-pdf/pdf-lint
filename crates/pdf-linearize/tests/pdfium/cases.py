@@ -1,8 +1,8 @@
 """pdf-linearize's PDFium cases: small linearized files, and broken ones, of the
-kind oracle/README.md describes as `avail`: a whole file, given PDFium only as its
-availability API asks for it, the answer the bytes each stage took. Every case's
-bytes are made here, by a layout of its own (ISO 32000-2, Annex F), written apart
-from the crate's so that neither grades the other; oracle/pdfium.py's `cases`
+kind pdfium-oracle's README describes as `avail`: a whole file, given PDFium only
+as its availability API asks for it, the answer the bytes each stage took. Every
+case's bytes are made here, by a layout of its own (ISO 32000-2, Annex F), written
+apart from the crate's so that neither grades the other; pdfium-oracle's `cases`
 writes them into cases/ and cases.tsv. But for the encrypted ones, as this makes no
 cipher of its own: encrypted/ has many-pages encrypted by qpdf 12.4.2 (`qpdf
 --encrypt user owner 128 --use-aes=n -- --linearize --static-id`, and `256` with

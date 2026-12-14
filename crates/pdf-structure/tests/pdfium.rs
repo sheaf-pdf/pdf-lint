@@ -2,8 +2,8 @@
 //! by case, and under [`Rules::Iso`] held to differ from it only
 //! where it's said to. Each case is in `tests/pdfium` (`cases.tsv`, its
 //! bytes in `cases/`, written by `cases.py`), with PDFium's answer for it
-//! recorded beside it at the pinned build (`chromium-N.txt`, by the
-//! repository's `oracle/pdfium.py`, which `oracle/README.md` describes);
+//! recorded beside it at the pinned build (`chromium-N.txt`, by
+//! pdfium-oracle (`just pdfium-answers`), whose README describes the kind);
 //! here the same answer is made from the file read under each recovery and
 //! its page tree walked by pdf-semantics' PDFium rules, and the two must
 //! agree, but for the cases `differ.tsv` names under a recovery, which must
@@ -24,7 +24,7 @@ use pdf_semantics::catalog;
 use pdf_semantics::pages::{Error, Origin, Page, Pages, PdfBox, counted, pages};
 use pdf_structure::read::{Options, Reading};
 
-/// How many pages of a file the oracle asks for, as `oracle/pdfium.py` has it.
+/// How many pages of a file the oracle asks for, as its `pages` kind has it.
 const PAGES: usize = 64;
 
 /// Each policy the cases are read under, by the name `differ.tsv` gives it.

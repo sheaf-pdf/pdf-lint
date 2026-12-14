@@ -3,7 +3,8 @@
 //! `Rules::Pdfium`.
 //!
 //! Each axis samples `0/8..=8/8` (`6,561` `[R, G, B]` entries = `19,683` bytes);
-//! regenerate or verify at a PDFium pin bump with `oracle/cmyk_lut.py`.
+//! verify at a PDFium pin bump with `pdfium-oracle cmyk-lut`, whose `--print`
+//! writes the entries anew.
 //!
 //! ```text
 //! Copyright 2014 The PDFium Authors

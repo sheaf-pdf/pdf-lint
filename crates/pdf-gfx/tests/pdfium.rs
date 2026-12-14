@@ -4,13 +4,13 @@
 //!
 //! Each case lives in `tests/pdfium/` (`cases.tsv` and `cases/*.pdf`, generated
 //! by `cases.py`), alongside PDFium's recorded output in `chromium-8152.txt`
-//! (recorded by `oracle/pdfium.py`, documented in `oracle/README.md`). Cases
-//! listed in `differ.tsv` document intentional departures (such as refusing
-//! cyclic Form XObject `Do` chains immediately rather than expanding 40 levels)
-//! and must continue to differ. Every `gfx` case is also round-tripped through
-//! [`pdf_gfx::encode`] and re-interpreted to verify that position-independent
-//! re-encoding preserves every placed path, image, shading, clip, mark, and
-//! glyph origin.
+//! (recorded by pdfium-oracle, `just pdfium-answers`, whose README documents
+//! the kinds). Cases listed in `differ.tsv` document intentional departures
+//! (such as refusing cyclic Form XObject `Do` chains immediately rather than
+//! expanding 40 levels) and must continue to differ. Every `gfx` case is also
+//! round-tripped through [`pdf_gfx::encode`] and re-interpreted to verify that
+//! position-independent re-encoding preserves every placed path, image,
+//! shading, clip, mark, and glyph origin.
 
 use std::collections::HashMap;
 use std::fs;

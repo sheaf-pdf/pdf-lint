@@ -5772,7 +5772,7 @@ fn an_sfnt_s_format_is_its_tag_s() {
 }
 
 /// Writes `tests/pdfium/programs`: run it when a builder changes, then
-/// `oracle/pdfium.py cases --write`.
+/// `just pdfium-answers` (`pdfium-oracle cases --write`).
 #[test]
 #[ignore = "writes into the source tree"]
 fn the_programs_are_written() {

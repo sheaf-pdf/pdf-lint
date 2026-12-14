@@ -1,11 +1,11 @@
 """pdf-objects' PDFium cases: objects as PDFium's object parser reads
-them, by the kinds oracle/README.md describes: a /MediaBox's value, an
-/Info dictionary's entry, a page tree's /Kids; and a dictionary's entries
-as PDFium's getters read them, through references and of every type, by
-those kinds and two other sets use, `viewer` (the catalog's
-/ViewerPreferences) and `annots` (page 0's annotations). Every case's bytes
-are written here, from literals; oracle/pdfium.py's `cases` writes them
-into cases/ and cases.tsv.
+them, by the kinds pdfium-oracle's README describes: a /MediaBox's
+value, an /Info dictionary's entry, a page tree's /Kids; and a
+dictionary's entries as PDFium's getters read them, through references
+and of every type, by those kinds and two other sets use, `viewer` (the
+catalog's /ViewerPreferences) and `annots` (page 0's annotations). Every
+case's bytes are written here, from literals; pdfium-oracle's `cases`
+writes them into cases/ and cases.tsv.
 
 The getter each answer is made by, at the pinned build (`as of
 chromium/8152`):

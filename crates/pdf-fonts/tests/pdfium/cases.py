@@ -1,6 +1,6 @@
 """pdf-fonts' cases, each a file whose page shows one string in one font: what
-PDFium's text page gives of it is how it read the font (oracle/README.md,
-`fonts`, `fonts-heights`). Written from literals; oracle/pdfium.py's `cases`
+PDFium's text page gives of it is how it read the font (pdfium-oracle's README,
+`fonts`, `fonts-heights`). Written from literals; pdfium-oracle's `cases`
 writes them into cases/ and cases.tsv.
 
 A case's objects are its own: 1 a catalog, 2 the pages, 3 the page, 4 its

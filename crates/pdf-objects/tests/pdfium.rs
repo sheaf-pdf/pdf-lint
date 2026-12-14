@@ -2,8 +2,8 @@
 //! parser and getters, case by case. Each case is in `tests/pdfium`
 //! (`cases.tsv`, its bytes in `cases/`, written by `cases.py`), with
 //! PDFium's answer for it recorded beside it at the pinned build
-//! (`chromium-N.txt`, by the repository's `oracle/pdfium.py`, which
-//! `oracle/README.md` describes); here the same answer is made from what
+//! (`chromium-N.txt`, by pdfium-oracle (`just pdfium-answers`), whose
+//! README describes the kinds); here the same answer is made from what
 //! the parser reads by PDFium's rules (`Parser::rules`) and what
 //! [`access`]' readers read of it under [`Rules::Pdfium`], over the case's
 //! own objects and nothing else, and the two must agree, but for the cases
