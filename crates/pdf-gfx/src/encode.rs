@@ -221,15 +221,15 @@ where
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct InlineSnap {
-    orig_at: usize,
+pub(crate) struct InlineSnap {
+    pub(crate) orig_at: usize,
     raw_len: usize,
     rel_data: Range<usize>,
     rel_kept: Option<Range<usize>>,
 }
 
 impl InlineSnap {
-    fn of(image: &InlineImage<'_>) -> Self {
+    pub(crate) fn of(image: &InlineImage<'_>) -> Self {
         let base = image.at().start;
         let rel = |r: Range<usize>| (r.start - base)..(r.end - base);
         let rel_kept = match image.stream() {
@@ -246,40 +246,44 @@ impl InlineSnap {
 }
 
 #[derive(Default)]
-struct StreamOut {
-    writer: ContentWriter,
-    inlines: Vec<InlineSnap>,
-    res_list: Vec<ResCx>,
+pub(crate) struct StreamOut {
+    pub(crate) writer: ContentWriter,
+    pub(crate) inlines: Vec<InlineSnap>,
+    pub(crate) res_list: Vec<ResCx>,
     /// What it keeps, in bytes: what's written, and each inline image's
     /// snapshot.
-    kept: usize,
+    pub(crate) kept: usize,
 }
 
 impl StreamOut {
     /// Writes an operation as the writer does, counting what it writes: each
     /// operand and a space, the operator and a line's end.
-    fn operation<'o>(&mut self, operands: impl IntoIterator<Item = &'o [u8]>, op: &[u8]) {
+    pub(crate) fn operation<'o>(
+        &mut self,
+        operands: impl IntoIterator<Item = &'o [u8]>,
+        op: &[u8],
+    ) {
         let mut written = op.len() + 1;
         let operands = operands.into_iter().inspect(|o| written += o.len() + 1);
         self.writer.operation(operands, op);
         self.kept = self.kept.saturating_add(written);
     }
 
-    fn record_res(&mut self, res: &ResCx) {
+    pub(crate) fn record_res(&mut self, res: &ResCx) {
         if !self.res_list.contains(res) {
             self.res_list.push(res.clone());
         }
     }
 }
 
-struct UseFrame {
-    form: ObjectId,
-    idx: usize,
-    first: bool,
-    inline_cursor: usize,
+pub(crate) struct UseFrame {
+    pub(crate) form: ObjectId,
+    pub(crate) idx: usize,
+    pub(crate) first: bool,
+    pub(crate) inline_cursor: usize,
 }
 
-fn validate_inline<'a>(
+pub(crate) fn validate_inline<'a>(
     form: Option<ObjectId>,
     start: usize,
     content: &'a [u8],
@@ -308,7 +312,7 @@ fn validate_inline<'a>(
     Ok(raw_inline)
 }
 
-fn check_repeat_op(
+pub(crate) fn check_repeat_op(
     out: &mut StreamOut,
     form: ObjectId,
     cursor: &mut usize,
@@ -340,7 +344,7 @@ fn check_repeat_op(
     Ok(())
 }
 
-fn finish_stream(
+pub(crate) fn finish_stream(
     out: StreamOut,
     form: Option<ObjectId>,
     reserved: &Reserved,
@@ -527,7 +531,7 @@ fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> R
     Ok(())
 }
 
-fn exact_real(x: f32) -> Result<Vec<u8>, Unwritable> {
+pub(crate) fn exact_real(x: f32) -> Result<Vec<u8>, Unwritable> {
     let mut out = Vec::new();
     serialize::real(&mut out, f64::from(x)).map_err(|_| Unwritable::Line)?;
     Ok(out)

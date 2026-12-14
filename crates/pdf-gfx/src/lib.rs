@@ -164,6 +164,7 @@ mod geom;
 #[cfg(test)]
 mod hygiene;
 mod interp;
+mod invisible_text;
 #[cfg(feature = "text-layout")]
 mod layout;
 mod limits;
@@ -191,6 +192,13 @@ pub use error::{Error, Unwritable};
 pub use fault::Fault;
 pub use geom::{Matrix, PageGeom, PageSize, Point, Quad, Rect, Rotation};
 pub use interp::{At, Event, Forms, Kind, Opts, Summary, Wants, interpret, interpret_with};
+pub use invisible_text::{
+    CoordSpace, InvisibleTextLayer, InvisibleTextOpts, InvisibleTextReport, MarkedLayer,
+    PlacedLine, PlacedWord, StripOpts, StripTarget, StrippedPage, StrippedStreams, TextOrder,
+    detect_invisible_text, detect_invisible_text_with, emit_invisible_text,
+    emit_invisible_text_lines, group_words_into_lines, strip_invisible_text,
+    strip_invisible_text_with, write_invisible_text, write_invisible_text_lines,
+};
 #[cfg(feature = "text-layout")]
 pub use layout::{PageChar, SearchOpts, TextLine, TextMatch, TextPage, TextPageOpts};
 pub use limits::{Cap, MARKED, STATES};
