@@ -55,3 +55,7 @@ layout-soft-hyphen-wrap	gfx-text	layout-soft-hyphen-wrap.pdf
 layout-rotated-90-two-lines	gfx-text	layout-rotated-90-two-lines.pdf,layout-rotated-90-two-lines.queries
 layout-consecutive-overlap-search	gfx-text	layout-consecutive-overlap-search.pdf,layout-consecutive-overlap-search.queries
 layout-bidi-rtl-and-numbers	gfx-text	layout-bidi-rtl-and-numbers.pdf,layout-bidi-rtl-and-numbers.queries
+form-matrix-of-other-lengths-and-references	gfx	form-matrix-of-other-lengths-and-references.pdf
+resources-through-two-references-and-a-stream	gfx	resources-through-two-references-and-a-stream.pdf
+images-header-reals-references-and-chains	gfx	images-header-reals-references-and-chains.pdf
+extgstate-entries-as-pdfium-reads-them	gfx	extgstate-entries-as-pdfium-reads-them.pdf

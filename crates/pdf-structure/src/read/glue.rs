@@ -43,8 +43,8 @@ fn a_streams_filters_are_the_readers() {
             };
             let resolve = pdf_objects::resolve_fn(|id| crate::read::quiet(&&doc, id));
             let given = match crate::crypt::is_xref(&stream.dict) {
-                true => filters(&stream.dict, None),
-                false => filters(&stream.dict, Some(&resolve)),
+                true => filters(&stream.dict, None, Rules::Iso),
+                false => filters(&stream.dict, Some(&resolve), Rules::Iso),
             };
             let through = match given {
                 Ok(filters) => pdf_filters::decode(
@@ -78,7 +78,7 @@ fn a_streams_filters_follow_references_by_the_resolver_given() {
         8 => Some(&parms),
         _ => None,
     });
-    let given = filters(&dict, Some(&resolve)).unwrap();
+    let given = filters(&dict, Some(&resolve), Rules::Iso).unwrap();
     assert!(
         matches!(
             given[..],
@@ -91,12 +91,12 @@ fn a_streams_filters_follow_references_by_the_resolver_given() {
         ),
         "{given:?}"
     );
-    assert_eq!(filters(&dict, None), Err(Unfiltered::Reference));
+    assert_eq!(filters(&dict, None, Rules::Iso), Err(Unfiltered::Reference));
     // A reference to no object is null: no filter.
     let none = pdf_objects::resolve_fn(|_: ObjectId| None);
     let mut one = Dict::new();
     one.set("Filter", Object::reference(9));
-    assert_eq!(filters(&one, Some(&none)), Ok(Vec::new()));
+    assert_eq!(filters(&one, Some(&none), Rules::Iso), Ok(Vec::new()));
 }
 
 /// Each encrypted test file's encryption dictionary read by
@@ -204,6 +204,8 @@ fn what_a_viewer_takes_of_a_decode_is_by_its_kind() {
     }
     let many = Unfiltered::Filters { count: 26 };
     assert_eq!(why(Err(Error::Filters(many)), false), Err(Why::Capped));
+    let chain = Unfiltered::Chain { id };
+    assert_eq!(why(Err(Error::Filters(chain)), false), Err(Why::Capped));
     let other = Unfiltered::Unsupported {
         filter: b"JBIG2Decode".to_vec(),
     };

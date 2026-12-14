@@ -26,9 +26,10 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId};
 use pdf_semantics::action::Action;
 use pdf_semantics::dest::DestTable;
+use pdf_semantics::info::{self, Trapped};
 use pdf_semantics::outlines::OutlineItem;
 use pdf_semantics::pages::{Error, FANOUT, Origin, Page, Pages, PdfBox, counted, pages, write};
-use pdf_semantics::{catalog, files, labels, outlines, viewer};
+use pdf_semantics::{Fault, catalog, files, labels, outlines, viewer};
 use pdf_structure::read::{self, Options, Reading};
 
 /// How many pages of a file the oracle asks for, as `oracle/pdfium.py` has it.
@@ -373,9 +374,11 @@ fn ours_viewer(bytes: &[u8]) -> String {
     let Ok(view) = viewer::read(&reading, cat, Rules::Pdfium, &mut ()) else {
         return "no-document".to_string();
     };
+    // `FPDF_VIEWERREF_GetNumCopies`: 1 with no preferences, and with them
+    // their `/NumCopies` as `GetIntegerFor` reads it, 0 where it's none.
+    let copies = (view.viewer_prefs.as_ref()).map_or(1, |vp| vp.num_copies.unwrap_or(0));
     let vp = view.viewer_prefs.unwrap_or_default();
     let scaling = i32::from(vp.print_scaling_enabled());
-    let copies = vp.effective_num_copies();
     let duplex = vp.duplex.map_or(0, viewer::Duplex::pdfium_code);
     let range = if vp.print_page_range.is_empty() {
         "none".to_string()
@@ -420,6 +423,56 @@ fn ours_viewer(bytes: &[u8]) -> String {
     words.join(" ")
 }
 
+/// The number `FPDFDoc_GetPageMode` gives for the catalog's `/PageMode` as
+/// the reading by PDFium's rules has it: its mode's, `0` (`UseNone`) where
+/// it has none, and `-1` where one is held that's no mode, which is told.
+fn ours_page_mode(bytes: &[u8]) -> String {
+    let Ok(reading) = Reading::open(bytes, &Options::DEFAULT) else {
+        return "no-document".to_string();
+    };
+    let Ok(Some(cat)) = catalog(&reading, reading.trailer().dict()) else {
+        return "no-document".to_string();
+    };
+    let mut faults = Vec::new();
+    let Ok(view) = viewer::read(&reading, cat, Rules::Pdfium, &mut faults) else {
+        return "no-document".to_string();
+    };
+    let told = (faults.iter())
+        .any(|(_, fault)| matches!(fault, Fault::ViewerPrefWrongType { key: "PageMode" }));
+    let mode = match view.page_mode {
+        Some(viewer::PageMode::UseNone) => 0,
+        Some(viewer::PageMode::UseOutlines) => 1,
+        Some(viewer::PageMode::UseThumbs) => 2,
+        Some(viewer::PageMode::FullScreen) => 3,
+        Some(viewer::PageMode::UseOc) => 4,
+        Some(viewer::PageMode::UseAttachments) => 5,
+        None if !told => 0,
+        _ => -1,
+    };
+    format!("mode {mode}")
+}
+
+/// What `FPDF_GetMetaText` gives for the information dictionary's `tag` as
+/// the reading by PDFium's rules has it: `/Trapped`'s name, empty where
+/// there's none.
+fn ours_meta(bytes: &[u8], tag: &[u8]) -> String {
+    let Ok(reading) = Reading::open(bytes, &Options::DEFAULT) else {
+        return "no-document".to_string();
+    };
+    assert_eq!(tag, b"Trapped", "a key the harness reads");
+    let info = match reading.trailer().dict().get(b"Info") {
+        Some(written) => info::read(&reading, written, Rules::Pdfium, &mut ()).unwrap(),
+        None => None,
+    };
+    let trapped = match info.and_then(|info| info.trapped) {
+        Some(Trapped::True) => "True",
+        Some(Trapped::False) => "False",
+        Some(Trapped::Unknown) => "Unknown",
+        None => "",
+    };
+    format!("text {}", esc(trapped.as_bytes()))
+}
+
 #[test]
 fn every_case_reads_as_pdfium_reads_it() {
     let recorded = recorded();
@@ -438,6 +491,11 @@ fn every_case_reads_as_pdfium_reads_it() {
             "labels" => ours_labels(&bytes),
             "attachments" => ours_attachments(&bytes),
             "viewer" => ours_viewer(&bytes),
+            "pagemode" => ours_page_mode(&bytes),
+            "meta" => {
+                let tag = fs::read(set().join("cases").join(format!("{name}.tag"))).unwrap();
+                ours_meta(&bytes, &tag)
+            }
             other => panic!("{name}: unknown kind {other}"),
         };
         let pdfium = recorded

@@ -23,3 +23,78 @@ flatten-display-matrix-references	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 
 flatten-display-bbox-length-and-numbers	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 60 l 140 60 l 140 100 l 100 100 l 100 60 h ; path fill 2 stroke 0 m 100 280 l 140 280 l 140 300 l 100 300 l 100 280 h ; path fill 2 stroke 0 m 100 340 l 140 340 l 140 360 l 100 360 l 100 340 h ; path fill 2 stroke 0 m 100 360 l 140 360 l 140 400 l 100 400 l 100 360 h ; path fill 2 stroke 0 m 100 580 l 140 580 l 140 600 l 100 600 l 100 580 h
 flatten-display-bbox-references	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 60 l 140 60 l 140 100 l 100 100 l 100 60 h ; path fill 2 stroke 0 m 100 180 l 140 180 l 140 220 l 100 220 l 100 180 h ; path fill 2 stroke 0 m 100 280 l 140 280 l 140 300 l 100 300 l 100 280 h
 flatten-display-header-not-finite	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m nan nan l nan nan l nan nan l nan nan l nan nan h ; path fill 2 stroke 0 m 100 120 l 100 120 l 100 160 l 100 160 l 100 120 h
+entry-subtype-by-reference	idx 0 sub 0 flags 0 rect 10 20 30 40
+entry-subtype-chained	idx 0 sub 0 flags 0 rect 10 20 30 40
+entry-subtype-string	idx 0 sub 0 flags 0 rect 10 20 30 40
+entry-subtype-null	idx 0 sub 0 flags 0 rect 10 20 30 40
+entry-flags-by-reference	idx 0 sub 5 flags 4 rect 10 20 30 40
+entry-flags-chained	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-flags-dangling	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-flags-damaged	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-flags-real	idx 0 sub 5 flags 4 rect 10 20 30 40
+entry-flags-real-past-i32	idx 0 sub 5 flags 2147483647 rect 10 20 30 40
+entry-flags-true	idx 0 sub 5 flags 1 rect 10 20 30 40
+entry-flags-false	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-flags-name	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-flags-string	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-flags-null	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-flags-u32-max	idx 0 sub 5 flags 4294967295 rect 10 20 30 40
+entry-flags-past-32-bits	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-rect-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-rect-chained	idx 0 sub 5 flags 0 rect 0 0 0 0
+entry-rect-five	idx 0 sub 5 flags 0 rect 0 0 0 0
+entry-rect-element-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-rect-element-chained	idx 0 sub 5 flags 0 rect 10 0 30 40
+entry-rect-element-name	idx 0 sub 5 flags 0 rect 10 0 30 40
+entry-rect-element-null	idx 0 sub 5 flags 0 rect 10 0 30 40
+entry-rect-element-dangling	idx 0 sub 5 flags 0 rect 10 0 30 40
+entry-rect-null	idx 0 sub 5 flags 0 rect 0 0 0 0
+entry-rect-name	idx 0 sub 5 flags 0 rect 0 0 0 0
+entry-contents-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 contents hi
+entry-contents-chained	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-contents-name	idx 0 sub 5 flags 0 rect 10 20 30 40 contents hi
+entry-contents-name-high-bytes	idx 0 sub 5 flags 0 rect 10 20 30 40 contents Caf%C3%A9
+entry-contents-number	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-contents-null	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-author-and-name-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 author me nm n1
+entry-author-and-name-chained	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-author-and-name-names	idx 0 sub 5 flags 0 rect 10 20 30 40 author me nm n1
+entry-border-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 3
+entry-border-chained	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-border-element-by-reference	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 3
+entry-border-element-chained	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 0
+entry-border-element-name	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 0
+entry-border-element-null	idx 0 sub 5 flags 0 rect 10 20 30 40 border 0 0 2
+entry-border-dangling	idx 0 sub 5 flags 0 rect 10 20 30 40
+entry-quadpoints-by-reference	idx 0 sub 9 flags 0 rect 10 20 30 40 quads 1 72 720 200 720 72 700 200 700
+entry-quadpoints-chained	idx 0 sub 9 flags 0 rect 10 20 30 40
+entry-quadpoints-element-by-reference	idx 0 sub 9 flags 0 rect 10 20 30 40 quads 1 72 720 200 720 72 700 200 700
+entry-quadpoints-element-chained	idx 0 sub 9 flags 0 rect 10 20 30 40 quads 1 72 720 200 0 72 700 200 700
+entry-quadpoints-element-name	idx 0 sub 9 flags 0 rect 10 20 30 40 quads 1 72 720 200 0 72 700 200 700
+entry-quadpoints-nine	idx 0 sub 9 flags 0 rect 10 20 30 40 quads 1 72 720 200 720 72 700 200 700
+entry-line-by-reference	idx 0 sub 4 flags 0 rect 10 20 30 40 line 15 25 105 75
+entry-line-chained	idx 0 sub 4 flags 0 rect 10 20 30 40
+entry-line-five	idx 0 sub 4 flags 0 rect 10 20 30 40 line 15 25 105 75
+entry-line-three	idx 0 sub 4 flags 0 rect 10 20 30 40
+entry-line-element-by-reference	idx 0 sub 4 flags 0 rect 10 20 30 40 line 15 25 105 75
+entry-line-element-chained	idx 0 sub 4 flags 0 rect 10 20 30 40 line 15 0 105 75
+entry-line-element-name	idx 0 sub 4 flags 0 rect 10 20 30 40 line 15 0 105 75
+entry-vertices-by-reference	idx 0 sub 7 flags 0 rect 10 20 30 40 verts 3 10 10 90 10 50 85
+entry-vertices-chained	idx 0 sub 7 flags 0 rect 10 20 30 40
+entry-vertices-odd	idx 0 sub 7 flags 0 rect 10 20 30 40 verts 2 10 10 90 10
+entry-vertices-element-name	idx 0 sub 7 flags 0 rect 10 20 30 40 verts 3 10 10 0 10 50 85
+entry-vertices-element-chained	idx 0 sub 7 flags 0 rect 10 20 30 40 verts 3 10 10 0 10 50 85
+entry-inklist-by-reference	idx 0 sub 15 flags 0 rect 10 20 30 40 ink 1 stroke 2 10 10 20 25
+entry-inklist-chained	idx 0 sub 15 flags 0 rect 10 20 30 40
+entry-inklist-path-by-reference	idx 0 sub 15 flags 0 rect 10 20 30 40 ink 1 stroke 2 10 10 20 25
+entry-inklist-path-chained	idx 0 sub 15 flags 0 rect 10 20 30 40 ink 1 stroke 0
+entry-inklist-path-element-name	idx 0 sub 15 flags 0 rect 10 20 30 40 ink 1 stroke 2 10 10 0 25
+entry-annots-by-reference	idx 0 sub 5 flags 4 rect 10 20 30 40
+entry-annots-chained	none
+entry-annots-element-chained	none
+entry-annots-element-stream	none
+entry-annots-null	none
+flatten-display-ap-references	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h ; path fill 2 stroke 0 m 100 160 l 180 160 l 180 200 l 100 200 l 100 160 h
+flatten-display-ap-states	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 140 100 l 140 120 l 100 120 l 100 100 h ; path fill 2 stroke 0 m 100 160 l 140 160 l 140 180 l 100 180 l 100 160 h ; path fill 2 stroke 0 m 100 220 l 140 220 l 140 240 l 100 240 l 100 220 h ; path fill 2 stroke 0 m 100 400 l 140 400 l 140 420 l 100 420 l 100 400 h
+flatten-display-ap-types	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 160 l 180 160 l 180 200 l 100 200 l 100 160 h ; path fill 2 stroke 0 m 100 220 l 180 220 l 180 260 l 100 260 l 100 220 h
+flatten-display-subtype-popup	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 280 l 180 280 l 180 320 l 100 320 l 100 280 h ; path fill 2 stroke 0 m 100 340 l 180 340 l 180 380 l 100 380 l 100 340 h

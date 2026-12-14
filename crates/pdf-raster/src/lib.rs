@@ -171,6 +171,7 @@ mod opts;
 mod paint;
 mod phases;
 mod pixmap;
+mod read;
 
 pub use engine::{Renderer, render_content, render_content_with, render_page, render_page_with};
 pub use error::Error;

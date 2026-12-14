@@ -29,3 +29,22 @@ pages-pages-elsewhere	count 2 : 4 200 0 ; 5 200 0 ; null ; null
 pages-misnumbered-subsection	count 2 : 3 200 0 ; 4 200 0 ; null ; null
 pages-member-after-an-object	count 2 : 3 200 0 ; 4 200 0 ; null ; null
 pages-object-after-a-member	count 2 : 3 300 0 ; 4 200 0 ; null ; null
+pages-count-true	count 1 : null ; null ; null
+pages-count-real	count 1 : null ; null ; null
+pages-count-real-rounded-up	count 1 : null ; null ; null
+pages-count-past-32-bits	count 1 : 3 200 0 ; null ; null
+pages-filter-chain-1	count 1 : 3 200 0 ; null ; null
+pages-filter-chain-2	count 1 : null ; null ; null
+pages-filter-chain-3	count 1 : null ; null ; null
+pages-filter-element-chain-1	count 1 : 3 200 0 ; null ; null
+pages-filter-element-chain-2	count 1 : null ; null ; null
+pages-parameters-chain-1	count 1 : 3 200 0 ; null ; null
+pages-parameters-chain-2	count 1 : 3 200 0 ; null ; null
+pages-parameters-chain-3	count 1 : null ; null ; null
+pages-parameters-array-chain-1	count 1 : 3 200 0 ; null ; null
+pages-parameters-array-chain-2	count 1 : null ; null ; null
+pages-parameters-element-chain-1	count 1 : 3 200 0 ; null ; null
+pages-parameters-element-chain-2	count 1 : null ; null ; null
+pages-parameter-chain-1	count 1 : 3 200 0 ; null ; null
+pages-parameter-chain-2	count 1 : null ; null ; null
+pages-parameter-real	count 1 : 3 200 0 ; null ; null

@@ -478,8 +478,9 @@ pub fn add_embedded_file(
 ///
 /// What's read of `doc` is read by the read triage
 /// ([`Unreadable::triage`]): an object the file damaged is none, and is
-/// written over, and a chain of references is followed 32 deep (pdf-objects'
-/// [`HOPS`](pdf_objects::limits::HOPS)), a longer one none. The font's
+/// written over, as is a loop of references, and a chain of references is
+/// followed 32 deep (pdf-objects' [`HOPS`](pdf_objects::limits::HOPS)), a
+/// longer one an error. The font's
 /// registering and the annotation's writing each read all they read before
 /// they write, so either that fails has changed nothing; they're two calls,
 /// not one transaction, so where the annotation isn't written, a font
@@ -493,9 +494,10 @@ pub fn add_embedded_file(
 /// and [`Error::Annots`], pdf-forms' and pdf-annots' `Unreadable`, where the
 /// form, its default resources or their fonts, or the page's `/Annots`, is a
 /// reference whose chain reaches an object that doesn't read for the
-/// caller's reason: past a limit or a cap, behind a password, through a
-/// filter not taken, or whose source didn't give its bytes, which is never
-/// read as none.
+/// caller's reason: past a limit or a cap (a chain longer than
+/// [`HOPS`](pdf_objects::limits::HOPS) among them), behind a password,
+/// through a filter not taken, or whose source didn't give its bytes, which
+/// is never read as none.
 /// [`Error::Write`] if deflating a stream fails: the first that doesn't,
 /// what was put before it left in `doc`, named by nothing.
 pub fn add_annot(
@@ -573,9 +575,10 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// by pdf-annots' [`FlattenPlan::apply`](pdf_annots::FlattenPlan::apply) on
 /// that dictionary's object, each new stream deflated by `deflate`. What it
 /// reads of `doc` it reads by the read triage ([`Unreadable::triage`]): an
-/// object the file damaged is none, and a chain of references is followed 32
-/// deep (pdf-objects' [`HOPS`](pdf_objects::limits::HOPS)), a longer one
-/// none; `/Resources` is read only where the plan binds a form, and
+/// object the file damaged is none, as is a loop of references, and a chain
+/// of references is followed 32 deep (pdf-objects'
+/// [`HOPS`](pdf_objects::limits::HOPS)), a longer one an error;
+/// `/Resources` is read only where the plan binds a form, and
 /// `/Contents` only where it draws an overlay.
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
@@ -593,7 +596,9 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// and [`Error::Annots`] if `plan_flatten` fails, past `budget` among it, or
 /// where the page's `/Resources`, its `/XObject` or its `/Contents` is a
 /// reference whose chain reaches an object that doesn't read for the
-/// caller's reason (pdf-annots' `Unreadable`), which is never read as none.
+/// caller's reason, or that's longer than
+/// [`HOPS`](pdf_objects::limits::HOPS) (pdf-annots' `Unreadable`), which is
+/// never read as none.
 /// [`Error::Write`] if deflating the overlay content stream fails, what was
 /// put before it left in `doc`, named by nothing.
 pub fn flatten_page(

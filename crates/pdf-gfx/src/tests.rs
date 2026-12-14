@@ -417,7 +417,9 @@ fn state_operators_colors_and_extgstate_rules() {
         "/OP should also set /op when /op is absent"
     );
     assert_eq!(s0.overprint_mode, 1);
-    assert_eq!(s0.blend_mode, BlendState::Mode(Blend::Multiply));
+    // An array's first name, as PDFium's `ProcessExtGS` reads one
+    // (`GetByteStringAt(0)`), whether or not it's a blend mode.
+    assert!(matches!(&s0.blend_mode, BlendState::Other(name) if &name[..] == b"NotABlend"));
     assert_eq!(
         s0.soft_mask,
         SoftMask::Mask {
@@ -1776,7 +1778,14 @@ fn a_cid_font_s_glyphs_first_drawn_are_charged_what_s_kept_of_them() {
     let content = b"BT /F1 9 Tf <000100020001> Tj ET";
 
     let mut read = Budget::default();
-    let font = Font::read(store.as_streams(), &type0, &mut read, &mut ()).unwrap();
+    let font = Font::read(
+        store.as_streams(),
+        &type0,
+        Rules::Pdfium,
+        &mut read,
+        &mut (),
+    )
+    .unwrap();
     assert!(font.outlined());
     let mut first = HashSet::new();
     let mut drawn = Budget::default();
@@ -2248,7 +2257,14 @@ fn byte_codes_end_where_laid_out() {
             "Widths" => widths,
         };
         let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
-        let font = pdf_fonts::Font::read(store.as_streams(), &font, &mut budget, &mut ()).unwrap();
+        let font = pdf_fonts::Font::read(
+            store.as_streams(),
+            &font,
+            Rules::Pdfium,
+            &mut budget,
+            &mut (),
+        )
+        .unwrap();
         let byte_widths = font.byte_widths().expect("a simple font's codes are bytes");
         assert!((0..256u32).all(|c| byte_widths[c as usize].to_bits() == font.width(c).to_bits()));
         let size = match cases.next() % 4 {
@@ -2626,8 +2642,14 @@ fn canvas_text_box_wrapping_alignment_autosize_comb_and_custom_fonts() {
         "ToUnicode" => to_uni,
     };
     let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
-    let parsed_type0 =
-        pdf_fonts::Font::read(store2.as_streams(), &type0_dict, &mut budget, &mut ()).unwrap();
+    let parsed_type0 = pdf_fonts::Font::read(
+        store2.as_streams(),
+        &type0_dict,
+        Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     let encoder = FontEncoder::new(&parsed_type0);
     let cjk_laid = layout_text(
         &encoder,
@@ -6545,8 +6567,9 @@ fn a_forms_matrix_and_box_are_read_by_each_rules() {
         )
     );
 
-    // `/Resources`: a dictionary, by one reference under PDFium's rules and by
-    // a chain under ISO's; a stream's is none under both. As written.
+    // `/Resources`: a dictionary, under PDFium's rules as `GetDictFor` reads
+    // one, through two references and a stream's too, and under ISO's through
+    // a chain, a stream's none. As written.
     let resources = |written: Object| {
         let form = dict! { "Resources" => written.clone() };
         let read = |rules| {
@@ -6558,8 +6581,8 @@ fn a_forms_matrix_and_box_are_read_by_each_rules() {
     };
     assert_eq!(resources(Object::from(dict! {})), (true, true));
     assert_eq!(resources(r(29)), (true, true));
-    assert_eq!(resources(r(30)), (false, true));
-    assert_eq!(resources(r(28)), (false, false));
+    assert_eq!(resources(r(30)), (true, true));
+    assert_eq!(resources(r(28)), (true, false));
     assert_eq!(resources(r(26)), (false, false));
     assert_eq!(resources(n(1)), (false, false));
     // `/OC`: a reference alone.
@@ -6568,6 +6591,34 @@ fn a_forms_matrix_and_box_are_read_by_each_rules() {
         let header = FormHeader::read(&unread, &form, rules).unwrap();
         assert_eq!(header.oc, Some(ObjectId::new(29, 0)));
     }
+}
+
+/// By ISO's rules a form's `/BBox` is followed through a chain of references
+/// as far as `HOPS` of them: a loop is the file's damage, no box; a chain
+/// one reference longer, which ISO 32000-2 allows and the cap doesn't read,
+/// fails the frame (`Why::Capped`).
+#[test]
+fn a_loop_is_no_box_and_a_chain_past_hops_fails_the_frame() {
+    use pdf_objects::limits::HOPS;
+    let hops = u32::try_from(HOPS).unwrap();
+    let mut objects = BTreeMap::from([
+        (ObjectId::new(1, 0), Object::reference(2)),
+        (ObjectId::new(2, 0), Object::reference(1)),
+    ]);
+    // From 100, `HOPS` references to the box; from 99, one more.
+    for n in 99..99 + hops {
+        objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+    }
+    objects.insert(ObjectId::new(99 + hops, 0), whole_numbers(&[0, 0, 20, 10]));
+    let frame = |bbox: u32| {
+        let form = dict! { "BBox" => Object::reference(bbox) };
+        FormHeader::read_frame(&objects, &form, Rules::Iso)
+            .map(|(_, bbox)| bbox)
+            .map_err(|e| e.why)
+    };
+    assert_eq!(frame(1), Ok(None));
+    assert_eq!(frame(100), Ok(Some(Rect::new(0.0, 0.0, 20.0, 10.0))));
+    assert_eq!(frame(99), Err(Why::Capped));
 }
 
 /// A form's frame, its `/Matrix` and `/BBox`, is read without its
@@ -6629,4 +6680,387 @@ fn a_forms_frame_is_read_without_its_resources() {
             }
         }
     }
+}
+
+/// Each kind of fault `access` tells is told as the crate's, or named as told
+/// nothing: an object the file damaged as [`Fault::Damaged`] at the object,
+/// and the rest nothing, as PDFium's getters say nothing of them. A kind
+/// `access` gains fails this until it's placed.
+#[test]
+fn every_kind_of_access_fault_is_told_as_the_crates() {
+    use pdf_objects::access::{self, FaultKind};
+    use pdf_objects::fault::Place;
+
+    let id = ObjectId::new(7, 0);
+    for &kind in FaultKind::ALL {
+        let (fault, told) = match kind {
+            FaultKind::Damaged => (
+                access::Fault::Damaged { id },
+                Some((Place::new(Some(id), None), Fault::Damaged { id })),
+            ),
+            FaultKind::Chained => (access::Fault::Chained { id }, None),
+            FaultKind::Loop => (access::Fault::Loop { id }, None),
+            FaultKind::WrongType => (access::Fault::WrongType, None),
+            FaultKind::OutOfRange => (access::Fault::OutOfRange, None),
+            FaultKind::StreamAsDict => (access::Fault::StreamAsDict, None),
+            _ => panic!("{kind:?}: a kind of access' faults placed nowhere"),
+        };
+        assert_eq!(fault.kind(), kind);
+        assert_eq!(crate::reader::told(fault), told, "{kind:?}");
+    }
+}
+
+/// The state each path of `content` is drawn in, `resources` the page's, and
+/// what's told.
+fn drawn_states(
+    store: &Store,
+    resources: &Object,
+    content: &[u8],
+) -> (Vec<crate::State>, Vec<(pdf_objects::fault::Place, Fault)>) {
+    let fonts = Fonts::default();
+    let (mut states, mut told) = (Vec::new(), Vec::new());
+    interpret_with(
+        store.as_streams(),
+        &Concat::new(&[content]),
+        Some(resources),
+        &fonts,
+        Opts::default(),
+        &mut Budget::default(),
+        &mut told,
+        |ev| {
+            if let Kind::Path(_) = ev.kind {
+                states.push(ev.state.clone());
+            }
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap();
+    (states, told)
+}
+
+/// An `/ExtGState`'s entries are read as PDFium's `ProcessExtGS` reads them:
+/// each reached as `GetDirectObjectFor` reaches it, a key whose reference
+/// names nothing left alone, then by its getter from what that reached, which
+/// follows a reference it reached through one more. So a number's key reads
+/// what's no number as 0 and a chain of two references through, a flag is an
+/// integer other than 0, a dash's numbers are `GetFloatAt`'s, a soft mask is
+/// a dictionary and anything else none, a blend mode an array's first name,
+/// and the dictionary itself one reached through one reference, not a
+/// stream's.
+#[test]
+fn an_ext_gstate_s_entries_are_read_as_pdfium_reads_them() {
+    let mut store = Store::default();
+    let seven = store.put(Object::from(7));
+    let to_seven = store.put(Object::from(seven));
+    let to_to_seven = store.put(Object::from(to_seven));
+    let gone = ObjectId::new(999, 0);
+    let group = store.put_stream(dict! { "Subtype" => Object::name("Form") }, Vec::new());
+    let masked = store.put(Object::from(dict! {
+        "SMask" => dict! { "S" => Object::name("Alpha"), "G" => group },
+    }));
+    // A soft mask's dictionary written as a stream's: none, clearing the mask.
+    let mask_stream = store.put_stream(
+        dict! { "S" => Object::name("Alpha"), "G" => group },
+        Vec::new(),
+    );
+    let unmasked = store.put(Object::from(dict! { "SMask" => mask_stream }));
+    let read = store.put(Object::from(dict! {
+        // What's no number is 0.
+        "LW" => Object::name("x"),
+        // Through a chain of two.
+        "ML" => to_seven,
+        // Through three, 0.
+        "FL" => to_to_seven,
+        // A reference to nothing: left alone.
+        "CA" => gone,
+        "AIS" => 2,
+        "TK" => 0.5,
+        "OP" => to_seven,
+        "D" => vec![
+            Object::from(vec![Object::from(3), Object::name("x"), Object::from(seven)]),
+        ],
+        "BM" => vec![Object::name("NotABlend"), Object::name("Multiply")],
+        // No dictionary: no soft mask.
+        "SMask" => 5,
+    }));
+    let streamed = store.put_stream(dict! { "LW" => 9 }, Vec::new());
+    let chained_gs = store.put(Object::from(read));
+    let resources = Object::from(dict! {
+        "ExtGState" => dict! {
+            "Masked" => masked,
+            "Unmasked" => unmasked,
+            "Read" => read,
+            "Streamed" => streamed,
+            "Chained" => chained_gs,
+        },
+    });
+    let (states, told) = drawn_states(
+        &store,
+        &resources,
+        b"/Masked gs 0 0 1 1 re S /Unmasked gs 0 0 1 1 re S /Read gs 0 0 1 1 re S \
+          /Streamed gs /Chained gs 0 0 1 1 re S",
+    );
+    assert!(matches!(states[0].soft_mask, SoftMask::Mask { .. }));
+    assert_eq!(states[1].soft_mask, SoftMask::None);
+    let s = &states[2];
+    assert_eq!(s.line_width, 0.0);
+    assert_eq!(s.miter_limit, 7.0);
+    assert_eq!(s.flatness, 0.0);
+    assert_approx(s.stroke_alpha, 1.0);
+    assert!(s.alpha_is_shape);
+    assert!(!s.text_knockout);
+    assert!(s.stroke_overprint && s.fill_overprint);
+    assert_eq!(s.dash.array.as_ref(), &[3.0, 0.0, 7.0]);
+    assert_eq!(s.dash.phase, 0.0);
+    assert!(matches!(&s.blend_mode, BlendState::Other(name) if &name[..] == b"NotABlend"));
+    assert_eq!(s.soft_mask, SoftMask::None);
+    // A stream's dictionary and one through two references aren't read: the
+    // state is the one before.
+    assert_eq!(states[3].line_width, 0.0);
+    let missing = |name: &str| Fault::MissingResource {
+        category: "ExtGState",
+        name: name.as_bytes().to_vec(),
+    };
+    let told: Vec<_> = told.into_iter().map(|(_, fault)| fault).collect();
+    assert_eq!(told, vec![missing("Streamed"), missing("Chained")]);
+}
+
+/// An image's header is read as PDFium's `CPDF_Image` and `CPDF_DIB` read it:
+/// `/Width` and `/Height` by `GetIntegerFor`, a real cut toward 0 and a chain
+/// of references 0, so none; `/ImageMask` a boolean written in place, by
+/// `GetBooleanFor`; `/Interpolate` an integer other than 0, by
+/// `GetIntegerFor`. An inline image's alike.
+#[test]
+fn an_image_s_header_is_read_as_pdfium_s_getters_read_it() {
+    let mut store = Store::default();
+    let yes = store.put(Object::from(true));
+    let six = store.put(Object::from(6));
+    let to_six = store.put(Object::from(six));
+    let image = store.put_stream(
+        dict! {
+            "Subtype" => Object::name("Image"),
+            "Width" => 4.7,
+            "Height" => to_six,
+            "BitsPerComponent" => six,
+            "ImageMask" => yes,
+            "Interpolate" => 1,
+            "ColorSpace" => Object::name("DeviceGray"),
+        },
+        Vec::new(),
+    );
+    let resources = Object::from(dict! { "XObject" => dict! { "Im" => image } });
+    let fonts = Fonts::default();
+    let mut drawn = Vec::new();
+    interpret_with(
+        store.as_streams(),
+        &Concat::new(&[b"/Im Do"]),
+        Some(&resources),
+        &fonts,
+        Opts::default(),
+        &mut Budget::default(),
+        &mut (),
+        |ev| {
+            if let Kind::Image(image) = ev.kind {
+                drawn.push(image);
+            }
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap();
+    let [image] = drawn.as_slice() else {
+        panic!("{drawn:?}");
+    };
+    assert_eq!((image.width, image.height), (Some(4), None));
+    assert_eq!(image.bits_per_component, Some(6));
+    assert!(!image.stencil);
+    assert!(image.interpolate);
+
+    // An inline image's, by the same getters, each written in place.
+    let content = b"BI /W 4.7 /H 2 /BPC 8.9 /CS /G /I 1 ID \x80\x80\x80\x80\x80\x80\x80\x80 EI";
+    let mut inline = Vec::new();
+    interpret_with(
+        store.as_streams(),
+        &Concat::new(&[content.as_slice()]),
+        None,
+        &fonts,
+        Opts::default(),
+        &mut Budget::default(),
+        &mut (),
+        |ev| {
+            if let Kind::Image(image) = ev.kind {
+                inline.push(image);
+            }
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap();
+    let [image] = inline.as_slice() else {
+        panic!("{inline:?}");
+    };
+    assert_eq!((image.width, image.height), (Some(4), Some(2)));
+    assert_eq!(image.bits_per_component, Some(8));
+    assert!(image.interpolate);
+}
+
+/// An image is drawn as a stencil mask where PDFium draws it as one
+/// (`CPDF_DIB::LoadColorInfo`): where `GetBooleanFor` reads its `/ImageMask`
+/// as true, and where its dictionary has no `/ColorSpace` and its last filter
+/// isn't `JPXDecode`, so a `true` by reference, which the getter reads as
+/// false, is a mask where the image names no color space.
+#[test]
+fn an_image_is_a_mask_where_pdfium_draws_it_as_one() {
+    let mut store = Store::default();
+    let yes = store.put(Object::from(true));
+    let gray = || Object::name("DeviceGray");
+    let jpx = || Object::name("JPXDecode");
+    // `/ImageMask`, `/ColorSpace` and `/Filter` as written, and whether it's
+    // a mask.
+    let cases = [
+        (Some(Object::from(true)), None, None, true),
+        (Some(Object::from(yes)), None, None, true),
+        (Some(Object::from(yes)), Some(gray()), None, false),
+        (None, None, None, true),
+        (None, Some(gray()), None, false),
+        (None, None, Some(jpx()), false),
+        (
+            None,
+            None,
+            Some(vec![Object::name("FlateDecode"), jpx()].into()),
+            false,
+        ),
+        (Some(Object::from(true)), None, Some(jpx()), true),
+    ];
+    let fonts = Fonts::default();
+    for (image_mask, color_space, filter, mask) in cases {
+        let mut dict = dict! {
+            "Subtype" => Object::name("Image"), "Width" => 1, "Height" => 1,
+            "BitsPerComponent" => 1,
+        };
+        for (key, value) in [
+            ("ImageMask", &image_mask),
+            ("ColorSpace", &color_space),
+            ("Filter", &filter),
+        ] {
+            if let Some(value) = value {
+                dict.set(key, value.clone());
+            }
+        }
+        let image = store.put_stream(dict, Vec::new());
+        let resources = Object::from(dict! { "XObject" => dict! { "Im" => image } });
+        let mut drawn = Vec::new();
+        interpret_with(
+            store.as_streams(),
+            &Concat::new(&[b"/Im Do"]),
+            Some(&resources),
+            &fonts,
+            Opts::default(),
+            &mut Budget::default(),
+            &mut (),
+            |ev| {
+                if let Kind::Image(image) = ev.kind {
+                    drawn.push(image);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+        let [image] = drawn.as_slice() else {
+            panic!("{drawn:?}");
+        };
+        let at = format!("{image_mask:?} {color_space:?} {filter:?}");
+        assert_eq!(image.stencil, mask, "{at}");
+    }
+
+    // An inline image's alike, its keys either spelling.
+    for (content, mask) in [
+        (&b"BI /W 1 /H 1 /BPC 1 ID \x80 EI"[..], true),
+        (b"BI /W 1 /H 1 /BPC 1 /CS /G ID \x80 EI", false),
+        (
+            b"BI /W 1 /H 1 /BPC 1 /ColorSpace /DeviceGray ID \x80 EI",
+            false,
+        ),
+        (b"BI /W 1 /H 1 /BPC 1 /CS /G /IM true ID \x80 EI", true),
+    ] {
+        let mut inline = Vec::new();
+        interpret_with(
+            store.as_streams(),
+            &Concat::new(&[content]),
+            None,
+            &fonts,
+            Opts::default(),
+            &mut Budget::default(),
+            &mut (),
+            |ev| {
+                if let Kind::Image(image) = ev.kind {
+                    inline.push(image);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+        let [image] = inline.as_slice() else {
+            panic!("{inline:?}");
+        };
+        assert_eq!(image.stencil, mask, "{}", String::from_utf8_lossy(content));
+    }
+}
+
+/// A transparency group is read as PDFium reads it: `/Group` as `GetDictFor`
+/// reads it, `/S` as `GetByteStringFor`, `/I` an integer other than 0; and
+/// `/K`, which PDFium never reads, as ISO 32000-2 reads it, a boolean through
+/// its chain of references.
+#[test]
+fn a_group_s_entries_are_read_as_pdfium_reads_them_and_k_as_iso_does() {
+    let mut store = Store::default();
+    let yes = store.put(Object::from(true));
+    let to_yes = store.put(Object::from(yes));
+    let group = store.put(Object::from(dict! {
+        "S" => Object::name("Transparency"),
+        "I" => 1,
+        "K" => to_yes,
+    }));
+    let to_group = store.put(Object::from(group));
+    let form = dict! { "Group" => to_group };
+    let read = crate::TransparencyGroup::from_dict(store.as_streams(), &form)
+        .unwrap()
+        .unwrap();
+    assert!(read.isolated);
+    assert!(read.knockout);
+}
+
+/// A resource is found as PDFium's `FindResourceHolder` finds it: the
+/// category's dictionary as `GetDictFor` reads it, through two references and
+/// a stream's too, and a named property list the same.
+#[test]
+fn a_category_and_a_property_list_are_read_as_get_dict_for_reads_them() {
+    let mut store = Store::default();
+    let gs = store.put(Object::from(dict! { "LW" => 4 }));
+    let category = store.put(Object::from(dict! { "G" => gs }));
+    let to_category = store.put(Object::from(category));
+    let props = store.put_stream(dict! { "MCID" => 3 }, Vec::new());
+    let to_props = store.put(Object::from(props));
+    let resources = Object::from(dict! {
+        "ExtGState" => to_category,
+        "Properties" => dict! { "P" => to_props },
+    });
+    let fonts = Fonts::default();
+    let mut drawn = Vec::new();
+    interpret_with(
+        store.as_streams(),
+        &Concat::new(&[b"/Span /P BDC /G gs 0 0 1 1 re S EMC"]),
+        Some(&resources),
+        &fonts,
+        Opts::default(),
+        &mut Budget::default(),
+        &mut (),
+        |ev| {
+            if let Kind::Path(_) = ev.kind {
+                let mcid = ev.marks.iter().next().and_then(|mark| mark.mcid);
+                drawn.push((ev.state.line_width, mcid));
+            }
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap();
+    assert_eq!(drawn, vec![(4.0, Some(3))]);
 }

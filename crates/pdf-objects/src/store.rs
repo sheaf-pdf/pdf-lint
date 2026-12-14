@@ -134,7 +134,7 @@ pub trait ObjectStore {
 /// let mut store = Overlay::new(&base, 0);
 /// let seven = store.add(Object::from(7));
 /// let chained = store.add(Object::from(seven));
-/// let read = access::follow_id(Stored::new(&store), chained, 2).unwrap().unwrap();
+/// let read = access::follow_id(Stored::new(&store), chained).unwrap().unwrap();
 /// assert_eq!(read.object.as_integer(), Some(7));
 /// ```
 pub struct Stored<'s, S: ?Sized> {

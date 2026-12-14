@@ -568,6 +568,50 @@ fn images_and_font_files_come_after_the_rest_of_a_page() {
     assert!(content < at(&out, "/Mark (font file)"));
 }
 
+/// What the graph reads by name it reads through the references a value is
+/// (ISO 32000-2, 7.3.10), as it reads the page tree: an image's `/Subtype`, a
+/// font file named through a reference to it, a stray page's `/Type`, the
+/// catalog's `/PageMode`.
+#[test]
+fn what_the_graph_reads_by_name_it_reads_through_references() {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources 4 0 R /Contents 5 0 R >>"
+            .to_string(),
+        "<< /Font << /F0 8 0 R >> /XObject << /Im0 6 0 R >> >>".to_string(),
+        stream("/Mark (content)", "q Q"),
+        stream("/Mark (image) /Subtype 10 0 R /Width 1 /Height 1", "x"),
+        "11 0 R".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Foo /FontDescriptor 9 0 R >>".to_string(),
+        "<< /Type /FontDescriptor /FontName /Foo /FontFile 7 0 R >>".to_string(),
+        "/Image".to_string(),
+        stream("/Mark (font file)", "y"),
+    ];
+    let out = written(&built(&objects), &table());
+    let content = at(&out, "/Mark (content)");
+    assert!(content < at(&out, "/Mark (image)"));
+    assert!(content < at(&out, "/Mark (font file)"));
+
+    // A page the tree doesn't list, its `/Type` by reference, isn't packed.
+    let mut objects = two_pages("");
+    objects[2] = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [9 0 R] >>".into();
+    objects.push("<< /Subtype /Link /P 10 0 R >>".into());
+    objects.push("<< /Type 11 0 R /Mark (stray page) >>".into());
+    objects.push("/Page".into());
+    let mut packed = Options::DEFAULT;
+    packed.kind = XrefKind::Stream;
+    packed.pack = true;
+    assert!(at(&written(&built(&objects), &packed), "(stray page)") > 0);
+
+    // `/PageMode` by reference puts the outline before the first page's end.
+    let mut objects = two_pages("/Outlines 9 0 R /PageMode 10 0 R");
+    objects.push("<< /Type /Outlines /Mark (outlines) >>".into());
+    objects.push("/UseOutlines".into());
+    let (out, done) = linearized(&built(&objects), &table()).unwrap();
+    assert!(at(&out, "/Mark (outlines)") < done.layout.first_page_end());
+}
+
 #[test]
 fn a_page_s_parent_is_not_walked_whatever_it_names() {
     let mut objects = two_pages("");

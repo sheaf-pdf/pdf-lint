@@ -13,8 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ptr;
 
+use pdf_objects::access;
+use pdf_objects::limits::HOPS;
+
 use super::own::{self, ObjectRef};
-use super::{Finding, Graphic, MODEL, REFERENCES, Visited, Walk, entry_at};
+use super::{Finding, Graphic, MODEL, Visited, Walk, entry_at};
 use crate::object::{Object, ObjectId, Span, Value};
 
 /// Whether `outer`, where a value was written, holds the bytes `at`.
@@ -131,9 +134,11 @@ impl<'a> Walk<'a> {
     }
 
     /// Where the value written at the bytes `at` in `object` is, through
-    /// its references to what reads: the object it comes to and its bytes,
-    /// where it's written whole at `at` and comes to no dictionary or
-    /// stream, which a kind of a key absent is told at ([`Told::inside`]).
+    /// its references to what reads, each read as the walk reads it
+    /// ([`access::resolve_with`]), a chain of them no further than [`HOPS`]
+    /// or a loop of them: the object it comes to and its bytes, where it's
+    /// written whole at `at` and comes to no dictionary or stream, which a
+    /// kind of a key absent is told at ([`Told::inside`]).
     pub(super) fn value_at(
         &self,
         object: Option<ObjectId>,
@@ -145,11 +150,14 @@ impl<'a> Walk<'a> {
             return None;
         }
         let mut object = object;
-        for _ in 0..REFERENCES {
-            let Some(id) = there.as_reference() else {
+        let mut met = Vec::new();
+        while let Some(id) = there.as_reference() {
+            if met.len() == HOPS || met.contains(&id) {
                 break;
-            };
-            let Ok(next) = self.source.get(id) else {
+            }
+            met.push(id);
+            let read = access::resolve_with(&self.source, id, object, None, &mut ());
+            let Some(next) = read.ok().flatten() else {
                 break;
             };
             (object, there) = (Some(id), next);

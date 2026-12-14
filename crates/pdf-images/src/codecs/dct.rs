@@ -13,7 +13,7 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::header::{ImageCodec, check_dimensions, read_int};
+use crate::header::{ImageCodec, Reading, check_dimensions};
 use crate::limits::{charge, fits};
 use crate::samples::SampleData;
 
@@ -46,8 +46,14 @@ where
     R: Resolve<'o> + Copy,
     S: Sink<Fault> + ?Sized,
 {
+    // By PDFium's rules as `GetIntegerFor` reads it, by ISO 32000-2's an integer.
+    let reading = Reading {
+        objects,
+        rules,
+        place,
+    };
     let parms_ct = match parms {
-        Some(d) => read_int(objects, d, b"ColorTransform")?,
+        Some(d) => reading.integer(d, b"ColorTransform", sink)?,
         None => None,
     };
 

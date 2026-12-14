@@ -385,9 +385,10 @@ where
 
 /// Whether the font dictionary `dict` is ZapfDingbats as the standard 14
 /// font is written by name: `/Subtype /Type1`, a `/BaseFont` of
-/// ZapfDingbats, no `/Encoding`, and no program in its descriptor, each
-/// entry followed once where it's a reference: one that's damaged, or a
-/// reference to a reference, is none, as PDFium's `GetDirect` reads it.
+/// ZapfDingbats, no `/Encoding` (none that reaches an object other than
+/// `null`), and no program in its descriptor, each entry followed once
+/// where it's a reference: one that's damaged, or a reference to a
+/// reference, is none, as PDFium's `GetDirect` reads it.
 ///
 /// # Errors
 ///
@@ -415,7 +416,7 @@ fn plain_zapf_dingbats<'o, R: Resolve<'o> + Copy>(
         });
     Ok(named(b"Subtype")? == Some(&b"Type1"[..])
         && named(b"BaseFont")?.and_then(Std14::named) == Some(Std14::ZapfDingbats)
-        && dict.get(b"Encoding").is_none()
+        && entry(b"Encoding")?.is_none_or(Object::is_null)
         && !programs)
 }
 
@@ -578,8 +579,9 @@ where
     Ok(made)
 }
 
-/// Whether `widget`'s `/MK` has a normal icon (`/I`): a stream, reached
-/// through its references.
+/// Whether `widget`'s `/MK` has a normal icon (`/I`): a stream, reached as
+/// the rules reach an entry (under PDFium's, as `GetStreamFor` reads it,
+/// through one reference).
 fn has_icon<'o, R: Resolve<'o> + Copy>(
     widget: &Widget<'o>,
     objects: R,
@@ -594,11 +596,8 @@ fn has_icon<'o, R: Resolve<'o> + Copy>(
     let Some((mk, within)) = reader.dict_entry(widget.dict(), widget.id(), "MK")? else {
         return Ok(false);
     };
-    let Some(raw) = mk.get(b"I") else {
-        return Ok(false);
-    };
     Ok(reader
-        .reached(raw, within)?
+        .entry(mk, within, "I")?
         .is_some_and(|(icon, _)| matches!(icon.value(), Value::Stream(_))))
 }
 

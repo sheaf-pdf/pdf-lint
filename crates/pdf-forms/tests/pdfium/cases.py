@@ -1269,6 +1269,85 @@ def kind_cases():
     kind("kind-xfa-needs-rendering-twice", b"/AcroForm << /XFA [] >> /NeedsRendering false /NeedsRendering true")
     kind("kind-xfa-twice", b"/AcroForm << /XFA null /XFA [] >> /NeedsRendering true")
     kind("kind-acroform-twice", b"/AcroForm << >> /AcroForm << /XFA [] >>")
+    # /AcroForm and /XFA through a chain of two references, and /AcroForm by
+    # one of three.
+    kind("kind-acroform-chained", b"/AcroForm 5 0 R", {5: b"6 0 R", 6: b"<< /Fields [] >>"})
+    kind("kind-acroform-chained-three", b"/AcroForm 5 0 R",
+         {5: b"6 0 R", 6: b"7 0 R", 7: b"<< /Fields [] >>"})
+    kind("kind-xfa-chained", b"/AcroForm << /Fields [] /XFA 5 0 R >>", {5: b"6 0 R", 6: xdp})
+    kind("kind-xfa-array-by-reference", b"/AcroForm << /Fields [] /XFA 5 0 R >>",
+         {5: b"[(template) 6 0 R]", 6: xdp})
+    kind("kind-xfa-needs-rendering-chained", b"/AcroForm << /XFA [] >> /NeedsRendering 5 0 R",
+         {5: b"6 0 R", 6: b"true"})
+
+    # A field's entries through references and of every type, as PDFium's
+    # getter of each takes them: an inherited attribute (/FT, /Ff, /V) by
+    # `GetFieldAttr`, the entry as `GetDirectObjectFor` holds it (one
+    # reference, a reference to a reference kept as the second reference)
+    # and read by the attribute's own getter of what it holds (`GetString`,
+    # `GetInteger`, `GetUnicodeText`, each of which follows a reference
+    # held); /T by `GetUnicodeTextFor`, one reference; /Kids and /Fields by
+    # `GetArrayFor`, one reference, each element by `GetDictAt`, one. The
+    # parent, object 5, gives a type, flags and a value; the kid, object 6,
+    # its widget, holds the entry asked of; what the entries name is 60 on.
+    def entries(name, entries, more=None, parent=b"/FT /Tx /Ff 4096 /V (parent)", kid_name=b"(k)"):
+        objs = {
+            5: b"<< /T (p) " + parent + b" /Kids [6 0 R] >>",
+            6: b"<< /T " + kid_name + b" /Parent 5 0 R " + entries + (b" " if entries else b"")
+            + WIDGET + b" " + rect(0) + b" >>",
+        }
+        objs.update(more or {})
+        add(name, b"[5 0 R]", b"[6 0 R]", objs)
+
+    entries("forms-type-by-reference", b"/FT 60 0 R", {60: b"/Ch"})
+    entries("forms-type-chained", b"/FT 60 0 R", {60: b"61 0 R", 61: b"/Ch"})
+    entries("forms-type-chained-three", b"/FT 60 0 R", {60: b"61 0 R", 61: b"62 0 R", 62: b"/Ch"})
+    entries("forms-type-string", b"/FT (Ch)")
+    entries("forms-type-number", b"/FT 7")
+    entries("forms-type-dangling", b"/FT 99 0 R")
+    entries("forms-flags-by-reference", b"/Ff 60 0 R", {60: b"8192"})
+    entries("forms-flags-chained", b"/Ff 60 0 R", {60: b"61 0 R", 61: b"8192"})
+    entries("forms-flags-chained-three", b"/Ff 60 0 R", {60: b"61 0 R", 61: b"62 0 R", 62: b"8192"})
+    entries("forms-flags-true", b"/Ff true")
+    entries("forms-flags-name", b"/Ff /ReadOnly")
+    entries("forms-flags-u32-max", b"/Ff 4294967295")
+    entries("forms-flags-past-32-bits", b"/Ff 4294967300")
+    entries("forms-flags-dangling", b"/Ff 99 0 R")
+    entries("forms-value-by-reference", b"/V 60 0 R", {60: b"(own)"})
+    entries("forms-value-chained", b"/V 60 0 R", {60: b"61 0 R", 61: b"(own)"})
+    entries("forms-value-chained-three", b"/V 60 0 R", {60: b"61 0 R", 61: b"62 0 R", 62: b"(own)"})
+    entries("forms-name-by-reference", b"", {60: b"(kid)"}, kid_name=b"60 0 R")
+    entries("forms-name-chained", b"", {60: b"61 0 R", 61: b"(kid)"}, kid_name=b"60 0 R")
+    entries("forms-name-a-name", b"", kid_name=b"/kid")
+    entries("forms-name-a-number", b"", kid_name=b"42")
+    entries("forms-name-by-reference-a-name", b"", {60: b"/kid"}, kid_name=b"60 0 R")
+    # The parent's /T through references, which PDFium's loader doesn't copy
+    # in place as it copies a terminal field's.
+    for name, t, more in (
+        ("forms-name-parent-by-reference", b"60 0 R", {60: b"(p)"}),
+        ("forms-name-parent-chained", b"60 0 R", {60: b"61 0 R", 61: b"(p)"}),
+    ):
+        objs = {
+            5: b"<< /T " + t + b" /FT /Tx /V (parent) /Kids [6 0 R] >>",
+            6: b"<< /T (k) /Parent 5 0 R " + WIDGET + b" " + rect(0) + b" >>",
+        }
+        objs.update(more)
+        add(name, b"[5 0 R]", b"[6 0 R]", objs)
+    for name, kids, more in (
+        ("forms-kids-by-reference", b"60 0 R", {60: b"[6 0 R]"}),
+        ("forms-kids-chained", b"60 0 R", {60: b"61 0 R", 61: b"[6 0 R]"}),
+        ("forms-kids-element-chained", b"[60 0 R]", {60: b"6 0 R"}),
+        ("forms-kids-a-dictionary", b"<< /A 6 0 R >>", {}),
+    ):
+        objs = {5: b"<< /T (p) /FT /Tx /V (parent) /Kids " + kids + b" >>", 6: widget(5, 0)}
+        objs.update(more)
+        add(name, b"[5 0 R]", b"[6 0 R]", objs)
+    add(
+        "forms-fields-chained",
+        b"60 0 R",
+        b"[6 0 R]",
+        {5: b"<< /T (f) /FT /Tx /V (v) /Kids [6 0 R] >>", 6: widget(5, 0), 60: b"61 0 R", 61: b"[5 0 R]"},
+    )
 
 
 def written():

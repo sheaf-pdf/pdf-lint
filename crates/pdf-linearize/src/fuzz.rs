@@ -2056,7 +2056,7 @@ fn written_back<S: pdf_structure::ByteSource>(
         // whatever else it names.
         let contents = page.dict.and_then(|dict| dict.get(b"Contents"));
         let streams = contents.map_or(0, |contents| {
-            let listed = pdf_content_streams::contents(&back, contents);
+            let listed = pdf_content_streams::contents(&back, contents, Rules::Iso);
             listed
                 .filter(|element| matches!(element, Ok(Some(_))))
                 .count()

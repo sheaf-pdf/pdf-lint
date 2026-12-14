@@ -11,11 +11,14 @@
 //! - **Font parsing & metrics ([`Font::read`]):** Splits strings into character codes
 //!   ([`Font::codes`]) and resolves CIDs, widths, vertical metrics, glyph bounding boxes, and
 //!   Unicode text across Type 1, MMType1, TrueType, Type 3, and Type 0 fonts, tracking estimated
-//!   values in [`FontApprox`].
+//!   values in [`FontApprox`]. Each entry is read by the [`Rules`](pdf_objects::Rules) a read
+//!   is given: ISO 32000-2's, each value through its chain of references and of the type the
+//!   standard gives it, or PDFium's, as the getter PDFium reads it with reads it.
 //! - **Caching ([`Fonts`], [`FontScope`]):** Shares parsed fonts across pages while charging
 //!   what each cost to each page's budget, and keeps none its budget cut short. A font's
 //!   faults are kept for a caller whose sink wants them, and told again at each use
-//!   ([`Fonts::get_with`]).
+//!   ([`Fonts::get_with`]). It reads every font by PDFium's rules, for the callers that draw
+//!   text as PDFium does.
 //! - **Page text extraction ([`shown`]):** Walks page content streams and nested Form XObjects
 //!   (up to [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep, a unit of the budget's work
 //!   each draw) in content order, reporting skipped or undecodable streams in [`Unread`].
@@ -69,7 +72,7 @@
 //!
 //! use pdf_fonts::pdf_objects::limits::Bounds;
 //! use pdf_fonts::pdf_objects::{
-//!     Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict,
+//!     Object, ObjectId, Rules, Stream, Unreadable, Why, WithStreams, dict,
 //! };
 //! use pdf_fonts::{Error, Font};
 //!
@@ -91,7 +94,7 @@
 //! });
 //! let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 //! let mut faults = Vec::new();
-//! let read = Font::read(streams, &font, &mut budget, &mut faults).unwrap();
+//! let read = Font::read(streams, &font, Rules::Iso, &mut budget, &mut faults).unwrap();
 //! assert!(faults.is_empty());
 //! assert_eq!(budget.memory_used(), cmap.len());
 //!
@@ -106,7 +109,7 @@
 //!     Err(Unreadable::new(id, Why::Bounds, "past the reading's bounds"))
 //! });
 //! let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
-//! let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
+//! let error = Font::read(capped, &font, Rules::Iso, &mut budget, &mut ()).unwrap_err();
 //! assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Bounds));
 //! assert_eq!(budget.memory_used(), 0);
 //! ```

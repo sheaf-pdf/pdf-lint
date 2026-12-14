@@ -11,8 +11,8 @@
 //! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes), each decoded straight
 //! into the joined bytes when the decoder appends to a buffer, or given by
 //! a reader of the file through pdf-objects' [`Streams`]
-//! ([`Join::push_from`]), a page's `/Contents` whole as PDFium reads it
-//! ([`Join::push_contents`]). A stream whose data doesn't decode for the
+//! ([`Join::push_from`]), a page's `/Contents` whole as PDFium or ISO
+//! 32000-2 reads it ([`Join::push_contents`]). A stream whose data doesn't decode for the
 //! file's own reason may be joined as one of no data, and said
 //! ([`Join::push_or_empty`], [`Concat::undecoded`]). Which streams a
 //! page's `/Contents` names, with nothing decoded, is [`contents`]'s to
@@ -24,7 +24,7 @@ use std::iter::FusedIterator;
 use std::ops::Range;
 
 use pdf_objects::limits::{Bounds, Budget};
-use pdf_objects::{Object, ObjectId, Resolve, Streams, Triage, Unreadable, Value, access};
+use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams, Triage, Unreadable, Value, access};
 
 use crate::inline::ResCx;
 use crate::limits::ReadAs;
@@ -600,20 +600,23 @@ impl Join {
     /// elements are added in order (ISO 32000-2, 7.7.3.3), each a stream of
     /// the joined bytes, so a [`Pos`]'s stream is the element's index.
     ///
-    /// The streams are the ones [`contents`] lists, and what isn't a stream
-    /// is read as PDFium reads it. A reference is followed once, as it names
-    /// an object, so one that names another reference names no stream. A
+    /// The streams are the ones [`contents`] lists under `rules`, and what
+    /// isn't a stream is read as PDFium reads it. Under [`Rules::Pdfium`] a
+    /// reference is followed once, as PDFium's reader names an object, so one
+    /// that names another reference names no stream; under [`Rules::Iso`] a
+    /// chain of references is followed to its end (ISO 32000-2, 7.3.10). A
     /// `/Contents` that's neither a stream nor an array adds nothing, nor does
-    /// an empty array: the page has no content. An element that's no stream, an array among them, adds an
-    /// empty stream, its place kept. A reference to nothing is null, and so
-    /// is one to an object that doesn't read for the file's own damage
-    /// ([`Why::Damaged`]). A stream written in place, which only a document
-    /// built in memory can hold, has no number to ask its data by, and is no
-    /// stream here.
+    /// an empty array: the page has no content. An element that's no stream,
+    /// an array among them, adds an empty stream, its place kept. A reference
+    /// to nothing is null, and so is one to an object that doesn't read for
+    /// the file's own damage ([`Why::Damaged`]), and one on a loop of
+    /// references. A stream written in place, which only a document built in
+    /// memory can hold, has no number to ask its data by, and is no stream
+    /// here.
     ///
     /// ```
     /// use pdf_content_streams::pdf_objects::{
-    ///     Object, ObjectId, Unreadable, Why, WithStreams, dict, resolve_fn,
+    ///     Object, ObjectId, Rules, Unreadable, Why, WithStreams, dict, resolve_fn,
     /// };
     /// use pdf_content_streams::pdf_objects::limits::Bounds;
     /// use pdf_content_streams::Join;
@@ -633,7 +636,7 @@ impl Join {
     /// });
     /// let contents = Object::from(vec![Object::reference(4), Object::reference(6), Object::reference(5)]);
     /// let mut join = Join::new(&Bounds::DEFAULT);
-    /// join.push_contents(file, &contents).unwrap();
+    /// join.push_contents(file, &contents, Rules::Pdfium).unwrap();
     /// let page = join.finish();
     /// assert_eq!(page.bytes(), b"0 0 m 9 9 l  S");
     /// assert_eq!(page.stream_count(), 3);
@@ -645,18 +648,23 @@ impl Join {
     /// [`Pushed::Decode`] with the [`Unreadable`] `objects` give where
     /// `/Contents` or an element doesn't read for any reason but the file's
     /// damage ([`Why::Damaged`]), as [`contents`] gives it: never read as no
-    /// stream. And for each stream, what [`Join::push_or_empty`] refuses. The
-    /// streams added before it stay joined.
+    /// stream. Under [`Rules::Iso`], that's a chain of references past
+    /// [`HOPS`](pdf_objects::limits::HOPS) too ([`Why::Capped`]). And for each stream, what
+    /// [`Join::push_or_empty`] refuses. The streams added before it stay
+    /// joined.
+    ///
+    /// [`Why::Capped`]: pdf_objects::Why::Capped
     ///
     /// [`Why::Damaged`]: pdf_objects::Why::Damaged
     pub fn push_contents<'o, O: Resolve<'o> + Streams>(
         &mut self,
         objects: O,
         contents: &'o Object,
+        rules: Rules,
     ) -> Result<(), Pushed<Unreadable>> {
         // The list reads the objects alone, and the join their data.
         let listed: &dyn Resolve<'o> = &objects;
-        for element in self::contents(listed, contents) {
+        for element in self::contents(listed, contents, rules) {
             match element.map_err(Pushed::Decode)? {
                 Some(id) => self.push_or_empty(&objects, id)?,
                 None => self.push(&[]).map_err(Pushed::TooLarge)?,
@@ -689,42 +697,54 @@ impl Join {
     }
 }
 
-/// What `value`, as written where a stream or an array of them is, names, as
-/// PDFium takes it ([`access::direct`]): a reference followed once, to its
-/// object and that number, else the value itself, written in place; none for
-/// a reference to nothing, to another reference, or to an object that doesn't
-/// read for the file's own damage. What names none is no stream, as what
-/// names something else is.
+/// What `value`, as written where a stream or an array of them is, names
+/// under `rules`: the object a reference leads to and the number of the last
+/// reference followed, else the value itself, written in place. PDFium takes
+/// a reference once ([`access::direct`]), so a reference to another
+/// reference names none; ISO 32000-2 follows a chain of them to its end
+/// (7.3.10; [`access::follow_with`]), so one on a loop names none, and one
+/// past [`HOPS`](pdf_objects::limits::HOPS) is the `Err`. A reference to
+/// nothing, or to an object that doesn't read for the file's own damage,
+/// names none under either. What names none is no stream, as what names
+/// something else is. Nothing is told: the lister tells no fault.
 fn named<'o, O: Resolve<'o>>(
     objects: &O,
     value: &'o Object,
+    rules: Rules,
 ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
     let objects: &dyn Resolve<'o> = objects;
-    let reached = access::direct(objects, value)?;
+    let reached = if rules == Rules::Iso {
+        access::follow_with(objects, value, None, &mut ())?
+    } else {
+        access::direct(objects, value)?
+    };
     Ok(reached.map(|reached| (reached.object, reached.owner)))
 }
 
 /// The streams a page's `/Contents` names, in order, as PDFium reads it, as
-/// of chromium/8152: `contents` is its value as written in the page's
-/// dictionary, and `objects` give the file's objects. Nothing is decoded,
-/// and nothing kept: it's the list [`Join::push_contents`] joins, for a
-/// reader that joins the streams itself ([`Join::push_or_empty`]), or wants
-/// their numbers alone.
+/// of chromium/8152, or ISO 32000-2, by `rules`: `contents` is its value as
+/// written in the page's dictionary, and `objects` give the file's objects.
+/// Nothing is decoded, and nothing kept: it's the list
+/// [`Join::push_contents`] joins, for a reader that joins the streams itself
+/// ([`Join::push_or_empty`]), or wants their numbers alone.
 ///
 /// Each item is an element: the number of the stream it names, or none
 /// where it names no stream, which a join reads as an empty one, its place
 /// kept. A `/Contents` that's a stream is the one element; one that's
 /// neither a stream nor an array, or names nothing, has none, as an empty
-/// array has. A reference is followed once, a reference to nothing or to an
-/// object the file damaged ([`Why::Damaged`]) names no stream, and a stream
-/// written in place has no number, as [`Join::push_contents`] says of each.
+/// array has. A reference is followed once under [`Rules::Pdfium`], and
+/// through its chain under [`Rules::Iso`] (7.3.10), a reference to nothing,
+/// to an object the file damaged ([`Why::Damaged`]) or on a loop names no
+/// stream, and a stream written in place has no number, as
+/// [`Join::push_contents`] says of each.
 ///
 /// An element that doesn't read for any reason but the file's damage, as the
 /// read triage has it ([`Unreadable::triage`]): past a limit, the reading's
 /// bounds or a cap, behind a password, through a filter the reader doesn't
 /// take, not given or detached ([`Why::Limit`], [`Why::Bounds`],
 /// [`Why::Capped`], [`Why::Locked`], [`Why::Filter`], [`Why::Source`],
-/// [`Why::Detached`]), is an `Err` item, never read as no stream, and the
+/// [`Why::Detached`]), and under [`Rules::Iso`] a chain of references past
+/// [`HOPS`](pdf_objects::limits::HOPS), is an `Err` item, never read as no stream, and the
 /// elements after it are still given: whether to stop there, or go without
 /// it ([`Join::push_without`]), is the caller's, as [`Join::push_contents`]
 /// stops. A `/Contents` that doesn't read so is one `Err` item, and the
@@ -734,7 +754,7 @@ fn named<'o, O: Resolve<'o>>(
 /// bounds: it has no cap of its own, tells no fault, and spends no budget.
 ///
 /// ```
-/// use pdf_content_streams::pdf_objects::{Object, ObjectId, dict, resolve_fn};
+/// use pdf_content_streams::pdf_objects::{Object, ObjectId, Rules, dict, resolve_fn};
 /// use pdf_content_streams::contents;
 ///
 /// // Streams 4 and 5, and 6 a dictionary, which is no stream.
@@ -746,7 +766,7 @@ fn named<'o, O: Resolve<'o>>(
 ///     _ => None,
 /// });
 /// let written = Object::from(vec![Object::reference(4), Object::reference(6), Object::reference(5)]);
-/// let listed: Vec<_> = contents(&objects, &written).map(Result::unwrap).collect();
+/// let listed: Vec<_> = contents(&objects, &written, Rules::Iso).map(Result::unwrap).collect();
 /// assert_eq!(listed, [Some(ObjectId::new(4, 0)), None, Some(ObjectId::new(5, 0))]);
 /// ```
 ///
@@ -758,8 +778,12 @@ fn named<'o, O: Resolve<'o>>(
 /// [`Why::Filter`]: pdf_objects::Why::Filter
 /// [`Why::Source`]: pdf_objects::Why::Source
 /// [`Why::Detached`]: pdf_objects::Why::Detached
-pub fn contents<'o, O: Resolve<'o>>(objects: O, contents: &'o Object) -> Contents<'o, O> {
-    let left = match named(&objects, contents) {
+pub fn contents<'o, O: Resolve<'o>>(
+    objects: O,
+    contents: &'o Object,
+    rules: Rules,
+) -> Contents<'o, O> {
+    let left = match named(&objects, contents, rules) {
         Err(unreadable) => Left::One(Some(Err(unreadable))),
         Ok(Some((object, id))) => match (object.value(), id) {
             (Value::Stream(_), Some(id)) => Left::One(Some(Ok(Some(id)))),
@@ -768,7 +792,11 @@ pub fn contents<'o, O: Resolve<'o>>(objects: O, contents: &'o Object) -> Content
         },
         Ok(None) => Left::One(None),
     };
-    Contents { objects, left }
+    Contents {
+        objects,
+        left,
+        rules,
+    }
 }
 
 /// The elements of a page's `/Contents`, each the stream it names or none
@@ -777,6 +805,7 @@ pub fn contents<'o, O: Resolve<'o>>(objects: O, contents: &'o Object) -> Content
 pub struct Contents<'o, O> {
     objects: O,
     left: Left<'o>,
+    rules: Rules,
 }
 
 /// What's left of a page's `/Contents` to give.
@@ -818,10 +847,12 @@ impl<'o, O: Resolve<'o>> Iterator for Contents<'o, O> {
             Left::Elements(elements) => {
                 let (element, objects) = (elements.next()?, &self.objects);
                 // A stream written in place has no number.
-                Some(named(objects, element).map(|named| match named {
-                    Some((object, id)) if matches!(object.value(), Value::Stream(_)) => id,
-                    _ => None,
-                }))
+                Some(
+                    named(objects, element, self.rules).map(|named| match named {
+                        Some((object, id)) if matches!(object.value(), Value::Stream(_)) => id,
+                        _ => None,
+                    }),
+                )
             }
         }
     }

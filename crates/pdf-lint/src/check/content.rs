@@ -178,7 +178,7 @@ use pdf_objects::{Resolve, Triage, Unreadable};
 use pdf_structure::pdf_filters;
 
 use super::own::Own;
-use super::{Code, Finding, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
+use super::{Code, Finding, Gone, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 
@@ -1369,6 +1369,9 @@ fn placed(content: &Concat, at: Range<usize>) -> (usize, Range<usize>) {
 fn unread(error: &bytes::Error) -> &'static str {
     match error {
         bytes::Error::Decode(_) => DECODE,
+        bytes::Error::Filters(bytes::Unfiltered::Chain { .. }) => {
+            "a content stream whose filters are through a chain of references past those followed"
+        }
         bytes::Error::Filters(_) => "a content stream through filters the reader doesn't take",
         bytes::Error::Decrypt(_) => "a content stream that doesn't decrypt cleanly",
         bytes::Error::Encrypted | bytes::Error::Locked | bytes::Error::Unsupported => {
@@ -1845,7 +1848,8 @@ impl<'a> Walk<'a> {
         let raw = dict.get(b"Resources")?;
         match self.resolve(raw) {
             Ok((id, object)) => (!object.is_null()).then_some(Ok(Resources { id, object })),
-            Err(id) => match self.source.resolve(id) {
+            Err(Gone::Past(id)) => Some(Err(id)),
+            Err(Gone::To(id)) => match self.source.resolve(id) {
                 Ok(None) => None,
                 Ok(Some(_)) | Err(_) => Some(Err(id)),
             },

@@ -3,7 +3,7 @@
 Several crates emulate PDFium's forgiving behavior when reading real-world PDFs—behavior that is not specified in ISO 32000-2 and can change across Chromium releases:
 
 - `pdf-tokenizer` (`Rules::Pdfium`, `decode::pdfium`)
-- `pdf-objects` (`Parser::rules`, `text::decode_with`)
+- `pdf-objects` (`Parser::rules`, `text::decode_with`, and `access`' readers under `Rules::Pdfium`)
 - `pdf-structure` (`Rules::Pdfium`: recovery, and each object's tokens and filters read by PDFium's rules)
 - `pdf-content-streams` (content stream lexing, inline images, `/Contents` joining)
 - `pdf-semantics` (`pages::pages`, `dest::DestTable`, `action`, `outlines`, `labels`, `files`, and `viewer` under `Rules::Pdfium`)
@@ -61,10 +61,11 @@ Each crate's `tests/pdfium/` directory (excluded from published crates.io packag
 - **`content`:** Page `.content` stream + optional `.res` dictionary -> extracted page objects (paths, matrices, segments, dashes, images, text objects, `/MCID` marks).
 - **`contents`:** Raw `/Contents` value (`.contents`) + indirect objects from ID 4 upward (`.objects`) -> extracted page objects showing which streams PDFium joined.
 - **`number`, `hex`, `literal`, `name`:** Single token (`.word`) placed into an operator operand -> parsed float, shown text, or font lookup result.
-- **`mediabox`:** Page `/MediaBox` (`.obj`) -> page width and height.
-- **`info`:** Trailer `/Info` dictionary (`.obj`) + key (`.tag`) -> decoded metadata string.
-- **`kids`:** Page tree `/Kids` array (`.obj`) -> page dimensions or `no-page`.
+- **`mediabox`:** Page `/MediaBox` (`.obj`) + optional indirect objects from ID 4 upward (`.objects`) -> page width and height.
+- **`info`:** Trailer `/Info` dictionary (`.obj`, object 4) + key (`.tag`) + optional indirect objects from ID 5 upward (`.objects`) -> decoded metadata string.
+- **`kids`:** Page tree `/Kids` array (`.obj`) + optional indirect objects from ID 4 upward (`.objects`) -> page dimensions or `no-page`.
 - **`pages`, `outlines`, `labels`, `attachments`, `viewer`:** Complete `.pdf` -> `FPDF_GetPageCount` plus width, height, and rotation for up to 64 pages (`pages`); bookmark hierarchy (`FPDFBookmark_*`) (`outlines`); per-page `FPDF_GetPageLabel` strings (`labels`); `/Names /EmbeddedFiles` attachments (`FPDFDoc_GetAttachment*` / `FPDFAttachment_*`) (`attachments`); and `FPDF_VIEWERREF_*` + `FPDFCatalog_GetLanguage` (`viewer`).
+- **`pagemode`, `meta`:** Complete `.pdf` (+ a key, `.tag`, for `meta`) -> `mode N`, the page mode `FPDFDoc_GetPageMode` gives (`-1` unknown, `0` `UseNone` to `5` `UseAttachments`) (`pagemode`); and the trailer `/Info` entry `FPDF_GetMetaText` gives for the key, decoded (`meta`).
 - **`avail`:** Complete `.pdf` (+ optional `.password`) fed incrementally to `FPDFAvail_*` starting from the first 1,024 bytes -> linearization status, bytes fetched per stage, and per-page availability.
 - **`spaces`:** Complete `.pdf` drawing 8x1 unfiltered inline images in named `/ColorSpace`s -> inferred component count from raw image byte length.
 - **`fonts`, `fonts-heights`, `fonts-boxes`:** Complete `.pdf` showing a test string at 1000 pt -> `FPDFText_GetUnicode`, character origins, loose boxes, and outline boxes.

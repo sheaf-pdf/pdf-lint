@@ -10,6 +10,7 @@ use std::ops::RangeBounds;
 use std::sync::LazyLock;
 
 use pdf_crypt::{Encoding, Method, Permissions, Protection, Refused};
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::object::{Data, Dict, Entry, Object, ObjectId, Span, Str, Value};
 use pdf_objects::parse;
@@ -1094,7 +1095,9 @@ impl Unread {
                 Why::Capped
             }
             Unread::Container { why, .. } => match why {
-                Undecoded::Filters(Unfiltered::Filters { .. }) => Why::Capped,
+                Undecoded::Filters(Unfiltered::Filters { .. } | Unfiltered::Chain { .. }) => {
+                    Why::Capped
+                }
                 Undecoded::Filters(_) => Why::Filter,
                 Undecoded::Encrypted { .. } | Undecoded::Decrypt(_) => Why::Locked,
                 Undecoded::NotAStream | Undecoded::Other(_) => Why::Damaged,
@@ -1358,11 +1361,6 @@ pub(crate) type Held = Result<(Object, Option<Record>), Unread>;
 /// One past the largest object number, 4,294,967,295: where a document's
 /// new ids are once they've gone past every number ([`Document::new_id`]).
 const PAST: u64 = 1 << 32;
-
-/// How many references [`Document::dereference`] follows, at the most: a
-/// number of ours, past which a chain is taken for a loop (a limit of kind
-/// 4, [`pdf_objects::limits`]).
-const DEREFERENCES: usize = 128;
 
 /// Where new ids start in a document under `trailer` whose largest number
 /// listed is `listed`: one past it, and past the trailer's `/Size` less
@@ -1706,22 +1704,17 @@ impl Document {
 
     /// The object a chain of references ends at, from `object`, and the
     /// last id on the way: `object` itself, and none, when it isn't a
-    /// reference. None where one names an object it hasn't, or one that
-    /// doesn't read, or the chain runs past 128 references, as a loop
-    /// does.
+    /// reference. The chain is followed as ISO 32000-2 reads a value
+    /// (7.3.10), through [`HOPS`](pdf_objects::limits::HOPS) references at most
+    /// ([`access::follow`]). None where one names an object it hasn't, or
+    /// one that doesn't read, whatever the reason, or the references loop,
+    /// or the chain runs past [`HOPS`](pdf_objects::limits::HOPS) of them: an editor's reach, which
+    /// gives no reason.
     #[must_use]
     pub fn dereference<'a>(&'a self, object: &'a Object) -> Option<(Option<ObjectId>, &'a Object)> {
-        let (mut last, mut object) = (None, object);
-        let mut followed = 0;
-        while let Some(id) = object.as_reference() {
-            if followed == DEREFERENCES {
-                return None;
-            }
-            followed += 1;
-            last = Some(id);
-            object = self.object(id)?;
-        }
-        Some((last, object))
+        let reached = access::follow(self, object).ok().flatten()?;
+        let last = (reached.hops > 0).then_some(reached.owner).flatten();
+        Some((last, reached.object))
     }
 
     /// Object `id`'s dictionary, or its stream's, through the references
@@ -1913,10 +1906,10 @@ impl Document {
     }
 
     /// Which object the catalog's metadata stream is, through the objects
-    /// it holds.
+    /// it holds, as the rules it was read by find it.
     fn metadata_stream(&self) -> Option<ObjectId> {
         let get: crate::crypt::Get<'_, '_, std::convert::Infallible> = &|id| Ok(self.object(id));
-        let Ok(stream) = crate::crypt::metadata_stream(self.trailer.dict(), get);
+        let Ok(stream) = crate::crypt::metadata_stream(self.trailer.dict(), get, self.rules);
         stream
     }
 
@@ -2225,7 +2218,7 @@ impl Document {
         let cap = crate::read::Bounds::DEFAULT.stream_bytes;
         let within = limit.min(cap);
         let capped = cap < limit;
-        let decoded = match crate::read::filters(dict, Some(&resolve)) {
+        let decoded = match crate::read::filters(dict, Some(&resolve), self.rules) {
             Err(why) => Err(Error::Filters(why)),
             Ok(filters) => {
                 let flate = crate::read::Options::DEFAULT.flate;
@@ -2265,7 +2258,7 @@ impl Document {
         let cap = crate::read::Bounds::DEFAULT.stream_bytes;
         let within = limit.min(cap);
         let capped = cap < limit;
-        let (decoded, tail) = match crate::read::filter_chain(dict, Some(&resolve)) {
+        let (decoded, tail) = match crate::read::filter_chain(dict, Some(&resolve), self.rules) {
             Err(why) => (Err(Error::Filters(why)), None),
             Ok(chain) => {
                 let flate = crate::read::Options::DEFAULT.flate;
@@ -2391,6 +2384,7 @@ pub(crate) mod tests {
 
     use pdf_crypt::Password;
     use pdf_objects::dict;
+    use pdf_objects::limits::HOPS;
     use pdf_objects::object::Stream;
 
     use super::*;
@@ -3291,6 +3285,12 @@ pub(crate) mod tests {
             ),
             (filters(Unfiltered::Filters { count: 26 }), Why::Capped),
             (
+                filters(Unfiltered::Chain {
+                    id: ObjectId::new(33, 0),
+                }),
+                Why::Capped,
+            ),
+            (
                 container(Undecoded::Encrypted {
                     filter: b"StdCF".to_vec(),
                 }),
@@ -3785,11 +3785,11 @@ pub(crate) mod tests {
         assert_eq!(doc.new_id(), ObjectId::new(3, 0));
     }
 
-    /// A chain of [`DEREFERENCES`] references is followed to the object it
-    /// ends at; one more reference, and it's taken for a loop.
+    /// A chain of [`HOPS`](pdf_objects::limits::HOPS) references is followed to the object it ends
+    /// at; one more reference is past the cap, and none.
     #[test]
-    fn a_chain_of_dereferences_references_ends_and_one_more_is_none() {
-        let most = u32::try_from(DEREFERENCES).unwrap();
+    fn a_chain_of_hops_references_ends_and_one_more_is_none() {
+        let most = u32::try_from(HOPS).unwrap();
         let mut bodies: Vec<(u32, Vec<u8>)> = (1..=most)
             .map(|n| (n, format!("{} 0 R", n + 1).into_bytes()))
             .collect();
@@ -3800,7 +3800,7 @@ pub(crate) mod tests {
         let doc = crate::read::document(&file, &crate::read::Options::DEFAULT);
         let end = doc.get(ObjectId::new(most + 1, 0)).unwrap();
         // Object 1 refers to 2, and so on: from a reference to object 1,
-        // DEREFERENCES + 1 references; from one to object 2, DEREFERENCES.
+        // HOPS + 1 references; from one to object 2, HOPS.
         assert_eq!(
             doc.dereference(&Object::reference(2)),
             Some((Some(ObjectId::new(most + 1, 0)), end))
@@ -3809,9 +3809,10 @@ pub(crate) mod tests {
     }
 
     /// A reference followed to the object its chain ends at, as many as
-    /// 128 of them, and none where one names an object that isn't there or
-    /// doesn't read, or the chain loops; a dictionary through references,
-    /// a stream's too, to read and to change; and the catalog.
+    /// [`HOPS`](pdf_objects::limits::HOPS) of them, and none where one
+    /// names an object that isn't there or doesn't read, or the chain
+    /// loops; a dictionary through references, a stream's too, to read
+    /// and to change; and the catalog.
     #[test]
     fn references_are_followed_to_the_object_a_chain_ends_at() {
         let file = pdf_fixtures::fixture::assembled(
@@ -3933,17 +3934,18 @@ pub(crate) mod tests {
             assert_eq!(doc.catalog_mut(), None, "{root:?}");
         }
 
-        // As many as 128 references, and no more; an object's own number
+        // As many as HOPS references, and no more; an object's own number
         // isn't one of them.
+        let most = u32::try_from(HOPS).unwrap();
         let mut doc = Document::new(Version::new(1, 7), Dict::new());
-        for n in 99..228 {
+        for n in 99..100 + most {
             doc.insert(n, reference(n + 1));
         }
-        doc.insert(228, dict! { "End" => true });
-        let end = doc.get(ObjectId::new(228, 0)).unwrap();
+        doc.insert(100 + most, dict! { "End" => true });
+        let end = doc.get(ObjectId::new(100 + most, 0)).unwrap();
         assert_eq!(
             doc.dereference(&reference(101)),
-            Some((Some(ObjectId::new(228, 0)), end))
+            Some((Some(ObjectId::new(100 + most, 0)), end))
         );
         assert_eq!(doc.dereference(&reference(100)), None);
         assert_eq!(doc.get_dict(ObjectId::new(100, 0)), end.as_dict());

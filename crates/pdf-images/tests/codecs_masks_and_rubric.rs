@@ -17,8 +17,8 @@ use pdf_images::pdf_objects::{
 use pdf_images::{
     DecodeOptions, EncodeError, Error, Fault, ImageCodec, JpegColorSpace, MaskSpec, SMaskInData,
     SampleData, ScrubError, decode_inline, decode_inline_raw, decode_inline_raw_with,
-    decode_stream, decode_stream_raw, decode_stream_with, decode_xobject, encode_jpeg,
-    encode_jpeg_bytes, encode_raw_flate, encode_rgba_flate,
+    decode_stream, decode_stream_raw, decode_stream_raw_with, decode_stream_with, decode_xobject,
+    encode_jpeg, encode_jpeg_bytes, encode_raw_flate, encode_rgba_flate,
 };
 
 fn empty_provider(
@@ -1035,7 +1035,13 @@ fn a_mask_that_doesnt_read_goes_without_only_where_the_file_broke_it() {
                         Some([128, 128, 128, 255]),
                         "{key} {by} {why:?}"
                     );
-                    let told = [(Place::new(Some(mask_id), None), fault)];
+                    // A width the file damaged is read as none, told at the mask, which is
+                    // then no image: the read triage's.
+                    let at = Place::new(Some(mask_id), None);
+                    let mut told = vec![(at, fault)];
+                    if data && why == Why::Damaged {
+                        told.insert(0, (at, Fault::Damaged { id: width_id }));
+                    }
                     assert_eq!(faults, told, "{key} {by} {why:?}");
                 } else {
                     let err = read.unwrap_err();
@@ -1046,6 +1052,299 @@ fn a_mask_that_doesnt_read_goes_without_only_where_the_file_broke_it() {
                     assert!(faults.is_empty(), "{key} {by} {why:?}: {faults:?}");
                 }
             }
+        }
+    }
+}
+
+/// An image's header is read by its rules: by PDFium's as `CPDF_Image` and `CPDF_DIB` read it,
+/// an integer as `GetIntegerFor` reads one (a real cut toward 0, through one reference, a
+/// reference to a reference none) and a flag in place; by ISO 32000-2's each entry of its type
+/// through its chain of references. An object the file damaged is none, told at the image.
+#[test]
+fn an_image_s_header_is_read_by_its_rules() {
+    struct Objects(BTreeMap<ObjectId, Object>);
+    impl<'a> Resolve<'a> for &'a Objects {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+            if id == ObjectId::new(3, 0) {
+                return Err(Unreadable::new(id, Why::Damaged, "a damaged width"));
+            }
+            Ok(self.0.get(&id))
+        }
+    }
+    // 1 0 R is 2, 2 0 R a reference to it, 3 0 R damaged; 4 0 R is `true`, 5 0 R a reference
+    // to it.
+    let objects = Objects(BTreeMap::from([
+        (ObjectId::new(1, 0), Object::from(2_i64)),
+        (ObjectId::new(2, 0), Object::reference(1)),
+        (ObjectId::new(4, 0), Object::from(true)),
+        (ObjectId::new(5, 0), Object::reference(4)),
+    ]));
+    let provider = WithStreams::new(&objects, |id, _| {
+        Err(Unreadable::new(id, Why::Damaged, "no stream"))
+    });
+    let image = |width: Object, interpolate: Object| {
+        Stream::new(
+            dict! {
+                "Subtype" => Object::name("Image"), "Width" => width, "Height" => 1,
+                "ColorSpace" => Object::name("DeviceGray"), "BitsPerComponent" => 8,
+                "Interpolate" => interpolate,
+            },
+            vec![0x40, 0x80],
+        )
+    };
+    let damaged = (
+        Place::new(None, None),
+        Fault::Damaged {
+            id: ObjectId::new(3, 0),
+        },
+    );
+    // The width written, then the width each rules read (none no image), and what's told.
+    let cases: [(Object, Option<u32>, Option<u32>, bool); 6] = [
+        (Object::from(2_i64), Some(2), Some(2), false),
+        (Object::from(2.0_f64), Some(2), None, false),
+        (Object::from(2.7_f64), Some(2), None, false),
+        (Object::reference(1), Some(2), Some(2), false),
+        (Object::reference(2), None, Some(2), false),
+        (Object::reference(3), None, None, true),
+    ];
+    for (width, pdfium, iso, told) in cases {
+        for (options, wide) in [(DecodeOptions::PDFIUM, pdfium), (DecodeOptions::ISO, iso)] {
+            let at = format!("{width:?} under {:?}", options.color.rules);
+            let mut faults: Vec<(Place, Fault)> = Vec::new();
+            let read = decode_stream_raw_with(
+                provider,
+                &image(width.clone(), Object::from(false)),
+                None,
+                &options,
+                &mut Budget::default(),
+                &mut faults,
+            );
+            match wide {
+                Some(wide) => assert_eq!(read.unwrap().width(), wide, "{at}"),
+                None => assert!(matches!(read, Err(Error::NotAnImage)), "{at}: {read:?}"),
+            }
+            let said: Vec<_> = if told { vec![damaged] } else { vec![] };
+            assert_eq!(faults, said, "{at}");
+        }
+    }
+    // `/Interpolate` 1 is true by PDFium's rules, which read it as an integer (`true` 1), and no
+    // boolean by ISO 32000-2's; `true` through a chain of references is true by ISO's and none
+    // by PDFium's.
+    for (interpolate, pdfium, iso) in [
+        (Object::from(1_i64), true, false),
+        (Object::from(0.5_f64), false, false),
+        (Object::from(true), true, true),
+        (Object::reference(4), true, true),
+        (Object::reference(5), false, true),
+    ] {
+        for (options, read) in [(DecodeOptions::PDFIUM, pdfium), (DecodeOptions::ISO, iso)] {
+            let raw = decode_stream_raw_with(
+                provider,
+                &image(Object::from(2_i64), interpolate.clone()),
+                None,
+                &options,
+                &mut Budget::default(),
+                &mut (),
+            )
+            .unwrap();
+            assert_eq!(raw.meta().interpolate, read, "{interpolate:?}");
+        }
+    }
+}
+
+/// By PDFium's rules an image whose dictionary has no `/ColorSpace` is a stencil mask, but a JPEG
+/// 2000 one (`CPDF_DIB::LoadColorInfo`): so an `/ImageMask` that `GetBooleanFor` reads as false, a
+/// `true` by reference among them, is a mask where the image names no color space, and a `/Mask`
+/// stream's alike. By ISO 32000-2's `/ImageMask` is read through its chain, and an image that
+/// isn't a mask needs a color space.
+#[test]
+fn an_image_with_no_color_space_is_a_mask_by_pdfium_s_rules() {
+    // 1 0 R is `true`; 2 0 R a mask whose `/ImageMask` is 1 0 R.
+    let mut objects = BTreeMap::from([(ObjectId::new(1, 0), Object::from(true))]);
+    objects.insert(
+        ObjectId::new(2, 0),
+        Object::from(Stream::new(
+            dict! {
+                "Subtype" => Object::name("Image"), "Width" => 2, "Height" => 1,
+                "ImageMask" => Object::reference(1),
+            },
+            vec![0b0100_0000],
+        )),
+    );
+    let provider = empty_provider(&objects);
+    let image = |image_mask: Option<Object>| {
+        let mut dict = dict! {
+            "Subtype" => Object::name("Image"), "Width" => 2, "Height" => 1,
+            "BitsPerComponent" => 1,
+        };
+        if let Some(image_mask) = image_mask {
+            dict.set("ImageMask", image_mask);
+        }
+        Stream::new(dict, vec![0b1000_0000])
+    };
+    // `/ImageMask` as written, and each rules' reading: a mask, or no color space.
+    let cases: [(Option<Object>, bool, bool); 4] = [
+        (Some(Object::from(true)), true, true),
+        (Some(Object::reference(1)), true, true),
+        (Some(Object::from(false)), true, false),
+        (None, true, false),
+    ];
+    let images: Vec<Stream> = cases
+        .iter()
+        .map(|(image_mask, _, _)| image(image_mask.clone()))
+        .collect();
+    for ((image_mask, pdfium, iso), image) in cases.iter().zip(&images) {
+        for (options, mask) in [(DecodeOptions::PDFIUM, pdfium), (DecodeOptions::ISO, iso)] {
+            let read = decode_stream_raw_with(
+                provider,
+                image,
+                None,
+                &options,
+                &mut Budget::default(),
+                &mut (),
+            );
+            let at = format!("{image_mask:?} under {:?}", options.color.rules);
+            if *mask {
+                assert!(read.unwrap().meta().stencil, "{at}");
+            } else {
+                assert!(
+                    matches!(read, Err(Error::MissingColorSpace)),
+                    "{at}: {read:?}"
+                );
+            }
+        }
+    }
+
+    // A `/Mask` stream whose `/ImageMask` is `true` by reference is the image's mask by either
+    // rules: by PDFium's as it names no color space.
+    let masked = Stream::new(
+        dict! {
+            "Subtype" => Object::name("Image"), "Width" => 2, "Height" => 1,
+            "ColorSpace" => Object::name("DeviceGray"), "BitsPerComponent" => 8,
+            "Mask" => Object::reference(2),
+        },
+        vec![0x40, 0x80],
+    );
+    for options in [DecodeOptions::PDFIUM, DecodeOptions::ISO] {
+        let raw =
+            decode_stream_raw(provider, &masked, None, &options, &mut Budget::default()).unwrap();
+        assert_eq!(raw.meta().mask, MaskSpec::Stencil(ObjectId::new(2, 0)));
+        let mut faults: Vec<(Place, Fault)> = Vec::new();
+        let shown = decode_stream_with(
+            provider,
+            &masked,
+            None,
+            &options,
+            &mut Budget::default(),
+            &mut faults,
+        )
+        .unwrap();
+        assert_eq!((shown.width(), shown.height()), (2, 1));
+        assert!(
+            faults.is_empty(),
+            "{faults:?} under {:?}",
+            options.color.rules
+        );
+    }
+}
+
+/// By PDFium's rules `/BitsPerComponent` is `GetIntegerFor`'s (0 for what's no number) and is
+/// used as `CPDF_DIB` uses it: past 0 to 16 no image, whatever the filter; a stencil mask's and a
+/// fax image's bits 1 and a JPEG's 8 whatever the entry says, a value they don't allow told. By
+/// ISO 32000-2's an entry that's no integer is none, and a value the image's kind doesn't allow
+/// fails the decode.
+#[test]
+fn bits_per_component_is_used_as_each_rules_use_it() {
+    let objects = BTreeMap::new();
+    let provider = empty_provider(&objects);
+    let jpeg = encode_jpeg_bytes(&[200_u8; 4], 2, 2, JpegColorSpace::Gray, 95).unwrap();
+    let dct = |bits: Option<Object>| {
+        let mut dict = dict! {
+            "Subtype" => Object::name("Image"), "Width" => 2, "Height" => 2,
+            "ColorSpace" => Object::name("DeviceGray"), "Filter" => Object::name("DCTDecode"),
+        };
+        if let Some(bits) = bits {
+            dict.set("BitsPerComponent", bits);
+        }
+        Stream::new(dict, jpeg.clone())
+    };
+    let stencil = |bits: Option<Object>| {
+        let mut dict = dict! {
+            "Subtype" => Object::name("Image"), "Width" => 2, "Height" => 1, "ImageMask" => true,
+        };
+        if let Some(bits) = bits {
+            dict.set("BitsPerComponent", bits);
+        }
+        Stream::new(dict, vec![0b1000_0000])
+    };
+    let fax = |bits: i64| {
+        Stream::new(
+            dict! {
+                "Subtype" => Object::name("Image"), "Width" => 8, "Height" => 4,
+                "ColorSpace" => Object::name("DeviceGray"), "BitsPerComponent" => bits,
+                "Filter" => Object::name("CCITTFaxDecode"),
+                "DecodeParms" => dict! { "K" => -1, "Columns" => 8, "Rows" => 4 },
+            },
+            ccitt_group4_8x4_checker(),
+        )
+    };
+    let jpx = |bits: i64| {
+        Stream::new(
+            dict! {
+                "Subtype" => Object::name("Image"), "Width" => 2, "Height" => 2,
+                "BitsPerComponent" => bits, "Filter" => Object::name("JPXDecode"),
+            },
+            build_j2c_mid_gray(2, 2, 3, 8),
+        )
+    };
+    // What each rules make of it: the bits decoded and whether the value was told, or the
+    // value no image is made of.
+    #[derive(Debug, PartialEq)]
+    enum Read {
+        Bits(u8, bool),
+        Refused(i64),
+    }
+    let name = || Some(Object::name("Eight"));
+    let n = |bits: i64| Some(Object::from(bits));
+    let cases: [(Stream, Read, Read); 16] = [
+        (dct(None), Read::Bits(8, false), Read::Bits(8, false)),
+        (dct(name()), Read::Bits(8, true), Read::Bits(8, false)),
+        (dct(n(0)), Read::Bits(8, true), Read::Refused(0)),
+        (dct(n(3)), Read::Bits(8, true), Read::Refused(3)),
+        (dct(n(8)), Read::Bits(8, false), Read::Bits(8, false)),
+        (dct(n(17)), Read::Refused(17), Read::Refused(17)),
+        (dct(n(-1)), Read::Refused(-1), Read::Refused(-1)),
+        (stencil(None), Read::Bits(1, false), Read::Bits(1, false)),
+        (stencil(name()), Read::Bits(1, true), Read::Bits(1, false)),
+        (stencil(n(0)), Read::Bits(1, true), Read::Refused(0)),
+        (stencil(n(8)), Read::Bits(1, true), Read::Refused(8)),
+        (stencil(n(17)), Read::Refused(17), Read::Refused(17)),
+        (fax(2), Read::Bits(1, true), Read::Refused(2)),
+        (fax(32), Read::Refused(32), Read::Refused(32)),
+        (jpx(12), Read::Bits(8, false), Read::Bits(8, false)),
+        (jpx(32), Read::Refused(32), Read::Bits(8, false)),
+    ];
+    for (image, pdfium, iso) in &cases {
+        for (options, want) in [(DecodeOptions::PDFIUM, pdfium), (DecodeOptions::ISO, iso)] {
+            let mut faults: Vec<(Place, Fault)> = Vec::new();
+            let read = match decode_stream_raw_with(
+                provider,
+                image,
+                None,
+                &options,
+                &mut Budget::default(),
+                &mut faults,
+            ) {
+                Ok(raw) => Read::Bits(
+                    raw.bits_per_component(),
+                    faults
+                        .iter()
+                        .any(|(_, fault)| *fault == Fault::InvalidBitsPerComponent),
+                ),
+                Err(Error::InvalidBitsPerComponent { bpc }) => Read::Refused(bpc),
+                Err(other) => panic!("{image:?} under {:?}: {other:?}", options.color.rules),
+            };
+            assert_eq!(&read, want, "{image:?} under {:?}", options.color.rules);
         }
     }
 }

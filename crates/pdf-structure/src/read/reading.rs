@@ -1150,7 +1150,8 @@ impl<S: ByteSource> Reading<S> {
     fn metadata_in<'f, F: Bytes<'f>>(&'f self, file: F) -> Result<Option<Cow<'f, [u8]>>, F::Error> {
         let reader = &self.reader;
         let get = |id| Ok(reader.get(file, id)?.ok());
-        super::metadata(file, &reader.trailer, &get, !reader.list.plain_metadata())
+        let encrypted = !reader.list.plain_metadata();
+        super::metadata(file, &reader.trailer, &get, encrypted, reader.rules)
     }
 
     /// The bytes at `span`: in the file, or in the decoded data of the
@@ -1531,8 +1532,8 @@ impl<S: ByteSource> Reading<S> {
         // A cross-reference stream's values are direct (ISO 32000-2,
         // 7.5.8.2), so its references aren't followed, as the file is read.
         let filters = match is_xref(&stream.dict) {
-            true => super::filters(&stream.dict, None),
-            false => super::filters(&stream.dict, Some(&resolve)),
+            true => super::filters(&stream.dict, None, reader.rules),
+            false => super::filters(&stream.dict, Some(&resolve), reader.rules),
         };
         if let Some(error) = failed.into_inner() {
             return Err(error);
@@ -1579,8 +1580,8 @@ impl<S: ByteSource> Reading<S> {
         // A cross-reference stream's values are direct (ISO 32000-2,
         // 7.5.8.2), so its references aren't followed, as the file is read.
         let chain = match is_xref(&stream.dict) {
-            true => super::filter_chain(&stream.dict, None),
-            false => super::filter_chain(&stream.dict, Some(&resolve)),
+            true => super::filter_chain(&stream.dict, None, reader.rules),
+            false => super::filter_chain(&stream.dict, Some(&resolve), reader.rules),
         };
         if let Some(error) = failed.into_inner() {
             return Err(error);
@@ -1901,7 +1902,9 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
 /// that an object that doesn't read is said as a reference to it is; then,
 /// past the limit, [`Why::Limit`]; past the reader's own cap on a stream's
 /// data, where that's less than the limit, [`Why::Bounds`]; through more
-/// filters than it takes ([`Unfiltered::Filters`]), [`Why::Capped`]; in a
+/// filters than it takes ([`Unfiltered::Filters`]), or a `/Filter` or
+/// `/DecodeParms` through more references than it follows
+/// ([`Unfiltered::Chain`]), [`Why::Capped`]; in a
 /// file no password the reader was given opens, one whose security handler
 /// it can't open, a stream the encryption dictionary refers to or one that
 /// doesn't decrypt cleanly, [`Why::Locked`]; a source that didn't give the
@@ -2094,7 +2097,7 @@ pub fn viewed(
         Err(
             error @ (Error::Locked | Error::Encrypted | Error::Unsupported | Error::Decrypt(_)),
         ) => Err(unreadable(Why::Locked, &error)),
-        Err(error @ Error::Filters(Unfiltered::Filters { .. })) => {
+        Err(error @ Error::Filters(Unfiltered::Filters { .. } | Unfiltered::Chain { .. })) => {
             Err(unreadable(Why::Capped, &error))
         }
         Err(error @ Error::Filters(_)) => Err(unreadable(Why::Filter, &error)),

@@ -7,17 +7,19 @@
 //! [`write()`] serializes label ranges back to a `/PageLabels` number-tree root
 //! dictionary.
 
+use std::borrow::Cow;
 use std::fmt;
 
-use pdf_objects::fault::{Place, Sink};
+use pdf_objects::access;
+use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, dict};
 
 use crate::info::Len;
 use crate::phases::phase;
 use crate::tree::{self, numbers, write_numbers};
-use crate::{ByRef, Fault, reached};
+use crate::{ByRef, Entries, Fault, told};
 
 /// Numbering style for the numeric portion of a page label (`/S`, ISO 32000-2
 /// §12.4.2 Table 161).
@@ -293,13 +295,22 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some(raw_root) = catalog.get(b"PageLabels") else {
         return Ok(None);
     };
-    let Some((root_obj, root_id)) = reached(&objects, raw_root, None, sink)? else {
+    let mut read = Entries {
+        objects: ByRef(&objects),
+        rules,
+        sink: &mut *sink,
+    };
+    let Some((_, root_id)) = read.dict(catalog, None, "PageLabels", Fault::PageLabelsInvalid)?
+    else {
         return Ok(None);
     };
-    if root_obj.as_dict().is_none() {
-        say(sink, root_id, root_obj.at(), Fault::PageLabelsInvalid);
-        return Ok(None);
-    }
+    // The root's place: the dictionary as written in the catalog, or the
+    // object it's reached in.
+    let root_at = raw_root
+        .as_reference()
+        .is_none()
+        .then(|| raw_root.at())
+        .flatten();
 
     let mut ranges = Vec::new();
     let mut tree_faults: Vec<(Place, Fault)> = Vec::new();
@@ -322,15 +333,33 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     return Ok(());
                 }
             }
-            let Some((val_obj, val_id)) = reached(&objects, val, root_id, sink)? else {
-                say(sink, root_id, val.at(), Fault::PageLabelsInvalid);
+            // A range's dictionary, as `GetDictFor` reads one by PDFium's
+            // rules: through two references, or a stream's. One that reaches
+            // another object is told where it's reached.
+            let mut other = None;
+            let range = {
+                let mut quiet = map_sink(&mut *sink, |at, fault| match fault {
+                    access::Fault::WrongType => {
+                        other = Some(at);
+                        None
+                    }
+                    fault => told(fault, None).map(|fault| (at, fault)),
+                });
+                access::dict_of_with(ByRef(&objects), val, root_id, rules, &mut quiet)?
+            };
+            let Some((dict, val_id)) = range else {
+                if sink.wants() {
+                    let place = other.unwrap_or_else(|| Place::new(root_id, val.at()));
+                    sink.fault(place, Fault::PageLabelsInvalid);
+                }
                 return Ok(());
             };
-            let Some(dict) = val_obj.as_dict() else {
-                say(sink, val_id, val_obj.at(), Fault::PageLabelsInvalid);
-                return Ok(());
+            let mut read = Entries {
+                objects: ByRef(&objects),
+                rules,
+                sink: &mut *sink,
             };
-            if let Some(range) = read_range(&objects, dict, val_id, key, rules, sink)? {
+            if let Some(range) = read_range(&mut read, dict, val_id, key)? {
                 ranges.push(range);
             }
             Ok::<_, Unreadable>(())
@@ -346,7 +375,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 
     let labels = PageLabels::from_ranges(ranges);
     if wants && !labels.ranges().iter().any(|r| r.start_page == 0) {
-        say(sink, root_id, root_obj.at(), Fault::PageLabelsInvalid);
+        say(sink, root_id, root_at, Fault::PageLabelsInvalid);
     }
     phase!(DEBUG, "labels::read", ranges = labels.ranges().len());
     Ok(Some(labels))
@@ -367,79 +396,49 @@ impl Sink<Fault> for TreeCollector<'_> {
     }
 }
 
+/// A range's entries, each read as PDFium reads it by its rules: `/S` as a
+/// byte string (`GetByteStringFor`), `/P` as text (`GetUnicodeTextFor`) and
+/// `/St` as an integer (`GetIntegerFor`, 1 where it's missing).
 fn read_range<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
+    read: &mut Entries<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
     start_page: i64,
-    rules: Rules,
-    sink: &mut S,
 ) -> Result<Option<LabelRange>, Unreadable> {
-    let style = match dict.get(b"S") {
-        Some(raw) => match reached(objects, raw, within, sink)? {
-            Some((obj, sid)) => match obj.as_name() {
-                Some(name) => match LabelStyle::from_name(name) {
-                    Some(st) => Some(st),
-                    None => {
-                        say(sink, sid, obj.at(), Fault::PageLabelWrongType { key: "S" });
-                        None
-                    }
-                },
-                None => {
-                    say(sink, sid, obj.at(), Fault::PageLabelWrongType { key: "S" });
-                    None
-                }
-            },
-            None => None,
-        },
-        None => None,
+    let wrong = Fault::PageLabelWrongType { key: "S" };
+    let style = if read.rules == Rules::Iso {
+        read.name(dict, within, "S", wrong)?.map(Cow::Borrowed)
+    } else {
+        read.byte_string(dict, within, "S", wrong)?
     };
+    let style = style.and_then(|name| {
+        let style = LabelStyle::from_name(&name);
+        if style.is_none() {
+            say(
+                read.sink,
+                within,
+                dict.get(b"S").and_then(Object::at),
+                wrong,
+            );
+        }
+        style
+    });
 
-    let prefix = match dict.get(b"P") {
-        Some(raw) => match reached(objects, raw, within, sink)? {
-            Some((obj, pid)) => match obj.value() {
-                Value::String(Str::Bytes(bytes), _) => text::decode_str(bytes, rules),
-                Value::String(Str::Encrypted(_), _) => {
-                    let oid = pid.unwrap_or(ObjectId::new(0, 0));
-                    return Err(Unreadable::new(
-                        oid,
-                        Why::Locked,
-                        format!("{oid} R holds /P as ciphertext: it takes a password"),
-                    ));
-                }
-                _ => {
-                    say(sink, pid, obj.at(), Fault::PageLabelWrongType { key: "P" });
-                    String::new()
-                }
-            },
-            None => String::new(),
-        },
-        None => String::new(),
-    };
+    let wrong = Fault::PageLabelWrongType { key: "P" };
+    let prefix = read.text(dict, within, "P", wrong)?.unwrap_or_default();
 
-    let start_number = match dict.get(b"St") {
-        Some(raw) => match reached(objects, raw, within, sink)? {
-            Some((obj, stid)) => match obj.as_integer() {
-                Some(n) => {
-                    if n < 1 {
-                        say(sink, stid, obj.at(), Fault::PageLabelInvalidStart);
-                        if matches!(rules, Rules::Iso) { 1 } else { n }
-                    } else {
-                        n
-                    }
-                }
-                None => {
-                    say(
-                        sink,
-                        stid,
-                        obj.at(),
-                        Fault::PageLabelWrongType { key: "St" },
-                    );
-                    1
-                }
-            },
-            None => 1,
-        },
+    let wrong = Fault::PageLabelWrongType { key: "St" };
+    let start_number = match read.integer(dict, within, "St", wrong)? {
+        Some(n) if n < 1 => {
+            let at = dict.get(b"St").and_then(Object::at);
+            say(read.sink, within, at, Fault::PageLabelInvalidStart);
+            if read.rules == Rules::Iso {
+                1
+            } else {
+                i64::from(n)
+            }
+        }
+        Some(n) => i64::from(n),
         None => 1,
     };
 
@@ -535,8 +534,10 @@ mod tests {
     use pdf_objects::{Object, ObjectId, dict};
 
     use pdf_objects::limits::Budget;
+    use pdf_objects::parse::Parser;
 
     use super::{LabelRange, LabelStyle, read, write};
+    use crate::Fault;
 
     #[test]
     fn round_trip_page_labels_and_formatting() {
@@ -576,5 +577,48 @@ mod tests {
         // A `Debug` is bounded: a prefix past 64 bytes never whole.
         let long = ranges[4].clone().with_prefix(crate::hygiene::long());
         crate::hygiene::bounded("LabelRange", &format!("{long:?}"));
+    }
+
+    /// A range that reaches an object of another type than a dictionary is
+    /// told where it's reached, and one that names nothing at the value in
+    /// the tree, by either rules.
+    #[test]
+    fn a_range_that_is_no_dictionary_is_told_where_it_s_reached() {
+        let id = |number| ObjectId::new(number, 0);
+        let parsed = |text: &str| Parser::at(text.as_bytes(), 0).value(&mut ()).unwrap();
+        let root = "<< /Nums [0 << /S /D >> 2 6 0 R 4 7 0 R] >>";
+        let number = "42";
+        let objects = BTreeMap::from([(id(1), parsed(root)), (id(6), parsed(number))]);
+        let catalog = dict! { "PageLabels" => id(1) };
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut faults = Vec::new();
+            let labels = read(
+                &objects,
+                &catalog,
+                rules,
+                &mut Budget::default(),
+                &mut faults,
+            );
+            assert_eq!(labels.unwrap().unwrap().ranges().len(), 1);
+            let told: Vec<_> = (faults.iter())
+                .map(|(place, fault)| {
+                    let at = place.at().unwrap();
+                    (place.object, (at.start(), at.end()), *fault)
+                })
+                .collect();
+            let reference = root.find("7 0 R").unwrap();
+            assert_eq!(
+                told,
+                [
+                    (Some(id(6)), (0, number.len()), Fault::PageLabelsInvalid),
+                    (
+                        Some(id(1)),
+                        (reference, reference + 5),
+                        Fault::PageLabelsInvalid
+                    ),
+                ],
+                "{rules:?}"
+            );
+        }
     }
 }

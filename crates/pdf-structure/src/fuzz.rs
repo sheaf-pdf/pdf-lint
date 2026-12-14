@@ -1518,7 +1518,7 @@ fn same_objects<S: ByteSource>(
     anew: bool,
 ) {
     let get: crate::crypt::Get<'_, '_, std::convert::Infallible> = &|id| Ok(doc.get(id).ok());
-    let Ok(metadata) = crate::crypt::metadata_stream(doc.trailer.dict(), get);
+    let Ok(metadata) = crate::crypt::metadata_stream(doc.trailer.dict(), get, Rules::Iso);
     let metadata = metadata.filter(|_| anew);
     let encrypt = doc.trailer.dict().get(b"Encrypt");
     let mut encryption: HashSet<ObjectId> = encrypt

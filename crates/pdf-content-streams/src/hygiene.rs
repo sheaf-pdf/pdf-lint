@@ -5,7 +5,7 @@
 //! length.
 
 use pdf_objects::limits::BudgetExhausted;
-use pdf_objects::{Object, ObjectId, dict, resolve_fn};
+use pdf_objects::{Object, ObjectId, Rules, dict, resolve_fn};
 
 use crate::fault::Fault;
 use crate::fuzz::{Collected, one_line};
@@ -272,11 +272,11 @@ fn each_debug_and_message_is_bounded() {
     let held = Object::from(dict! { "Alt" => Object::bytes(long.clone()) });
     let objects = resolve_fn(|_: ObjectId| Some(&held));
     let written = Object::from(vec![Object::bytes(long.clone()); 4096]);
-    let mut listed = contents(&objects, &written);
+    let mut listed = contents(&objects, &written, Rules::Iso);
     assert_eq!(format!("{listed:?}"), "Contents { left: 4096, .. }");
     assert_eq!(listed.next(), Some(Ok(None)));
     assert_eq!(format!("{listed:?}"), "Contents { left: 4095, .. }");
-    let alone = contents(&objects, &held);
+    let alone = contents(&objects, &held, Rules::Iso);
     assert_eq!(format!("{alone:?}"), "Contents { left: 0, .. }");
 
     // Marked content, a named list, and what's stepped through.

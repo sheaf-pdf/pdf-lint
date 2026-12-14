@@ -4378,14 +4378,17 @@ fn flattening_keeps_what_it_passes_over_of_annots_reached_through_references() {
     }
 }
 
-/// A value is followed through `HOPS - 1` references at most, as every reader
-/// of the family follows one: a page's `/Annots` one reference further is
-/// none, told as a loop.
+/// A value is followed through `HOPS` references at most, as every reader of
+/// the family follows one by ISO's rules: a page's `/Annots` one reference
+/// further is past the cap, which ISO 32000-2 doesn't set, so the read fails
+/// (`Why::Capped`); a chain that meets a reference again is a loop, the
+/// file's damage, none and told.
 #[test]
 fn a_chain_of_references_is_followed_as_far_as_hops() {
+    use pdf_objects::Why;
     use pdf_objects::limits::HOPS;
 
-    let far = |length: usize| {
+    let far = |length: usize, looped: bool| {
         let mut store = Store::default();
         let annot = flat_annot(&mut store, "Square", 0);
         let ids: Vec<ObjectId> = (0..length)
@@ -4394,9 +4397,11 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
         for pair in ids.windows(2) {
             store.objects.insert(pair[0], Object::from(pair[1]));
         }
-        store
-            .objects
-            .insert(ids[length - 1], Object::from(vec![Object::from(annot)]));
+        let last = match looped {
+            true => Object::from(ids[0]),
+            false => Object::from(vec![Object::from(annot)]),
+        };
+        store.objects.insert(ids[length - 1], last);
         let page = dict! { "Annots" => ids[0] };
         let mut told = Vec::new();
         let annots = page_annots_with(
@@ -4406,13 +4411,22 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
             Rules::Iso,
             &mut Budget::default(),
             &mut told,
-        )
-        .unwrap();
+        );
         let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
-        (annots.len(), told)
+        (annots.map(|annots| annots.len()), told)
     };
-    assert_eq!(far(HOPS - 1), (1, vec![]));
-    assert_eq!(far(HOPS), (0, vec![Fault::ReferenceLoop]));
+    assert_eq!(far(HOPS, false), (Ok(1), vec![]));
+    let (past, told) = far(HOPS + 1, false);
+    assert!(
+        matches!(past, Err(Error::Unreadable(ref u)) if u.why == Why::Capped),
+        "{past:?}"
+    );
+    assert_eq!(told, vec![]);
+    assert_eq!(far(3, true), (Ok(0), vec![Fault::ReferenceLoop]));
+    assert_eq!(far(1, true), (Ok(0), vec![Fault::ReferenceLoop]));
+    // A loop longer than `HOPS` is a loop still, not a chain past the cap.
+    let loop_past = far(HOPS + 1, true);
+    assert_eq!(loop_past, (Ok(0), vec![Fault::ReferenceLoop]));
 }
 
 /// An appearance is placed by the box and matrix its form is drawn by: the
@@ -4628,6 +4642,190 @@ fn an_appearance_is_placed_by_the_header_its_form_is_drawn_by() {
                 through(resources, why, resourced),
                 Ok(Some(turn)),
                 "{why:?}"
+            );
+        }
+    }
+}
+
+/// Each kind of `pdf_objects::access`' faults is told as this crate's, as the
+/// crate's one mapping of them has it: a damaged object and a loop as
+/// themselves, and every other kind as the reader's own fault for what it
+/// reads, or not at all where it has none. A kind `access` gains fails this
+/// until it's placed.
+#[test]
+fn every_kind_of_access_fault_is_told_as_the_crates() {
+    use pdf_objects::access::{self, FaultKind};
+
+    let id = ObjectId::new(7, 0);
+    let wrong = Fault::WrongType { key: "F" };
+    for &kind in FaultKind::ALL {
+        let fault = match kind {
+            FaultKind::Damaged => access::Fault::Damaged { id },
+            FaultKind::Chained => access::Fault::Chained { id },
+            FaultKind::Loop => access::Fault::Loop { id },
+            FaultKind::WrongType => access::Fault::WrongType,
+            FaultKind::OutOfRange => access::Fault::OutOfRange,
+            FaultKind::StreamAsDict => access::Fault::StreamAsDict,
+            _ => panic!("{kind:?}: a kind of access' faults placed nowhere"),
+        };
+        assert_eq!(fault.kind(), kind);
+        let (with, alone) = match kind {
+            FaultKind::Damaged => (Fault::DamagedObject(id), Some(Fault::DamagedObject(id))),
+            FaultKind::Loop => (Fault::ReferenceLoop, Some(Fault::ReferenceLoop)),
+            _ => (wrong.clone(), None),
+        };
+        assert_eq!(
+            crate::resolve::told(fault, Some(&wrong)),
+            Some(with),
+            "{kind:?}"
+        );
+        assert_eq!(crate::resolve::told(fault, None), alone, "{kind:?}");
+    }
+}
+
+/// `/F` is a word of 32 flags. By PDFium's rules it's read as `GetIntegerFor`
+/// reads it: an integer from `i32::MIN` to `u32::MAX` its 32 bits, untold,
+/// and one past them no flags, as PDFium's parser holds it (recorded cases);
+/// a real cut toward zero, and a reference to a reference no flags, told. By
+/// ISO's an integer through its chain of references, the same 32 bits, and
+/// one past them, or what's no integer, no flags, told.
+/// `AnnotFlags::from_pdf_int` holds an integer as PDFium does.
+#[test]
+fn a_word_of_flags_is_its_32_bits() {
+    let mut store = Store::default();
+    let flags = store.put(Object::from(4_294_967_295_i64));
+    let to_flags = store.put(Object::from(flags));
+    let f = |value: Object, rules| {
+        let dict = dict! {
+            "Subtype" => Object::name("Square"),
+            "Rect" => vec![Object::from(0), Object::from(0), Object::from(10), Object::from(10)],
+            "F" => value,
+        };
+        let mut told: Vec<(pdf_objects::fault::Place, Fault)> = Vec::new();
+        let annot = Annot::from_dict_with(
+            &store.objects,
+            &dict,
+            None,
+            rules,
+            &mut Budget::default(),
+            &mut told,
+        )
+        .unwrap();
+        let told: Vec<_> = told.into_iter().map(|(_, fault)| fault).collect();
+        (annot.flags().bits(), told)
+    };
+    let wrong = || vec![Fault::WrongType { key: "F" }];
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        assert_eq!(f(Object::from(4), rules), (4, vec![]), "{rules:?}");
+        assert_eq!(f(Object::from(-1), rules), (u32::MAX, vec![]), "{rules:?}");
+        assert_eq!(
+            f(Object::from(flags), rules),
+            (u32::MAX, vec![]),
+            "{rules:?}"
+        );
+        let i32_min = i64::from(i32::MIN);
+        assert_eq!(
+            f(Object::from(i32_min), rules),
+            (1 << 31, vec![]),
+            "{rules:?}"
+        );
+    }
+    assert_eq!(
+        f(Object::from(4_294_967_296_i64), Rules::Pdfium),
+        (0, vec![])
+    );
+    assert_eq!(f(Object::from(4_294_967_296_i64), Rules::Iso), (0, wrong()));
+    assert_eq!(f(Object::from(4.9), Rules::Pdfium), (4, wrong()));
+    assert_eq!(f(Object::from(4.9), Rules::Iso), (0, wrong()));
+    assert_eq!(f(Object::from(to_flags), Rules::Pdfium), (0, wrong()));
+    assert_eq!(f(Object::from(to_flags), Rules::Iso), (u32::MAX, vec![]));
+
+    for (value, bits) in [
+        (4, 4),
+        (-1, u32::MAX),
+        (4_294_967_295, u32::MAX),
+        (i64::from(i32::MIN), 1 << 31),
+        (4_294_967_296, 0),
+        (i64::from(i32::MIN) - 1, 0),
+    ] {
+        assert_eq!(AnnotFlags::from_pdf_int(value).bits(), bits, "{value}");
+    }
+}
+
+#[test]
+fn a_fault_of_an_array_reached_by_reference_is_placed_on_the_array() {
+    // Each array is object 1, written at 80..90; the annotation, object 9,
+    // names it by a reference written at 30..36 in it. A fault of the array
+    // as a whole is told in the object the array is, at its own span.
+    let (written, held) = (
+        pdf_objects::Span::new(None, 30, 36),
+        pdf_objects::Span::new(None, 80, 90),
+    );
+    let numbers = |numbers: &[i64]| {
+        let items: Vec<Object> = numbers.iter().map(|&n| Object::from(n)).collect();
+        Object::from(items).with_span(held)
+    };
+    let by_reference = Object::reference(1).with_span(written);
+    let (array, annot) = (ObjectId::new(1, 0), ObjectId::new(9, 0));
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(10),
+            Object::from(10),
+        ]
+    };
+    let cases = [
+        (
+            "Square",
+            "C",
+            numbers(&[1, 0]),
+            Fault::InvalidColor { key: "C" },
+        ),
+        (
+            "Highlight",
+            "QuadPoints",
+            numbers(&[0, 0, 1, 0, 0, 1]),
+            Fault::InvalidQuadPoints,
+        ),
+        (
+            "Ink",
+            "InkList",
+            numbers(&[0, 0, 1]),
+            Fault::InvalidPoints { key: "InkList" },
+        ),
+    ];
+    for (subtype, key, value, fault) in cases {
+        let objects = BTreeMap::from([(array, value)]);
+        let entry = if key == "InkList" {
+            Object::from(vec![by_reference.clone()])
+        } else {
+            by_reference.clone()
+        };
+        let mut dict = dict! { "Subtype" => Object::name(subtype), "Rect" => rect() };
+        dict.set(key, entry);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut told: Vec<(pdf_objects::fault::Place, Fault)> = Vec::new();
+            Annot::from_dict_with(
+                &objects,
+                &dict,
+                Some(annot),
+                rules,
+                &mut Budget::default(),
+                &mut told,
+            )
+            .unwrap();
+            // What else is told (a markup's quadrilaterals none at all) is
+            // told in the annotation.
+            let on_array: Vec<_> = told
+                .into_iter()
+                .filter(|(place, _)| place.object == Some(array))
+                .collect();
+            let place = pdf_objects::fault::Place::new(Some(array), Some(held));
+            assert_eq!(
+                on_array,
+                [(place, fault.clone())],
+                "{subtype} under {rules:?}"
             );
         }
     }

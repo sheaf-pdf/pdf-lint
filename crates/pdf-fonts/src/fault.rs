@@ -128,9 +128,18 @@ pub enum Fault {
     ProgramCapped,
     /// A reference to a reference (7.3.10), which ISO 32000-2 allows and PDFium
     /// follows only to a dictionary, or a number or a string in a value it has already
-    /// followed one to. Where it doesn't, what it leads to reads as none.
+    /// followed one to. Told where it doesn't, what it leads to read as none: never of
+    /// one it follows. Told under PDFium's rules alone: ISO 32000-2's follow the chain.
     #[error("a reference to a reference")]
     Chained,
+    /// A chain of references that meets `id` again (7.3.10): a loop, which names no
+    /// object, read as none. Told under ISO 32000-2's rules alone, which follow a
+    /// chain: PDFium's follow no reference to a reference far enough to meet one.
+    #[error("a chain of references meets {id} R again")]
+    ReferenceLoop {
+        /// The reference met again.
+        id: ObjectId,
+    },
     /// A reference to an object the file lists but whose bytes aren't that object, or
     /// that doesn't lead to it ([`Why::Damaged`](pdf_objects::Why::Damaged)): read as no
     /// object, as 7.3.10 has a reference to nothing, though the file meant one.
@@ -169,6 +178,7 @@ crate::kinds::kinds! {
         ProgramMalformed => "program-malformed",
         ProgramCapped => "program-capped",
         Chained => "chained",
+        ReferenceLoop => "reference-loop",
         Damaged => "damaged",
     }
 }
@@ -182,7 +192,7 @@ mod tests {
     #[test]
     fn each_kind_is_named_as_its_variant() {
         crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
-        assert_eq!(FaultKind::ALL.len(), 20);
+        assert_eq!(FaultKind::ALL.len(), 21);
         assert_eq!(Fault::WidthsLength.kind(), FaultKind::WidthsLength);
         assert_eq!(Fault::WidthsLength.kind().name(), "widths-length");
         let damaged = [3, 4].map(|n| Fault::Damaged {

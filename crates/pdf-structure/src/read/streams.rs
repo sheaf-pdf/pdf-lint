@@ -388,6 +388,65 @@ fn metadata_not_encrypted_is_handed_out_as_written_whether_the_file_opens_or_not
     }
 }
 
+/// The metadata stream `/EncryptMetadata false` leaves in the clear is, by
+/// ISO's rules, the one the catalog's `/Metadata` comes to through its
+/// chain of references (14.3.2, 7.3.10); by PDFium's, only the object its
+/// reference names, as PDFium leaves only that one as written: a stream
+/// behind a chain is decrypted, as any stream is, and isn't the document's
+/// metadata.
+#[test]
+fn metadata_not_encrypted_is_the_stream_the_rules_find() {
+    let xmp = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
+    let metadata = dict! { "Type" => Object::name("Metadata"), "Subtype" => Object::name("XML") };
+    for chained in [false, true] {
+        let at = if chained { 4 } else { 3 };
+        let catalog = dict! {
+            "Type" => Object::name("Catalog"),
+            "Pages" => Object::reference(2),
+            "Metadata" => Object::reference(at),
+        };
+        let mut objects = vec![
+            (1, catalog.into()),
+            (
+                2,
+                dict! { "Type" => Object::name("Pages"), "Kids" => vec![], "Count" => 0 }.into(),
+            ),
+            (3, Body::stream(metadata.clone(), xmp)),
+        ];
+        if chained {
+            objects.push((4, Object::reference(3).into()));
+        }
+        let settings = pdf_crypt::writer::Settings {
+            encrypt_metadata: false,
+            ..settings(Kind::Aes256, b"user")
+        };
+        let file = fixture::encrypted(&settings, &objects, root());
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let what = format!("{chained}, {rules:?}");
+            let options = Options {
+                rules,
+                ..Options::DEFAULT
+            };
+            let reading = open(&file, &[Password("user")], &options);
+            let data = reading.data(ObjectId::new(3, 0));
+            let doc = reading.to_document().unwrap();
+            match chained && rules == Rules::Pdfium {
+                false => {
+                    assert_eq!(data.unwrap(), &xmp[..], "{what}");
+                    assert_eq!(reading.metadata().unwrap().unwrap(), &xmp[..], "{what}");
+                    assert_eq!(doc.metadata(), Some(&xmp[..]), "{what}");
+                }
+                // Decrypted, though written in the clear: no packet.
+                true => {
+                    assert!(data.is_err() || data.is_ok_and(|d| d != &xmp[..]), "{what}");
+                    assert_eq!(reading.metadata().unwrap(), None, "{what}");
+                    assert_eq!(doc.metadata(), None, "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// The catalog's metadata stream under `/EncryptMetadata false` whose own
 /// `/Crypt` filter names one that encrypts it is decrypted by that, not as
 /// `/StmF` says nor left as written, by the user's password and the
@@ -913,6 +972,87 @@ fn a_streams_data_decodes_through_each_filter() {
             TEXT,
             "{entries}"
         );
+    }
+}
+
+/// A stream's `/Filter` through a reference to a reference is followed by
+/// ISO's rules (7.3.10), the data decoded; by PDFium's, as PDFium reads a
+/// stream's filters, it's no filter, the data handed out as written; and
+/// a lone filter's `/DecodeParms` is followed through two references by
+/// PDFium's rules, and no further. A document read by each does as its
+/// reading does.
+#[test]
+fn a_streams_filters_through_a_chain_of_references_are_followed_by_its_rules() {
+    let zipped = fixture::zlib(TEXT);
+    let mut row = vec![1];
+    row.extend(
+        TEXT.iter()
+            .zip([0].iter().chain(TEXT))
+            .map(|(b, a)| b.wrapping_sub(*a)),
+    );
+    let sub = fixture::zlib(&row);
+    let columns = format!("<< /Predictor 11 /Columns {} >>", TEXT.len());
+    let two: [(u32, &[u8]); 2] = [(3, b"4 0 R"), (4, b"/FlateDecode")];
+    let parms_two: [(u32, &[u8]); 2] = [(3, b"4 0 R"), (4, columns.as_bytes())];
+    let parms_three: [(u32, &[u8]); 3] = [(3, b"4 0 R"), (4, b"5 0 R"), (5, columns.as_bytes())];
+    // Each stream's entries, data, the objects besides it, and what PDFium's
+    // rules hand out: none for an error.
+    type Case<'a> = (&'a str, &'a [u8], &'a [(u32, &'a [u8])], &'a [u8]);
+    let cases: [Case<'_>; 4] = [
+        ("/Filter 3 0 R", &zipped, &two, &zipped),
+        ("/Filter [3 0 R]", &zipped, &two, &[]),
+        (
+            "/Filter /FlateDecode /DecodeParms 3 0 R",
+            &sub,
+            &parms_two,
+            TEXT,
+        ),
+        (
+            "/Filter /FlateDecode /DecodeParms 3 0 R",
+            &sub,
+            &parms_three,
+            &row,
+        ),
+    ];
+    for (entries, data, extra, pdfium) in cases {
+        let file = a_stream(entries, data, extra);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let options = Options {
+                rules,
+                ..Options::DEFAULT
+            };
+            let what = format!("{entries}, {} objects, {rules:?}", extra.len());
+            let reading = open(&file, &[], &options);
+            let decoded = reading.decoded_within(ObjectId::new(2, 0), usize::MAX);
+            // The document of the reading, its stream held as bytes.
+            let mut doc = reading.to_document().unwrap();
+            let dict = reading
+                .get(ObjectId::new(2, 0))
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .dict
+                .clone();
+            let held = pdf_objects::object::Stream::new(dict, data.to_vec());
+            doc.set(ObjectId::new(2, 0), Object::from(held));
+            let held = doc.decoded(ObjectId::new(2, 0), usize::MAX);
+            match (rules, pdfium) {
+                (Rules::Iso, _) => {
+                    assert_eq!(decoded.unwrap(), TEXT, "{what}");
+                    assert_eq!(held.unwrap(), TEXT, "{what}");
+                }
+                // An array of what isn't names, as one written so.
+                (_, []) => {
+                    let error = decoded.unwrap_err();
+                    assert!(matches!(error, Error::Filters(Unfiltered::Names)), "{what}");
+                    assert_eq!(held.unwrap_err().why, Why::Filter, "{what}");
+                }
+                (_, pdfium) => {
+                    assert_eq!(decoded.unwrap(), pdfium, "{what}");
+                    assert_eq!(held.unwrap(), pdfium, "{what}");
+                }
+            }
+        }
     }
 }
 
@@ -1686,19 +1826,20 @@ mod through_streams {
             );
             for (_, object) in doc.objects() {
                 if let Some(stream) = object.as_stream() {
-                    match super::super::filters(&stream.dict, Some(&&doc)) {
+                    match super::super::filters(&stream.dict, Some(&&doc), Rules::Iso) {
                         Ok(std_filters) => assert_eq!(
-                            super::super::filter_chain(&stream.dict, Some(&&doc)),
+                            super::super::filter_chain(&stream.dict, Some(&&doc), Rules::Iso),
                             Ok(FilterChain::new(std_filters, None))
                         ),
                         Err(Unfiltered::Unsupported { .. }) => {
                             let chain =
-                                super::super::filter_chain(&stream.dict, Some(&&doc)).unwrap();
+                                super::super::filter_chain(&stream.dict, Some(&&doc), Rules::Iso)
+                                    .unwrap();
                             assert!(chain.tail.is_some());
                         }
                         Err(other) => {
                             if let Err(chain_err) =
-                                super::super::filter_chain(&stream.dict, Some(&&doc))
+                                super::super::filter_chain(&stream.dict, Some(&&doc), Rules::Iso)
                             {
                                 assert_eq!(chain_err, other);
                             }

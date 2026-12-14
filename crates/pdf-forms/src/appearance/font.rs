@@ -215,8 +215,17 @@ impl FieldFont {
     #[must_use]
     pub fn standard(font: Std14) -> FieldFont {
         let dict = font.dict();
-        let read = Font::read(NoObjects, &dict, &mut Budget::default(), &mut ())
-            .expect("a font by name alone has no stream to decompress");
+        // Read as the cache reads a field's font, by PDFium's rules: the
+        // dictionary is written in place and names no object, so ISO 32000-2's
+        // would read it alike.
+        let read = Font::read(
+            NoObjects,
+            &dict,
+            Rules::Pdfium,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .expect("a font by name alone has no stream to decompress");
         let mut metrics = measured(&read, Some(font));
         metrics.bbox = None;
         FieldFont {

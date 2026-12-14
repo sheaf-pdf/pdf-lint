@@ -1,5 +1,5 @@
 //! Resource limits by what each is for: the caller's [`Bounds`], the live [`Budget`] each call
-//! spends, and the family-wide constants [`HOPS`] and [`WORK_BYTES`].
+//! spends, and the family-wide constants [`HOPS`], [`LOOP_HOPS`] and [`WORK_BYTES`].
 //!
 //! Every limit in the crate family is one of four kinds, and only the first is the caller's to
 //! set:
@@ -48,10 +48,18 @@
 //! ```
 
 /// How many indirect references a chain followed reference by reference passes through, at the
-/// most, across the family: a number of ours (kind 4), past which a chain is taken for a loop.
-/// [`access`](crate::access)'s `follow` functions take theirs as an argument, and the family
-/// passes this one.
+/// most, across the family: a number of ours (kind 4), past which a chain is
+/// [`Why::Capped`](crate::Why::Capped), a loop told apart as the file's damage ([`LOOP_HOPS`]).
+/// [`access`](crate::access) follows every chain through it, as does each reader of the family
+/// that walks a chain itself.
 pub const HOPS: usize = 32;
+
+/// How many indirect references a chain is read through, at the most, to tell a loop from a chain
+/// past [`HOPS`]: one that meets a reference again within them is a loop, the file's damage,
+/// however long; one that goes on past [`HOPS`] and does neither within them is the reader's cap.
+/// A number of ours (kind 4), as [`HOPS`] is: a read reads at most this many objects of a chain,
+/// those past [`HOPS`] only to tell which.
+pub const LOOP_HOPS: usize = 1024;
 
 /// How many bytes scanned, rather than kept, count as one unit of [`Bounds::work`]: content
 /// interpreted, re-read, or searched for an inline image's end.

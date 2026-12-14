@@ -7,11 +7,11 @@ use ccitt::pdf::DecodeParms;
 use ccitt::{Cap, Coding, Decoded, Decoder, End, Options, Params};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::{Dict, Resolve, Rules, Value};
+use pdf_objects::{Dict, Resolve, Rules};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::header::{ImageCodec, check_dimensions, read_bool, read_int};
+use crate::header::{ImageCodec, Reading, check_dimensions};
 use crate::limits::charge;
 use crate::samples::SampleData;
 
@@ -47,122 +47,90 @@ where
     S: Sink<Fault> + ?Sized,
 {
     check_dimensions(width, height)?;
+    let reading = Reading {
+        objects,
+        rules,
+        place,
+    };
     match rules {
         Rules::Iso => {
-            let parms = decode_parms(objects, parms)?;
+            let parms = decode_parms(&reading, parms, sink)?;
             decode_strictly(data, parms, width, height, budget, place, sink)
         }
-        _ => decode_as_pdfium(objects, data, parms, width, height, budget, place, sink),
+        _ => decode_as_pdfium(&reading, data, parms, width, height, budget, place, sink),
     }
 }
 
 /// The image's `/DecodeParms` as their types say, each entry absent, or of another type, at its
-/// default (ISO 32000-2, 7.4.6, Table 11), and a reference followed.
-fn decode_parms<'o, R: Resolve<'o> + Copy>(
-    objects: R,
+/// default (ISO 32000-2, 7.4.6, Table 11), each read through its chain of references
+/// ([`Reading::integer`], [`Reading::boolean`]).
+fn decode_parms<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
+    reading: &Reading<R>,
     parms: Option<&Dict>,
+    sink: &mut S,
 ) -> Result<DecodeParms, Error> {
     let mut read = DecodeParms::default();
     let Some(d) = parms else {
         return Ok(read);
     };
-    if let Some(k) = read_int(objects, d, b"K")? {
+    if let Some(k) = reading.integer(d, b"K", sink)? {
         read.k = k;
     }
-    if let Some(end_of_line) = read_bool(objects, d, b"EndOfLine")? {
+    if let Some(end_of_line) = reading.boolean(d, b"EndOfLine", sink)? {
         read.end_of_line = end_of_line;
     }
-    if let Some(align) = read_bool(objects, d, b"EncodedByteAlign")? {
+    if let Some(align) = reading.boolean(d, b"EncodedByteAlign", sink)? {
         read.encoded_byte_align = align;
     }
-    if let Some(columns) = read_int(objects, d, b"Columns")? {
+    if let Some(columns) = reading.integer(d, b"Columns", sink)? {
         read.columns = columns;
     }
-    if let Some(rows) = read_int(objects, d, b"Rows")? {
+    if let Some(rows) = reading.integer(d, b"Rows", sink)? {
         read.rows = rows;
     }
-    if let Some(end_of_block) = read_bool(objects, d, b"EndOfBlock")? {
+    if let Some(end_of_block) = reading.boolean(d, b"EndOfBlock", sink)? {
         read.end_of_block = end_of_block;
     }
-    if let Some(black_is_1) = read_bool(objects, d, b"BlackIs1")? {
+    if let Some(black_is_1) = reading.boolean(d, b"BlackIs1", sink)? {
         read.black_is_1 = black_is_1;
     }
-    if let Some(damaged) = read_int(objects, d, b"DamagedRowsBeforeError")? {
+    if let Some(damaged) = reading.integer(d, b"DamagedRowsBeforeError", sink)? {
         read.damaged_rows_before_error = damaged;
     }
     Ok(read)
 }
 
-/// The image's `/DecodeParms` as PDFium reads them: every key an integer
-/// ([`integer_for`]), a flag true where that isn't 0, in the order [`decode_parms`] reads them.
+/// The image's `/DecodeParms` as PDFium reads them: every key an integer as `GetIntegerFor`
+/// reads it ([`Reading::integer`] by PDFium's rules: through one reference, a real cut toward 0,
+/// `true` 1, what's no number 0, a whole number held in 32 bits as PDFium's parser holds it), a
+/// flag true where that isn't 0, in the order [`decode_parms`] reads them.
 /// `/DamagedRowsBeforeError` isn't read, as PDFium's decoder takes none.
-fn pdfium_parms<'o, R: Resolve<'o> + Copy>(
-    objects: R,
+///
+/// An integer's 32 bits are `ccitt`'s too, so holding it twice is holding it once.
+fn pdfium_parms<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
+    reading: &Reading<R>,
     parms: Option<&Dict>,
+    sink: &mut S,
 ) -> Result<DecodeParms, Error> {
     let mut read = DecodeParms::default();
     let Some(d) = parms else {
         return Ok(read);
     };
-    let integer = |key: &[u8], absent: i64| -> Result<i64, Error> {
-        let absent = i32::try_from(absent).unwrap_or(0);
-        integer_for(objects, d, key, absent).map(i64::from)
+    let integer = |key: &[u8], absent: i64, sink: &mut S| -> Result<i64, Error> {
+        Ok(reading.integer(d, key, sink)?.unwrap_or(absent))
     };
-    let flag = |key: &[u8], absent: bool| -> Result<bool, Error> {
-        Ok(integer_for(objects, d, key, i32::from(absent))? != 0)
-    };
-    read.k = integer(b"K", read.k)?;
-    read.end_of_line = flag(b"EndOfLine", read.end_of_line)?;
-    read.encoded_byte_align = flag(b"EncodedByteAlign", read.encoded_byte_align)?;
-    read.columns = integer(b"Columns", read.columns)?;
-    read.rows = integer(b"Rows", read.rows)?;
-    read.end_of_block = flag(b"EndOfBlock", read.end_of_block)?;
-    read.black_is_1 = flag(b"BlackIs1", read.black_is_1)?;
+    read.k = integer(b"K", read.k, sink)?;
+    read.end_of_line = integer(b"EndOfLine", i64::from(read.end_of_line), sink)? != 0;
+    read.encoded_byte_align = integer(
+        b"EncodedByteAlign",
+        i64::from(read.encoded_byte_align),
+        sink,
+    )? != 0;
+    read.columns = integer(b"Columns", read.columns, sink)?;
+    read.rows = integer(b"Rows", read.rows, sink)?;
+    read.end_of_block = integer(b"EndOfBlock", i64::from(read.end_of_block), sink)? != 0;
+    read.black_is_1 = integer(b"BlackIs1", i64::from(read.black_is_1), sink)? != 0;
     Ok(read)
-}
-
-/// What PDFium's integer accessor reads of `dict`'s `key` (`GetIntegerFor`): `absent` where the
-/// dictionary has no such key; else its value after one reference and no further, 0 for a
-/// reference to nothing or to another reference; an integer as PDFium's parser holds it, in 32
-/// bits ([`held`]); a real cut toward 0 from its 32-bit float, saturating; `true` 1; and anything
-/// else 0. An object that can't be read is the error it is.
-///
-/// An [`Object`](pdf_objects::Object)'s integer is what its reader made of it, which keeps no
-/// sign: `pdf-objects`' parser under `Rules::Pdfium` reads one written with a plus sign past
-/// 2,147,483,647 as 0, as PDFium does, where under ISO 32000-2's rules it's the integer written.
-fn integer_for<'o, R: Resolve<'o>>(
-    objects: R,
-    dict: &Dict,
-    key: &[u8],
-    absent: i32,
-) -> Result<i32, Error> {
-    let Some(value) = dict.get(key) else {
-        return Ok(absent);
-    };
-    let value = match value.as_reference() {
-        Some(id) => match objects.resolve(id)? {
-            Some(target) if target.as_reference().is_none() => target,
-            _ => return Ok(0),
-        },
-        None => value,
-    };
-    Ok(match value.value() {
-        Value::Integer(n) => held(*n),
-        Value::Real(real) => *real as f32 as i32,
-        Value::Bool(true) => 1,
-        _ => 0,
-    })
-}
-
-/// An integer as PDFium's parser holds it: one 0 to 4,294,967,295 in 32 bits unsigned, read as
-/// signed, so wrapping to below 0 past 2,147,483,647; one below 0 as it is to -2,147,483,648; and
-/// past those 0. `ccitt`'s parameters hold an integer in 32 bits so too, so holding it twice
-/// is holding it once.
-fn held(n: i64) -> i32 {
-    match u32::try_from(n) {
-        Ok(unsigned) => unsigned as i32,
-        Err(_) => i32::try_from(n).unwrap_or(0),
-    }
 }
 
 /// A `CCITTFaxDecode` failure, in `detail`'s words.
@@ -338,7 +306,7 @@ fn ended(decoded: &Decoded) -> Result<(), Error> {
 /// `budget` is charged what is made ([`decode_rows`]).
 #[allow(clippy::too_many_arguments)]
 fn decode_as_pdfium<'o, R, S>(
-    objects: R,
+    reading: &Reading<R>,
     data: &[u8],
     parms: Option<&Dict>,
     width: u32,
@@ -354,7 +322,7 @@ where
     if data.is_empty() {
         return Err(pdfium_refused("no data"));
     }
-    let parms = pdfium_parms(objects, parms)?;
+    let parms = pdfium_parms(reading, parms, sink)?;
     let params = parms
         .pdfium_params(width, height)
         .map_err(|_| pdfium_refused(pdfium_param_refusal(&parms, width, height)))?;
@@ -579,8 +547,8 @@ mod tests {
         Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, WithStreams, dict,
     };
 
-    use super::integer_for;
     use pdf_objects::limits::Bounds;
+    use pdf_objects::pdf_tokenizer::Rules;
 
     use crate::{DecodeOptions, Error, Fault, ImageCodec, SampleData};
 
@@ -995,8 +963,8 @@ mod tests {
         }
     }
 
-    /// The objects `integer_for` follows a reference into: 1 0 R is 7, 2 0 R a reference to 1 0
-    /// R, and 3 0 R can't be read; any other is nothing.
+    /// The objects a value is followed into: 1 0 R is 7, 2 0 R a reference to 1 0 R, and 3 0 R
+    /// the file damaged; any other is nothing.
     struct Objects(BTreeMap<ObjectId, Object>);
 
     impl<'o> Resolve<'o> for &'o Objects {
@@ -1008,14 +976,18 @@ mod tests {
         }
     }
 
+    /// Under PDFium's rules a fax image's parameter is read as PDFium's `GetIntegerFor` reads it
+    /// (`access::integer_of_with`): an integer held in 32 bits, a real cut toward 0, `true` 1,
+    /// anything else 0, a reference followed once; an object the file damaged 0 and told, as the
+    /// read triage has it.
     #[test]
-    fn integer_for_reads_a_value_as_pdfiums_integer_accessor_does() {
+    fn under_pdfium_rules_a_value_is_read_as_pdfiums_integer_accessor_reads_it() {
         let objects = Objects(BTreeMap::from([
             (ObjectId::new(1, 0), Object::from(7_i64)),
             (ObjectId::new(2, 0), Object::reference(1)),
         ]));
         let objects = &objects;
-        let cases: [(Object, i32); 23] = [
+        let cases: [(Object, i32); 24] = [
             // An integer, held in 32 bits.
             (Object::from(0_i64), 0),
             (Object::from(65_535_i64), 65_535),
@@ -1039,27 +1011,39 @@ mod tests {
             (Object::from(false), 0),
             (Object::name("Columns"), 0),
             (Object::null(), 0),
-            // A reference followed once: to an integer, to another reference, to nothing.
+            // A reference followed once: to an integer, to another reference, to nothing, and
+            // to an object the file damaged.
             (Object::reference(1), 7),
             (Object::reference(2), 0),
             (Object::reference(9), 0),
+            (Object::reference(3), 0),
         ];
+        let place = Place::new(Some(ObjectId::new(12, 0)), None);
+        let reading = super::Reading {
+            objects,
+            rules: Rules::Pdfium,
+            place,
+        };
         for (value, integer) in cases {
             let at = format!("{value:?}");
+            let damaged = value.as_reference() == Some(ObjectId::new(3, 0));
             let parms = dict! { "Columns" => value };
+            let mut told = Vec::new();
             assert_eq!(
-                integer_for(objects, &parms, b"Columns", 1728),
-                Ok(integer),
+                reading.integer(&parms, b"Columns", &mut told),
+                Ok(Some(i64::from(integer))),
                 "{at}"
             );
+            let damage = (
+                place,
+                Fault::Damaged {
+                    id: ObjectId::new(3, 0),
+                },
+            );
+            assert_eq!(told, if damaged { vec![damage] } else { vec![] }, "{at}");
         }
-        // Absent, the default; and an object that can't be read, the error it is.
-        assert_eq!(integer_for(objects, &dict! {}, b"Columns", 1728), Ok(1728));
-        let locked = dict! { "Columns" => Object::reference(3) };
-        assert!(matches!(
-            integer_for(objects, &locked, b"Columns", 1728),
-            Err(Error::Unreadable(_))
-        ));
+        // Absent, none, which the parameters read as their default.
+        assert_eq!(reading.integer(&dict! {}, b"Columns", &mut ()), Ok(None));
     }
 
     /// `rows`, `columns` wide, in `polarity`, coded in Group 4 with no end-of-block pattern.

@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use pdf_objects::access::{self, own_dict};
 use pdf_objects::limits::Budget;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
 use pdf_objects::pdf_tokenizer::Rules;
@@ -42,8 +43,9 @@ pub(crate) struct Prepared<'d> {
     /// the plan with the named destinations and the rest have groups of their
     /// own.
     names: Option<ObjectId>,
-    /// What's named as a font file.
-    font_files: HashSet<ObjectId>,
+    /// What's placed after the rest of its section: font files and images
+    /// ([`late`]).
+    late: HashSet<ObjectId>,
     /// What's never in an object stream, as only the file tells: pages that are
     /// no page of the tree, a name dictionary's templates (7.5.7), and what an
     /// encryption dictionary refers to, left in the clear.
@@ -73,7 +75,7 @@ impl<'d> Prepared<'d> {
         let root = trailer
             .get(b"Root")
             .filter(|root| root.as_reference().is_some());
-        let found = root.and_then(|root| doc.dereference(root));
+        let found = root.and_then(|root| followed(doc, root));
         let catalog_id = found.and_then(|(id, _)| id).ok_or(Error::NoCatalog)?;
         let catalog = doc.get_dict(catalog_id).ok_or(Error::NoCatalog)?;
         // A tree of more pages than a plan takes is refused, and the name
@@ -127,7 +129,7 @@ impl<'d> Prepared<'d> {
         kids_agree(doc, catalog, &table)?;
         // A page or a node the tree doesn't list is still no object of the page
         // that names it (F.3.7), and a page isn't packed (F.3.1).
-        let strays = strays(&bodies, &page_ids);
+        let strays = strays(doc, &bodies, &page_ids);
         strays_pushed_down(doc, &strays, &tree_nodes, &mut bodies);
         let listed: HashSet<ObjectId> = tree_nodes.iter().copied().collect();
         tree_nodes.extend(strays.iter().copied().filter(|id| !listed.contains(id)));
@@ -137,7 +139,7 @@ impl<'d> Prepared<'d> {
             .map(|page| {
                 let id = page.id.expect("a page without a number is refused");
                 let held = body_of(&bodies, id).map(Body::object);
-                page_said(doc, id, held.and_then(dict_of))
+                page_said(doc, id, held.and_then(own_dict))
             })
             .collect();
 
@@ -153,7 +155,7 @@ impl<'d> Prepared<'d> {
             outlines_first: false,
             outline: HashSet::new(),
             names: None,
-            font_files: HashSet::new(),
+            late: HashSet::new(),
             kept_out: strays.into_iter().chain(in_the_clear).collect(),
             dictionary,
             info,
@@ -165,7 +167,7 @@ impl<'d> Prepared<'d> {
         let written = written.filter(|&id| body_of(&prepared.bodies, id).is_some());
         let encryption: Vec<ObjectId> = named.chain(written).collect();
         prepared.open.extend(encryption);
-        prepared.font_files = font_files(&prepared.bodies);
+        prepared.late = late(doc, &prepared.bodies);
         Ok(prepared)
     }
 
@@ -188,7 +190,7 @@ impl<'d> Prepared<'d> {
             self.open.extend(threads.as_reference());
             for thread in array_of(doc, threads) {
                 self.open.extend(thread.as_reference());
-                let dict = doc.dereference(thread).and_then(|(_, o)| dict_of(o));
+                let dict = followed(doc, thread).and_then(|(_, o)| own_dict(o));
                 if let Some(info) = dict.and_then(|d| d.get(b"I")) {
                     thread_info.extend(roots(info));
                 }
@@ -202,14 +204,12 @@ impl<'d> Prepared<'d> {
             self.outline = order.iter().copied().collect();
             self.groups.push((Group::Outlines, order));
         }
-        self.outlines_first = (catalog.get(b"PageMode"))
-            .and_then(|mode| doc.dereference(mode))
-            .and_then(|(_, mode)| mode.as_name())
-            .is_some_and(|mode| mode == b"UseOutlines");
+        let mode = access::name_for_with(doc, catalog, None, b"PageMode", Rules::Iso, &mut ());
+        self.outlines_first = mode.ok().flatten() == Some(&b"UseOutlines"[..]);
 
         let names = catalog.get(b"Names");
-        let name_dict = names.and_then(|names| doc.dereference(names));
-        let name_dict = name_dict.and_then(|(_, names)| dict_of(names));
+        let name_dict = names.and_then(|names| followed(doc, names));
+        let name_dict = name_dict.and_then(|(_, names)| own_dict(names));
         let of_names = |key: &[u8]| name_dict.and_then(|names| names.get(key));
         let name_tree = of_names(b"Dests");
         if catalog.has(b"Dests") || name_tree.is_some() {
@@ -228,8 +228,8 @@ impl<'d> Prepared<'d> {
         }
         let form = catalog
             .get(b"AcroForm")
-            .and_then(|form| doc.dereference(form));
-        if let Some(form) = form.and_then(|(_, form)| dict_of(form)) {
+            .and_then(|form| followed(doc, form));
+        if let Some(form) = form.and_then(|(_, form)| own_dict(form)) {
             let fields = form.get(b"Fields").into_iter().flat_map(roots).collect();
             self.groups.push((Group::Form, fields));
         }
@@ -296,7 +296,7 @@ impl<'d> Prepared<'d> {
                 && !alone.contains(id)
                 && !self.kept_out.contains(id)
                 && write::packable(ObjectId::new(id.number, 0), object);
-            let late = self.font_files.contains(id) || image(object);
+            let late = self.late.contains(id);
             (graph.object(*id, refs.iter().copied()))
                 .packable(packable)
                 .late(late);
@@ -318,13 +318,13 @@ impl<'d> Prepared<'d> {
     /// What a walk goes into from object `id`, in the order it does.
     fn references(&self, id: ObjectId, object: &Object, refs: &mut Vec<ObjectId>) {
         if self.page_ids.contains(&id)
-            && let Some(dict) = dict_of(object)
+            && let Some(dict) = own_dict(object)
         {
             page_references(dict, refs);
             return;
         }
         if self.outline.contains(&id)
-            && let Some(dict) = dict_of(object)
+            && let Some(dict) = own_dict(object)
         {
             let links: [&[u8]; 5] = [b"First", b"Last", b"Next", b"Prev", b"Parent"];
             let others = dict.entries().iter().filter(|e| !links.contains(&e.key()));
@@ -332,7 +332,7 @@ impl<'d> Prepared<'d> {
             return;
         }
         if self.names == Some(id)
-            && let Some(dests) = dict_of(object).and_then(|names| names.get(b"Dests"))
+            && let Some(dests) = own_dict(object).and_then(|names| names.get(b"Dests"))
         {
             refs.extend(dests.references());
             return;
@@ -457,13 +457,32 @@ fn body_of<'b, 'd>(bodies: &'b [(ObjectId, Body<'d>)], id: ObjectId) -> Option<&
     Some(&bodies[at].1)
 }
 
-/// `object`'s dictionary, or its stream's.
-fn dict_of(object: &Object) -> Option<&Dict> {
-    match object.value() {
-        Value::Dict(dict) => Some(dict),
-        Value::Stream(stream) => Some(&stream.dict),
-        _ => None,
-    }
+/// What `value` names, through its chain of references, as ISO 32000-2 reads
+/// one (7.3.10; `access`' following, through [`HOPS`](pdf_objects::limits::HOPS)), and the last
+/// reference on the way, none where `value` isn't one: none for a reference
+/// to nothing, to `null` or to an object that doesn't read, for a loop and
+/// for a chain past the cap, of which the graph places nothing more than the
+/// references it walks.
+fn followed<'d>(doc: &'d Document, value: &'d Object) -> Option<(Option<ObjectId>, &'d Object)> {
+    // Quiet, and none for every reason, on purpose: the graph places what
+    // it reaches, and the check judges the file's structure apart.
+    let reached = access::follow_non_null(doc, value).ok().flatten()?;
+    Some((reached.owner, reached.object))
+}
+
+/// The dictionary, or the stream's, that object `id` holds, through its chain
+/// of references ([`followed`]).
+fn dict_at(doc: &Document, id: ObjectId) -> Option<&Dict> {
+    let held = doc.get(id).ok()?;
+    followed(doc, held).and_then(|(_, object)| own_dict(object))
+}
+
+/// Whether `dict`'s `/Type` is the name `kind`, read through its chain of
+/// references as ISO 32000-2 has it (7.3.10), as the graph's page tree is
+/// read.
+fn typed(doc: &Document, dict: &Dict, kind: &[u8]) -> bool {
+    let read = access::name_for_with(doc, dict, None, b"Type", Rules::Iso, &mut ());
+    read.ok().flatten() == Some(kind)
 }
 
 /// `object`'s dictionary, or its stream's, to change.
@@ -486,27 +505,31 @@ fn roots(value: &Object) -> Vec<ObjectId> {
 
 /// The elements of `value`, an array or a reference to one.
 fn array_of<'d>(doc: &'d Document, value: &'d Object) -> &'d [Object] {
-    (doc.dereference(value))
+    (followed(doc, value))
         .and_then(|(_, array)| array.as_array())
         .unwrap_or_default()
 }
 
-/// Whether `object` is an image XObject, as its dictionary says.
-fn image(object: &Object) -> bool {
-    match object.value() {
-        Value::Stream(stream) => (stream.dict.get(b"Subtype"))
-            .and_then(Object::as_name)
-            .is_some_and(|subtype| subtype == b"Image"),
-        _ => false,
-    }
+/// Whether `object` is an image XObject, as its dictionary's `/Subtype` says,
+/// read through its chain of references (7.3.10).
+fn image(doc: &Document, object: &Object) -> bool {
+    let Value::Stream(stream) = object.value() else {
+        return false;
+    };
+    let subtype = access::name_for_with(doc, &stream.dict, None, b"Subtype", Rules::Iso, &mut ());
+    subtype.ok().flatten() == Some(&b"Image"[..])
 }
 
 /// The objects that say they're a page or a node of the tree and aren't among
 /// the pages.
-fn strays(bodies: &[(ObjectId, Body<'_>)], pages: &HashSet<ObjectId>) -> Vec<ObjectId> {
-    let tree = |dict: &Dict| dict.has_type(b"Page") || dict.has_type(b"Pages");
+fn strays(
+    doc: &Document,
+    bodies: &[(ObjectId, Body<'_>)],
+    pages: &HashSet<ObjectId>,
+) -> Vec<ObjectId> {
+    let tree = |dict: &Dict| typed(doc, dict, b"Page") || typed(doc, dict, b"Pages");
     (bodies.iter())
-        .filter(|(id, body)| !pages.contains(id) && dict_of(body.object()).is_some_and(tree))
+        .filter(|(id, body)| !pages.contains(id) && own_dict(body.object()).is_some_and(tree))
         .map(|(id, _)| *id)
         .collect()
 }
@@ -523,7 +546,7 @@ fn strays_pushed_down(
 ) {
     let nodes: HashSet<ObjectId> = nodes.iter().copied().collect();
     let reads = |value: &Object| {
-        let read = doc.dereference(value);
+        let read = followed(doc, value);
         read.is_some_and(|(_, value)| !value.is_null())
     };
     // One a page's /Parent makes a node is taken off with the rest.
@@ -532,7 +555,7 @@ fn strays_pushed_down(
             continue;
         };
         let object = bodies[at].1.object();
-        let Some(dict) = dict_of(object).filter(|dict| dict.has_type(b"Page")) else {
+        let Some(dict) = own_dict(object).filter(|dict| typed(doc, dict, b"Page")) else {
             continue;
         };
         let mut pushed = Vec::new();
@@ -543,9 +566,9 @@ fn strays_pushed_down(
             let mut parent = dict.get(b"Parent");
             // As far up as a page tree goes, pdf-semantics' `PAGE_DEPTH`.
             for _ in 0..PAGE_DEPTH {
-                let read = parent.and_then(|parent| doc.dereference(parent));
+                let read = parent.and_then(|parent| followed(doc, parent));
                 let Some((holder, up)) = read else { break };
-                let Some(up) = dict_of(up) else { break };
+                let Some(up) = own_dict(up) else { break };
                 if let Some(written) = up.get(key.as_bytes()).filter(|written| reads(written)) {
                     if holder.is_some_and(|holder| nodes.contains(&holder)) {
                         pushed.push((key, written.clone()));
@@ -567,22 +590,29 @@ fn strays_pushed_down(
     }
 }
 
-/// What's named as a font file: by a font descriptor, which is an object of its
-/// own, or written in place in its font.
-fn font_files(bodies: &[(ObjectId, Body<'_>)]) -> HashSet<ObjectId> {
-    let mut files = HashSet::new();
-    for (_, body) in bodies {
-        let Value::Dict(dict) = body.object().value() else {
+/// What's placed after the rest of its section: each image ([`image`]), and
+/// each font file named by a font descriptor, which is an object of its own
+/// (and a body here), or written in place in its font: the object its chain
+/// of references ends at (7.3.10).
+fn late(doc: &Document, bodies: &[(ObjectId, Body<'_>)]) -> HashSet<ObjectId> {
+    let mut late = HashSet::new();
+    for (id, body) in bodies {
+        let object = body.object();
+        if image(doc, object) {
+            late.insert(*id);
+        }
+        let Value::Dict(dict) = object.value() else {
             continue;
         };
         let inner = dict.get(b"FontDescriptor").and_then(Object::as_dict);
         for holder in std::iter::once(dict).chain(inner) {
             for key in FONT_FILES {
-                files.extend(holder.get(key).and_then(Object::as_reference));
+                let file = holder.get(key).and_then(|file| followed(doc, file));
+                late.extend(file.and_then(|(file, _)| file));
             }
         }
     }
-    files
+    late
 }
 
 /// The tree's pages, by ISO's rules, where PDFium's read the same: each a page
@@ -650,10 +680,10 @@ fn kids_agree(doc: &Document, catalog: &Dict, table: &Pages<'_>) -> Result<(), E
         .into_iter()
         .collect();
     while let Some((kid, above)) = stack.pop() {
-        let Some((id, object)) = doc.dereference(kid) else {
+        let Some((id, object)) = followed(doc, kid) else {
             continue;
         };
-        let Some(dict) = dict_of(object) else {
+        let Some(dict) = own_dict(object) else {
             continue;
         };
         if id.is_some_and(|id| !seen.insert(id)) {
@@ -663,7 +693,7 @@ fn kids_agree(doc: &Document, catalog: &Dict, table: &Pages<'_>) -> Result<(), E
         for (slot, attribute) in held.iter_mut().zip(Inheritable::ALL) {
             let value = dict
                 .get(attribute.key().as_bytes())
-                .and_then(|value| doc.dereference(value));
+                .and_then(|value| followed(doc, value));
             if let Some((_, value)) = value.filter(|(_, value)| !value.is_null()) {
                 *slot = Some(value);
             }
@@ -762,10 +792,10 @@ fn nodes_taken_off(
     let mut seen = HashSet::new();
     let mut stack: Vec<&Object> = catalog.get(b"Pages").into_iter().collect();
     while let Some(node) = stack.pop() {
-        let Some((id, object)) = doc.dereference(node) else {
+        let Some((id, object)) = followed(doc, node) else {
             continue;
         };
-        let Some(dict) = dict_of(object) else {
+        let Some(dict) = own_dict(object) else {
             continue;
         };
         if !dict.has(b"Kids") {
@@ -794,8 +824,7 @@ fn nodes_taken_off(
     // What a page says is its parent is a node only if it holds kids, or says
     // so: a broken file's /Parent can name its /Resources.
     let node = |id: ObjectId| {
-        doc.get_dict(id)
-            .is_some_and(|dict| dict.has(b"Kids") || dict.has_type(b"Pages"))
+        dict_at(doc, id).is_some_and(|dict| dict.has(b"Kids") || typed(doc, dict, b"Pages"))
     };
     // A node met by /Kids can still have one above it that only its /Parent
     // names.
@@ -815,7 +844,7 @@ fn nodes_taken_off(
             continue;
         };
         let object = bodies[at].1.object();
-        let holds = dict_of(object).is_some_and(|dict| {
+        let holds = own_dict(object).is_some_and(|dict| {
             Inheritable::ALL
                 .iter()
                 .any(|a| dict.has(a.key().as_bytes()))
@@ -835,9 +864,10 @@ fn nodes_taken_off(
 
 /// What a page says of itself: its content streams and its thumbnail. It's told
 /// from the page's dictionary, its content streams the ones its `/Contents`
-/// names as a reader of the page takes them ([`pdf_content_streams::contents`]):
-/// a stream, or each element of an array that's one, a reference followed
-/// once. What `/Contents` names that's no stream is placed with the page as
+/// names as a reader of the page takes them by ISO 32000-2's rules, as the
+/// graph's page tree is read ([`pdf_content_streams::contents`]): a stream, or
+/// each element of an array that's one, through its chain of references
+/// (7.3.10). What `/Contents` names that's no stream is placed with the page as
 /// anything else it refers to is ([`page_references`]), and isn't its content.
 fn page_said(doc: &Document, id: ObjectId, dict: Option<&Dict>) -> Page {
     let mut page = Page::new(id);
@@ -850,7 +880,7 @@ fn page_said(doc: &Document, id: ObjectId, dict: Option<&Dict>) -> Page {
         // and so is a `/Contents` that doesn't: this lists what the file to
         // write holds of the page, and an object that doesn't read has no
         // body in it (`write::bodies`), so there's nothing of it to place.
-        let listed = pdf_content_streams::contents(doc, contents);
+        let listed = pdf_content_streams::contents(doc, contents, Rules::Iso);
         page.contents = listed
             .filter_map(|element| element.ok().flatten())
             .collect();
@@ -910,10 +940,11 @@ fn opens_at(
     action: &Object,
     budget: &mut Budget,
 ) -> Option<ObjectId> {
-    let (_, action) = doc.dereference(action)?;
-    let destination = match dict_of(action) {
+    let (_, action) = followed(doc, action)?;
+    let destination = match own_dict(action) {
         Some(dict) => {
-            let goes = dict.get(b"S").and_then(Object::as_name) == Some(&b"GoTo"[..]);
+            let kind = access::name_for_with(doc, dict, None, b"S", Rules::Iso, &mut ());
+            let goes = kind.ok().flatten() == Some(&b"GoTo"[..]);
             goes.then(|| dict.get(b"D")).flatten()?
         }
         None => action,
@@ -930,18 +961,18 @@ fn destination_page(
     destination: &Object,
     budget: &mut Budget,
 ) -> Option<ObjectId> {
-    let (_, destination) = doc.dereference(destination)?;
+    let (_, destination) = followed(doc, destination)?;
     let target = match destination.value() {
         Value::Array(array) => return array.first()?.as_reference(),
         Value::Name(name) => {
             let dests = catalog.get(b"Dests")?;
-            let dests = dict_of(doc.dereference(dests)?.1)?;
+            let dests = own_dict(followed(doc, dests)?.1)?;
             dests.get(name)?
         }
         Value::String(text, _) => {
             let wanted = text.as_bytes()?;
             let names = catalog.get(b"Names")?;
-            let names = dict_of(doc.dereference(names)?.1)?;
+            let names = own_dict(followed(doc, names)?.1)?;
             let mut walk = tree::names(doc, names.get(b"Dests")?, budget.take(), ());
             let found = (walk.by_ref())
                 .filter_map(Result::ok)
@@ -951,10 +982,10 @@ fn destination_page(
         }
         _ => return None,
     };
-    let (_, target) = doc.dereference(target)?;
-    let array = match dict_of(target) {
+    let (_, target) = followed(doc, target)?;
+    let array = match own_dict(target) {
         // A named destination may be a dictionary holding it (12.3.2.4).
-        Some(dict) => doc.dereference(dict.get(b"D")?)?.1,
+        Some(dict) => followed(doc, dict.get(b"D")?)?.1,
         None => target,
     };
     array.as_array()?.first()?.as_reference()
@@ -968,7 +999,7 @@ fn document_parts(doc: &Document, catalog: &Dict, nodes: &mut Vec<ObjectId>) {
     };
     let mut seen = HashSet::new();
     nodes.extend(root.as_reference());
-    let root = doc.dereference(root).and_then(|(_, root)| dict_of(root));
+    let root = followed(doc, root).and_then(|(_, root)| own_dict(root));
     let mut stack: Vec<&Object> = root
         .and_then(|root| root.get(b"DPartRootNode"))
         .into_iter()
@@ -980,7 +1011,7 @@ fn document_parts(doc: &Document, catalog: &Dict, nodes: &mut Vec<ObjectId>) {
             }
             nodes.push(id);
         }
-        let dict = doc.dereference(node).and_then(|(_, node)| dict_of(node));
+        let dict = followed(doc, node).and_then(|(_, node)| own_dict(node));
         if let Some(parts) = dict.and_then(|dict| dict.get(b"DParts")) {
             for run in array_of(doc, parts) {
                 stack.extend(array_of(doc, run).iter().rev());
@@ -1002,22 +1033,22 @@ fn outline_order(doc: &Document, outlines: &Object) -> Vec<ObjectId> {
     stack.extend(root.map(|id| (id, false)));
     if root.is_none() {
         // Written in place, its items are the outline's objects.
-        let items = dict_of(outlines).and_then(|dict| link(dict, b"First"));
+        let items = own_dict(outlines).and_then(|dict| link(dict, b"First"));
         stack.extend(items.map(|id| (id, false)));
     }
     while let Some((id, under_closed)) = stack.pop() {
         if !seen.insert(id) {
             continue;
         }
-        let Some(dict) = doc.get_dict(id) else {
+        let Some(dict) = dict_at(doc, id) else {
             continue;
         };
         match under_closed {
             true => hidden.push(id),
             false => shown.push(id),
         }
-        let count = dict.get(b"Count").and_then(|count| doc.dereference(count));
-        let count = count.and_then(|(_, count)| count.as_integer());
+        let count = access::i64_for_with(doc, dict, Some(id), b"Count", Rules::Iso, &mut ());
+        let count = count.ok().flatten();
         let closed = Some(id) != root && count.is_some_and(|count| count < 0);
         for key in [&b"Prev"[..], b"Last", b"Next"] {
             stack.extend(link(dict, key).map(|id| (id, under_closed)));
@@ -1037,11 +1068,11 @@ mod tests {
     use super::*;
 
     /// A page's content streams are the streams its `/Contents` names, as a
-    /// reader of the page takes them: a stream, or the elements of an array
-    /// that are streams, in order, a reference followed once. What's no
-    /// stream isn't listed: a dictionary, a reference to nothing, a
-    /// reference to a reference. Nor is an element that doesn't read,
-    /// whatever the reason, and the streams around it still are.
+    /// reader of the page takes them by ISO 32000-2's rules: a stream, or the
+    /// elements of an array that are streams, in order, each through its chain
+    /// of references (7.3.10). What's no stream isn't listed: a dictionary, a
+    /// reference to nothing, a loop of references. Nor is an element that
+    /// doesn't read, whatever the reason, and the streams around it still are.
     #[test]
     fn a_pages_content_streams_are_the_streams_its_contents_names() {
         let id = |number| ObjectId::new(number, 0);
@@ -1051,7 +1082,9 @@ mod tests {
         doc.set(id(5), stream());
         doc.set(id(6), dict! { "A" => 1 });
         doc.set(id(7), Object::reference(4));
-        let elements = [4, 6, 5, 99, 7, 4].map(Object::reference).to_vec();
+        doc.set(id(13), Object::reference(14));
+        doc.set(id(14), Object::reference(13));
+        let elements = [4, 6, 5, 99, 7, 13].map(Object::reference).to_vec();
         doc.set(id(8), elements.clone());
         let elsewhere = Unread::Elsewhere {
             offset: 9,
@@ -1071,9 +1104,10 @@ mod tests {
             said.contents
         };
         assert_eq!(said(Object::reference(4)), [id(4)]);
+        assert_eq!(said(Object::reference(7)), [id(4)]);
         assert_eq!(said(Object::from(elements)), [id(4), id(5), id(4)]);
         assert_eq!(said(Object::reference(8)), [id(4), id(5), id(4)]);
-        for none in [6, 7, 99, 9, 10] {
+        for none in [6, 13, 99, 9, 10] {
             assert_eq!(said(Object::reference(none)), [], "{none}");
         }
         assert_eq!(said(Object::null()), []);

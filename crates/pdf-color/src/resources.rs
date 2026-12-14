@@ -4,11 +4,12 @@
 use std::fmt;
 use std::iter::FusedIterator;
 
+use pdf_objects::access;
 use pdf_objects::limits::Budget;
 use pdf_objects::object::LastEntries;
-use pdf_objects::{Dict, Entry, Object, Resolve, Span, Unreadable, Value};
+use pdf_objects::{Dict, Entry, Object, Resolve, Rules, Span, Unreadable};
 
-use crate::count::{Counted, counted, look};
+use crate::count::{Counted, counted};
 
 /// A resources dictionary's named color spaces: its `/ColorSpace` dictionary.
 /// A key a reader of the file gave no bytes is no name: PDFium drops an empty
@@ -62,27 +63,14 @@ impl<'o> Named<'o> {
 }
 
 /// The dictionary `value` is, a stream's among them, through at most two
-/// references, as PDFium's accessor reads one: through more, or in a loop, it's
-/// none.
-fn dictionary<'o, R: Resolve<'o>>(
-    objects: &R,
+/// references, as PDFium's accessor reads one ([`access::dict_of_with`] under
+/// [`Rules::Pdfium`]): through more, or in a loop, it's none. It tells nothing.
+fn dictionary<'o>(
+    objects: &dyn Resolve<'o>,
     value: &'o Object,
 ) -> Result<Option<&'o Dict>, Unreadable> {
-    let mut object = value;
-    for _ in 0..2 {
-        let Some(id) = object.as_reference() else {
-            break;
-        };
-        let Some(next) = look(objects, id)? else {
-            return Ok(None);
-        };
-        object = next;
-    }
-    Ok(match object.value() {
-        Value::Dict(dict) => Some(dict),
-        Value::Stream(stream) => Some(&stream.dict),
-        _ => None,
-    })
+    let read = access::dict_of_with(objects, value, None, Rules::Pdfium, &mut ())?;
+    Ok(read.map(|(dict, _)| dict))
 }
 
 impl<'o> Spaces<'o> {
@@ -130,13 +118,14 @@ impl<'o> Spaces<'o> {
         let Some(resources) = resources else {
             return Ok(None);
         };
-        let Some(resources) = dictionary(&objects, resources)? else {
+        let objects: &dyn Resolve<'o> = &objects;
+        let Some(resources) = dictionary(objects, resources)? else {
             return Ok(None);
         };
         let Some(spaces) = resources.get(b"ColorSpace") else {
             return Ok(None);
         };
-        Ok(dictionary(&objects, spaces)?.map(|dict| Spaces { dict }))
+        Ok(dictionary(objects, spaces)?.map(|dict| Spaces { dict }))
     }
 
     /// Each name, a key written twice at its last entry, in order.

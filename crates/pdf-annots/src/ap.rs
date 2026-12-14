@@ -214,7 +214,7 @@ pub(crate) fn read_appearances<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 ) -> Result<Option<Appearances>, Error> {
     let state = reader
         .name_entry(dict, within, "AS")?
-        .map(Box::<[u8]>::from);
+        .map(|state| Box::<[u8]>::from(state.as_ref()));
     let Some((ap, ap_id)) = reader.dict_entry(dict, within, "AP")? else {
         return Ok(state.map(|s| Appearances {
             normal: None,
@@ -240,16 +240,17 @@ fn read_ap_slot<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     ap_id: Option<ObjectId>,
     key: &'static str,
 ) -> Result<Option<AppearanceEntry>, Error> {
-    let Some(raw) = ap.get(key.as_bytes()) else {
+    // A stream or a dictionary of them (ISO 32000-2, Table 170), so the
+    // entry is matched as the rules reach it: under PDFium's, one reference,
+    // as `GetDirectObjectFor` reads it (`as of chromium/8152`).
+    let Some(reached) = reader.entry(ap, ap_id, key)? else {
         return Ok(None);
     };
-    let Some((obj, id)) = reader.reached(raw, ap_id)? else {
-        return Ok(None);
-    };
+    let (obj, id) = (reached.object, reached.owner);
     match obj.value() {
         Value::Stream(_) => match id {
-            Some(stream_id) => Ok(Some(AppearanceEntry::Single(stream_id))),
-            None => {
+            Some(stream_id) if reached.hops > 0 => Ok(Some(AppearanceEntry::Single(stream_id))),
+            _ => {
                 reader.say(ap_id, obj.at(), Fault::WrongType { key });
                 Ok(None)
             }
@@ -257,19 +258,16 @@ fn read_ap_slot<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         Value::Dict(sub) => {
             let mut states = Vec::with_capacity(sub.len());
             for entry in sub.entries() {
-                let Some((s_obj, s_id)) = reader.reached(entry.value(), id)? else {
-                    continue;
-                };
-                if s_obj.as_stream().is_some()
-                    && let Some(stream_id) = s_id
-                {
+                // Each state's stream as `GetStreamFor` reads it.
+                if let Some(stream_id) = reader.stream_value(entry.value(), id, key)? {
                     states.push((Box::from(entry.key()), stream_id));
-                } else {
-                    reader.say(s_id, s_obj.at(), Fault::WrongType { key });
                 }
             }
             Ok(Some(AppearanceEntry::States(states)))
         }
+        // `null` is no entry; a reference PDFium's rules don't follow was
+        // told where it was reached.
+        Value::Null | Value::Ref(_) => Ok(None),
         _ => {
             reader.say(id, obj.at(), Fault::WrongType { key });
             Ok(None)

@@ -11,7 +11,7 @@ use std::collections::{BinaryHeap, HashSet};
 use pdf_content_streams::{Operand, Operation};
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
-use pdf_objects::{ObjectId, Resolve, Streams};
+use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams};
 
 use crate::phases::phase;
 use crate::predefined::{self, BfString, Collection};
@@ -137,8 +137,10 @@ pub(crate) enum Scheme {
 type CidRange = (u32, u32, (u32, u32));
 
 impl CidMap {
-    /// The CMap stream `id`, over the CMaps it uses: the stream its `/UseCMap`
-    /// names, followed while they're streams it hasn't read yet, at most
+    /// The CMap stream `written` refers to ([`Reader::stream_of`]), over the CMaps it
+    /// uses: the stream its `/UseCMap` names, by reference, through its chain of
+    /// references by either rules, as PDFium reads no `/UseCMap`, followed while
+    /// they're streams it hasn't read yet, at most
     /// [`CMAPS`](crate::CMAPS) of them, each decompressed within `budget` and lexed
     /// spending it; and the
     /// predefined CMap one names, by name or by `usecmap`. That's the standard's
@@ -148,28 +150,36 @@ impl CidMap {
     /// read, or one past the cap.
     pub(crate) fn read<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
         reader: &Reader<'_, O, S>,
-        id: ObjectId,
+        written: &'o Object,
         unknown: &mut bool,
         budget: &mut Budget,
     ) -> Result<CidMap, Error> {
         let mut chain = Vec::new();
         let mut seen = HashSet::new();
-        let mut next = Some(id);
+        let mut next = Some(written);
         let mut base = None;
         let cut = |id: ObjectId, unknown: &mut bool| {
             reader.tell(Some(id), None, Fault::UseCMap);
             *unknown = true;
         };
-        while let Some(id) = next.take() {
+        // The font's `/Encoding` by the reader's rules, each `/UseCMap` after it by
+        // ISO 32000-2's: PDFium has no getter for that key.
+        let mut rules = reader.rules;
+        while let Some(written) = next.take() {
+            // Each is a reference, which a stream is written as.
+            let Some(reference) = written.as_reference() else {
+                break;
+            };
+            let Some((id, stream)) = reader.stream_by(written, rules) else {
+                cut(reference, unknown);
+                break;
+            };
+            rules = Rules::Iso;
             // A chain back to a CMap it's read adds nothing.
             if !seen.insert(id) {
                 reader.tell(Some(id), None, Fault::UseCMap);
                 break;
             }
-            let Some((id, stream)) = reader.stream(id) else {
-                cut(id, unknown);
-                break;
-            };
             // A stream past the cap: the chain is ours to cut, not the file's fault.
             if chain.len() >= reader.caps.cmaps {
                 reader.tell(Some(id), None, Fault::TooManyCMaps);
@@ -183,7 +193,7 @@ impl CidMap {
             chain.push((id, data));
             if let Some(uses) = stream.dict.get(b"UseCMap") {
                 match (uses.as_reference(), uses.as_name()) {
-                    (Some(id), _) => next = Some(id),
+                    (Some(_), _) => next = Some(uses),
                     (_, Some(name)) => base = Some(name),
                     _ => {}
                 }

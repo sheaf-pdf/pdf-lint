@@ -445,6 +445,7 @@ def heights():
     d("h-box-elem-ref", b"/FontBBox [0 -100 1000 21 0 R] /Ascent 800 /Descent -200", {21: b"500"})
     d("h-box-elem-chain", b"/FontBBox [0 -100 1000 21 0 R] /Ascent 800 /Descent -200", {21: b"22 0 R", 22: b"500"})
     d("h-box-elem-dangling", b"/FontBBox [0 -100 1000 99 0 R] /Ascent 800 /Descent -200")
+    d("h-box-chain", b"/FontBBox 21 0 R /Ascent 800 /Descent -200", {21: b"22 0 R", 22: b"[0 -100 1000 500]"})
     # What the box's absence leaves to the face isn't asked: it's the system's.
 
 
@@ -849,6 +850,7 @@ def type3():
         ("t3-h-box-long", b"[0 -200 1000 800 1 1]", None),
         ("t3-h-box-true", b"[0 -200 1000 true]", None),
         ("t3-h-box-ref", b"23 0 R", {23: b"[0 -200 1000 800]"}),
+        ("t3-h-box-chain", b"23 0 R", {23: b"24 0 R", 24: b"[0 -200 1000 800]"}),
         ("t3-h-box-elem-ref", b"[0 -200 1000 23 0 R]", {23: b"800"}),
         ("t3-h-box-elem-chain", b"[0 -200 1000 23 0 R]", {23: b"24 0 R", 24: b"800"}),
     ]:

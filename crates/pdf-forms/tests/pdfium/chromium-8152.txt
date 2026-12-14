@@ -240,3 +240,37 @@ kind-xfa-needs-rendering-null	kind 3
 kind-xfa-needs-rendering-twice	kind 2
 kind-xfa-twice	kind 2
 kind-acroform-twice	kind 3
+kind-acroform-chained	kind 1
+kind-acroform-chained-three	kind 0
+kind-xfa-chained	kind 3
+kind-xfa-array-by-reference	kind 3
+kind-xfa-needs-rendering-chained	kind 3
+forms-type-by-reference	idx 0 type 5 flags 4096 name p.k
+forms-type-chained	idx 0 type 5 flags 4096 name p.k
+forms-type-chained-three	idx 0 type 0 flags 4096 name p.k
+forms-type-string	idx 0 type 5 flags 4096 name p.k
+forms-type-number	idx 0 type 0 flags 4096 name p.k
+forms-type-dangling	idx 0 type 6 flags 4096 name p.k value parent
+forms-flags-by-reference	idx 0 type 6 flags 8192 name p.k value parent
+forms-flags-chained	idx 0 type 6 flags 8192 name p.k value parent
+forms-flags-chained-three	idx 0 type 6 flags 0 name p.k value parent
+forms-flags-true	idx 0 type 6 flags 1 name p.k value parent
+forms-flags-name	idx 0 type 6 flags 0 name p.k value parent
+forms-flags-u32-max	idx 0 type 6 flags 4294967295 name p.k value parent
+forms-flags-past-32-bits	idx 0 type 6 flags 0 name p.k value parent
+forms-flags-dangling	idx 0 type 6 flags 4096 name p.k value parent
+forms-value-by-reference	idx 0 type 6 flags 4096 name p.k value own
+forms-value-chained	idx 0 type 6 flags 4096 name p.k value %
+forms-value-chained-three	idx 0 type 6 flags 4096 name p.k value %
+forms-name-by-reference	idx 0 type 6 flags 4096 name p.kid value parent
+forms-name-chained	idx 0 type 6 flags 4096 name p.kid value parent
+forms-name-a-name	idx 0 type 6 flags 4096 name p.kid value parent
+forms-name-a-number	idx 0 type 6 flags 4096 name p value parent
+forms-name-by-reference-a-name	idx 0 type 6 flags 4096 name p value parent
+forms-name-parent-by-reference	idx 0 type 6 flags 0 name p.k value parent
+forms-name-parent-chained	idx 0 type 6 flags 0 name k value parent
+forms-kids-by-reference	idx 0 type 6 flags 0 name p value parent
+forms-kids-chained	idx 0 type 6 flags 0 name p value parent
+forms-kids-element-chained	idx 0 type 6 flags 0 name p value parent
+forms-kids-a-dictionary	idx 0 type 6 flags 0 name p value parent
+forms-fields-chained	idx 0 type 6 flags 0 name f value v

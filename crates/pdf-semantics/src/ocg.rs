@@ -16,7 +16,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value,
 
 use crate::info::{Len, len};
 use crate::phases::phase;
-use crate::{Fault, OC_DEPTH, reached};
+use crate::{ByRef, Entries, Fault, OC_DEPTH, reached};
 
 /// Base visibility state of optional content groups in a configuration
 /// (`/BaseState`, ISO 32000-2 §8.11.4.3 Table 99).
@@ -1018,6 +1018,8 @@ fn ref_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok(out)
 }
 
+/// `key` as a text string, decoded ([`Entries::text`]: `GetUnicodeTextFor`
+/// by PDFium's rules); none where it's none, a value of another type told.
 fn text_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: &R,
     dict: &'o Dict,
@@ -1026,27 +1028,12 @@ fn text_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
     sink: &mut S,
 ) -> Result<Option<String>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
-        return Ok(None);
+    let mut read = Entries {
+        objects: ByRef(objects),
+        rules,
+        sink,
     };
-    let Some((obj, id)) = reached(objects, raw, within, sink)? else {
-        return Ok(None);
-    };
-    match obj.value() {
-        Value::String(Str::Bytes(bytes), _) => Ok(Some(text::decode_str(bytes, rules))),
-        Value::String(Str::Encrypted(_), _) => {
-            let oid = id.unwrap_or(ObjectId::new(0, 0));
-            Err(Unreadable::new(
-                oid,
-                Why::Locked,
-                format!("{oid} R holds /{key} as ciphertext: it takes a password"),
-            ))
-        }
-        _ => {
-            say(sink, id, obj.at(), Fault::OcWrongType { key });
-            Ok(None)
-        }
-    }
+    read.text(dict, within, key, Fault::OcWrongType { key })
 }
 
 fn say<S: Sink<Fault> + ?Sized>(

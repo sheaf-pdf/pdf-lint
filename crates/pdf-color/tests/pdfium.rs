@@ -14,6 +14,7 @@
 //! `/ColorSpace` dictionary of the resources its form has, or else what holds that
 //! form has, and if those resources have none, in its page's.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use pdf_color::{Space, Spaces, components, counted};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
-use pdf_objects::{Object, ObjectId, Resolve};
+use pdf_objects::{Object, ObjectId, Resolve, Unreadable};
 use pdf_structure::read::{Options, Reading};
 
 /// How a case's image begins, up to the name of its color space.
@@ -202,13 +203,33 @@ fn named_values<'o, R: Resolve<'o> + Copy>(objects: R) -> Vec<&'o Object> {
     values
 }
 
+/// A resolver that notes whether an object it gives is a reference: a chain of
+/// references, which [`Space::read`] follows (ISO 32000-2, 7.3.10) and PDFium's
+/// count doesn't.
+struct Chaining<'c, R> {
+    objects: R,
+    chained: &'c Cell<bool>,
+}
+
+impl<'o, R: Resolve<'o>> Resolve<'o> for Chaining<'_, R> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        let read = self.objects.resolve(id);
+        if let Ok(Some(object)) = &read
+            && object.as_reference().is_some()
+        {
+            self.chained.set(true);
+        }
+        read
+    }
+}
+
 /// The promise between the two readings, on every value the cases write: a space
-/// read with no fault told counts as [`components`] counts it, where it meets no
-/// cap, but for a Pattern space over more than 16; and what a sink wants never
-/// changes what's read.
+/// read with no fault told and through no chain of references counts as
+/// [`components`] counts it, where it meets no cap, but for a Pattern space over
+/// more than 16; and what a sink wants never changes what's read.
 #[test]
 fn a_space_with_no_fault_told_counts_as_it_counts() {
-    let (mut well_formed, mut told) = (0, 0);
+    let (mut well_formed, mut told, mut chains) = (0, 0, 0);
     for case in rows(&set().join("cases.tsv")) {
         let name = &case[0];
         let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
@@ -223,6 +244,17 @@ fn a_space_with_no_fault_told_counts_as_it_counts() {
                 told += 1;
                 continue;
             }
+            let chained = Cell::new(false);
+            let chaining = Chaining {
+                objects: &reading,
+                chained: &chained,
+            };
+            // A sink that wants faults, so the checks look up what they read.
+            let _ = Space::read(chaining, value, &mut budget(), &mut Vec::new());
+            if chained.get() {
+                chains += 1;
+                continue;
+            }
             well_formed += 1;
             let space = space.unwrap_or_else(|| panic!("{name}: none, with no fault told"));
             let over = matches!(space.base(), Some(under) if space.family().name() == "Pattern"
@@ -233,5 +265,8 @@ fn a_space_with_no_fault_told_counts_as_it_counts() {
             }
         }
     }
-    assert!(well_formed > 50 && told > 200, "{well_formed}, {told}");
+    assert!(
+        well_formed > 50 && told > 200 && chains > 0,
+        "{well_formed}, {told}, {chains}"
+    );
 }

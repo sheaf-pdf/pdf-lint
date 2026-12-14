@@ -7,11 +7,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use hayro_jbig2::{DecodeSettings, File, Globals, Page};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::{Data, Dict, Resolve, Streams, Why};
+use pdf_objects::{Data, Dict, Resolve, Rules, Streams, Why};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::header::{ImageCodec, check_dimensions};
+use crate::header::{ImageCodec, Reading, check_dimensions};
 use crate::limits::{charge, fits, past_stream};
 use crate::samples::SampleData;
 
@@ -35,6 +35,7 @@ pub(crate) fn decode_jbig2<'o, O, S>(
     parms: Option<&Dict>,
     dict_width: u32,
     dict_height: u32,
+    rules: Rules,
     budget: &mut Budget,
     place: Place,
     sink: &mut S,
@@ -46,7 +47,24 @@ where
     let globals_bytes: Option<Cow<'_, [u8]>> = match parms.and_then(|d| d.get(b"JBIG2Globals")) {
         None => None,
         Some(raw) => {
-            if let Some(id) = raw.as_reference() {
+            // The globals' stream reached as the rules reach a value: by PDFium's as
+            // `GetStreamFor` reaches it, through one reference; by ISO 32000-2's through its
+            // chain. None where it reaches no stream.
+            let reading = Reading {
+                objects,
+                rules,
+                place,
+            };
+            let stream_id = match raw.as_reference() {
+                Some(id) => reading
+                    .object(id, sink)?
+                    .filter(|(_, object)| object.as_stream().is_some())
+                    .map(|(id, _)| id),
+                None => None,
+            };
+            if raw.as_reference().is_some() && stream_id.is_none() {
+                None
+            } else if let Some(id) = stream_id {
                 // Within what's left of the budget's memory and its `stream_bytes`, past the one
                 // the budget runs out, and past the other the stream doesn't read, as a stream
                 // past a cap.

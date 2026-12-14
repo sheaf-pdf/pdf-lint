@@ -30,6 +30,20 @@ fn quoted() -> String {
     format!(r#"\u{{1b}}[2J\r\n\"\\\u{{202e}}{}…"#, "n".repeat(28))
 }
 
+/// What `access` says of an encrypted string under `key`, which it can't
+/// read without its password.
+fn locked_under(key: &[u8]) -> Unreadable {
+    let mut dict = crate::object::Dict::new();
+    let encrypted = Str::encrypted(SmallBytes::from_slice(b"cipher"));
+    dict.push(
+        key,
+        Object::new(crate::object::Value::String(encrypted, None)),
+    );
+    let nothing = std::collections::BTreeMap::<ObjectId, Object>::new();
+    let read = access::byte_string_for_with(&nothing, &dict, None, key, Rules::Iso, &mut ());
+    read.expect_err("an encrypted string is locked")
+}
+
 /// Each message that quotes the file, given [`WORD`], is one line, and
 /// quotes it escaped and cut: the parser's faults, borrowed and owned, and
 /// its errors; and the reasons a stream's filters aren't taken. So are the
@@ -87,6 +101,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Unfiltered::Key { key: filter },
     ];
     said.extend(unfiltered.iter().map(ToString::to_string));
+    said.push(locked_under(WORD).to_string());
     for words in &said {
         one_line(words);
         assert!(words.contains(&quoted()), "{words}");
@@ -221,6 +236,13 @@ fn each_debug_and_message_is_bounded() {
         owner: Some(id),
         hops: 1,
     };
+    // `access`' own errors: a string it can't read without its password, its
+    // key quoted; a chain past the cap.
+    let locked = locked_under(&long);
+    let past = u32::try_from(crate::limits::HOPS).unwrap() + 1;
+    let links = (1..=past).map(|n| (ObjectId::new(n, 0), Object::reference(n + 1)));
+    let links = std::collections::BTreeMap::from_iter(links);
+    let capped = access::follow(&links, &Object::reference(1)).unwrap_err();
     let base = std::collections::BTreeMap::from([(id, object.clone())]);
     let mut overlay = Overlay::new(&base, id.number);
     overlay.add(object.clone());
@@ -259,7 +281,14 @@ fn each_debug_and_message_is_bounded() {
             "access::Fault",
             format!("{:?}", access::Fault::Damaged { id }),
         ),
+        ("access::Fault", format!("{:?}", access::Fault::Loop { id })),
+        (
+            "access::FaultKind",
+            format!("{:?}", access::Fault::Loop { id }.kind()),
+        ),
         ("Unreadable", format!("{unreadable:?}")),
+        ("Unreadable", format!("{locked:?}")),
+        ("Unreadable", format!("{capped:?}")),
         (
             "serialize::Error",
             format!("{:?}", serialize::Error::Data { id: Some(id) }),
@@ -289,7 +318,10 @@ fn each_debug_and_message_is_bounded() {
         ("Unfiltered", unfiltered.to_string()),
         ("FilterChainError", chain_error.to_string()),
         ("access::Fault", access::Fault::Damaged { id }.to_string()),
+        ("access::Fault", access::Fault::Loop { id }.to_string()),
         ("Unreadable", unreadable.to_string()),
+        ("Unreadable", locked.to_string()),
+        ("Unreadable", capped.to_string()),
         (
             "serialize::Error",
             serialize::Error::Data { id: Some(id) }.to_string(),

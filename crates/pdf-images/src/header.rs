@@ -2,8 +2,11 @@
 
 pub use pdf_color::RenderingIntent;
 use pdf_color::{Family, PreparedSpace, Spaces};
-use pdf_objects::fault::{Place, Sink};
-use pdf_objects::{Dict, Object, ObjectId, Resolve};
+use std::borrow::Cow;
+
+use pdf_objects::fault::{Place, Sink, map_sink};
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, access};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -160,76 +163,190 @@ impl ImageMeta {
     }
 }
 
-/// Resolves an indirect reference one step (up to bounded hops) using `objects`.
-pub(crate) fn resolve_obj<'o, R: Resolve<'o>>(
-    objects: R,
-    obj: &'o Object,
-) -> Result<Option<&'o Object>, Error> {
-    let mut cur = obj;
-    for _ in 0..16 {
-        match cur.as_reference() {
-            Some(id) => match objects.resolve(id)? {
-                Some(target) => cur = target,
-                None => return Ok(None),
-            },
-            None => return Ok(Some(cur)),
-        }
+/// `access`' `fault` as the crate tells it, where it tells it: an object the file damaged as
+/// [`Fault::Damaged`], at the image's `place`. Every read of an image's dictionary tells
+/// `access`' faults through it.
+///
+/// The rest are told nothing: a reference to a reference, which PDFium's getters read as none,
+/// and a loop of references, which names no object, are each read as a reference to no object
+/// is; a value of another type than the read's, a number out of range and a stream read as a
+/// dictionary are read as the getter reads them, and where that's no value the reader tells its
+/// own fault of the entry where it has one ([`Fault::InvalidDecode`], [`Fault::InvalidMask`],
+/// [`Fault::InvalidMatte`]).
+pub(crate) fn told(place: Place, fault: access::Fault) -> Option<(Place, Fault)> {
+    match fault {
+        access::Fault::Damaged { id } => Some((place, Fault::Damaged { id })),
+        access::Fault::Chained { .. }
+        | access::Fault::Loop { .. }
+        | access::Fault::WrongType
+        | access::Fault::OutOfRange
+        | access::Fault::StreamAsDict => None,
+        // A kind `access` gains is told nowhere until it's placed above, which the test over
+        // every kind asks for.
+        _ => None,
     }
-    Ok(None)
 }
 
-pub(crate) fn read_int<'o, R: Resolve<'o>>(
-    objects: R,
-    dict: &Dict,
-    key: &[u8],
-) -> Result<Option<i64>, Error> {
-    let Some(raw) = dict.get(key) else {
-        return Ok(None);
-    };
-    if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.resolve(id)? else {
-            return Ok(None);
-        };
-        let Some(obj) = resolve_obj(objects, target)? else {
-            return Ok(None);
-        };
-        return Ok(obj_as_int(obj));
-    }
-    Ok(obj_as_int(raw))
+/// How an image's dictionary is read: its objects, through `pdf_objects::access`' accessors
+/// under `rules`, an object the file damaged none and told at the image's `place`
+/// ([`told`]), and one that doesn't read for the caller's reason the error it is, as the read
+/// triage has it ([`Unreadable::triage`]).
+///
+/// Under [`Rules::Pdfium`] each entry is read as PDFium's getter for it reads it (`CPDF_Image`,
+/// `CPDF_DIB`, its fax and DCT decoders'): through one reference, an integer as
+/// `GetIntegerFor` reads it, a number as `GetFloatAt`, a boolean written in place. Under
+/// [`Rules::Iso`] each is read as ISO 32000-2 has it, through its chain of references (7.3.10)
+/// as far as [`HOPS`](pdf_objects::limits::HOPS), and of the type it gives the key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reading<R> {
+    pub(crate) objects: R,
+    pub(crate) rules: Rules,
+    pub(crate) place: Place,
 }
 
-fn obj_as_int(obj: &Object) -> Option<i64> {
-    obj.as_integer().or_else(|| {
-        obj.as_number()
-            .filter(|v| v.is_finite() && v.fract() == 0.0)
-            .and_then(|v| {
-                if v >= i64::MIN as f64 && v < i64::MAX as f64 {
-                    Some(v as i64)
-                } else {
-                    None
-                }
-            })
-    })
-}
-
-pub(crate) fn read_bool<'o, R: Resolve<'o>>(
-    objects: R,
-    dict: &Dict,
-    key: &[u8],
-) -> Result<Option<bool>, Error> {
-    let Some(raw) = dict.get(key) else {
-        return Ok(None);
-    };
-    if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.resolve(id)? else {
-            return Ok(None);
-        };
-        let Some(obj) = resolve_obj(objects, target)? else {
-            return Ok(None);
-        };
-        return Ok(obj.as_bool());
+impl<'o, R: Resolve<'o> + Copy> Reading<R> {
+    /// What `read`, a read of `access`', gives, its faults told as the crate's ([`told`]).
+    fn read<T, S: Sink<Fault> + ?Sized>(
+        &self,
+        sink: &mut S,
+        read: impl FnOnce(R, &mut dyn Sink<access::Fault>) -> Result<T, Unreadable>,
+    ) -> Result<T, Error> {
+        let place = self.place;
+        let mut telling = map_sink(sink, |_, fault| told(place, fault));
+        Ok(read(self.objects, &mut telling)?)
     }
-    Ok(raw.as_bool())
+
+    /// Object `id`, as a reference to it is read, with the number of the object it is: by ISO
+    /// 32000-2's rules through the chain it begins, the last number followed; by PDFium's that
+    /// object, `id`.
+    pub(crate) fn object<S: Sink<Fault> + ?Sized>(
+        &self,
+        id: ObjectId,
+        sink: &mut S,
+    ) -> Result<Option<(ObjectId, &'o Object)>, Error> {
+        self.read(sink, |objects, sink| match self.rules {
+            Rules::Iso => Ok(access::follow_id_with(objects, id, sink)?
+                .map(|reached| (reached.owner.unwrap_or(id), reached.object))),
+            _ => Ok(
+                access::resolve_with(&objects, id, None, None, sink)?.map(|object| (id, object))
+            ),
+        })
+    }
+
+    /// `value` as the rules reach it: by ISO 32000-2's through its chain of references; by
+    /// PDFium's as `GetDirectObjectFor` reaches it, through one reference, one to a reference
+    /// none. Its object with the number of the object it's in.
+    pub(crate) fn reached<S: Sink<Fault> + ?Sized>(
+        &self,
+        value: &'o Object,
+        sink: &mut S,
+    ) -> Result<Option<access::Reached<'o>>, Error> {
+        self.read(sink, |objects, sink| match self.rules {
+            Rules::Iso => access::follow_non_null_with(objects, value, None, sink),
+            _ => access::direct_with(objects, value, None, sink),
+        })
+    }
+
+    /// [`Reading::reached`]'s object alone.
+    pub(crate) fn value<S: Sink<Fault> + ?Sized>(
+        &self,
+        value: &'o Object,
+        sink: &mut S,
+    ) -> Result<Option<&'o Object>, Error> {
+        Ok(self.reached(value, sink)?.map(|reached| reached.object))
+    }
+
+    /// `dict`'s `key` as an integer, none where it has no such key: by PDFium's rules as
+    /// `GetIntegerFor` reads it ([`access::integer_of_with`]), a real cut toward 0 and what's no
+    /// number 0; by ISO 32000-2's an integer through its chain, none for anything else.
+    pub(crate) fn integer<S: Sink<Fault> + ?Sized>(
+        &self,
+        dict: &Dict,
+        key: &[u8],
+        sink: &mut S,
+    ) -> Result<Option<i64>, Error> {
+        let Some(value) = dict.get(key) else {
+            return Ok(None);
+        };
+        self.read(sink, |objects, sink| {
+            access::i64_of_with(objects, value, None, self.rules, sink)
+        })
+    }
+
+    /// `dict`'s `key` as a boolean ([`access::bool_of_with`]): by PDFium's rules as
+    /// `GetBooleanFor` reads it, one written in place; by ISO 32000-2's through its chain. None
+    /// for anything else, and where it has no such key.
+    pub(crate) fn boolean<S: Sink<Fault> + ?Sized>(
+        &self,
+        dict: &Dict,
+        key: &[u8],
+        sink: &mut S,
+    ) -> Result<Option<bool>, Error> {
+        let Some(value) = dict.get(key) else {
+            return Ok(None);
+        };
+        self.read(sink, |objects, sink| {
+            access::bool_of_with(objects, value, None, self.rules, sink)
+        })
+    }
+
+    /// `value` as a number: by PDFium's rules as `GetFloatAt` reads an array's element
+    /// ([`access::f32_of_with`]), 0 for what's no number; by ISO 32000-2's a number through its
+    /// chain ([`access::number_of_with`]), none for anything else.
+    pub(crate) fn number<S: Sink<Fault> + ?Sized>(
+        &self,
+        value: &Object,
+        sink: &mut S,
+    ) -> Result<Option<f64>, Error> {
+        self.read(sink, |objects, sink| match self.rules {
+            Rules::Iso => access::number_of_with(objects, value, None, Rules::Iso, sink),
+            rules => Ok(access::f32_of_with(objects, value, None, rules, sink)?.map(f64::from)),
+        })
+    }
+
+    /// `value` as an integer: by PDFium's rules as `GetIntegerAt` reads an array's element
+    /// ([`access::i64_of_with`]), what's no number 0; by ISO 32000-2's an integer through its
+    /// chain, none for anything else.
+    pub(crate) fn integer_of<S: Sink<Fault> + ?Sized>(
+        &self,
+        value: &Object,
+        sink: &mut S,
+    ) -> Result<Option<i64>, Error> {
+        self.read(sink, |objects, sink| {
+            access::i64_of_with(objects, value, None, self.rules, sink)
+        })
+    }
+
+    /// `dict`'s `/Subtype` as the rules read it: by PDFium's as `GetByteStringFor` reads it, a
+    /// name's or a string's bytes; by ISO 32000-2's a name through its chain.
+    pub(crate) fn subtype<S: Sink<Fault> + ?Sized>(
+        &self,
+        dict: &'o Dict,
+        sink: &mut S,
+    ) -> Result<Option<Cow<'o, [u8]>>, Error> {
+        self.read(sink, |objects, sink| match self.rules {
+            Rules::Iso => {
+                Ok(
+                    access::name_for_with(objects, dict, None, b"Subtype", Rules::Iso, sink)?
+                        .map(Cow::Borrowed),
+                )
+            }
+            rules => access::byte_string_for_with(objects, dict, None, b"Subtype", rules, sink),
+        })
+    }
+
+    /// `dict`'s `key` as a name read as ISO 32000-2 reads one, through its chain of references,
+    /// by either rules: for a key PDFium never reads (an image's `/Intent`).
+    pub(crate) fn unread_name<S: Sink<Fault> + ?Sized>(
+        &self,
+        dict: &'o Dict,
+        key: &[u8],
+        sink: &mut S,
+    ) -> Result<Option<&'o [u8]>, Error> {
+        self.read(sink, |objects, sink| {
+            access::name_for_with(objects, dict, None, key, Rules::Iso, sink)
+        })
+    }
 }
 
 /// The pixels of a `width × height` image, refusing a side of `0`: what its buffers come to is
@@ -241,16 +358,18 @@ pub(crate) fn check_dimensions(width: u32, height: u32) -> Result<u64, Error> {
     Ok(u64::from(width) * u64::from(height))
 }
 
-/// Resolves a `/ColorSpace` entry from an image dictionary or `/Resources/ColorSpace`.
-pub(crate) fn lookup_color_space_object<'o, R: Resolve<'o> + Copy>(
-    objects: R,
+/// Resolves a `/ColorSpace` entry from an image dictionary or `/Resources/ColorSpace`, each
+/// reached as `reading` reaches a value.
+pub(crate) fn lookup_color_space_object<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
+    reading: &Reading<R>,
     dict: &'o Dict,
     spaces: Option<Spaces<'o>>,
+    sink: &mut S,
 ) -> Result<Option<&'o Object>, Error> {
     let Some(raw) = dict.get(b"ColorSpace") else {
         return Ok(None);
     };
-    let Some(cs_obj) = resolve_obj(objects, raw)? else {
+    let Some(cs_obj) = reading.value(raw, sink)? else {
         return Ok(None);
     };
     if let Some(name) = cs_obj.as_name()
@@ -260,7 +379,7 @@ pub(crate) fn lookup_color_space_object<'o, R: Resolve<'o> + Copy>(
         )
         && let Some(named) = spaces.and_then(|s| s.get(name))
     {
-        return resolve_obj(objects, named.value);
+        return reading.value(named.value, sink);
     }
     Ok(Some(cs_obj))
 }
@@ -277,9 +396,11 @@ fn value_place(place: Option<Place>, value: &Object) -> Place {
 }
 
 /// Parses `/Decode` into `components` `(d_min, d_max)` pairs, falling back to `default_decode` and
-/// reporting [`Fault::InvalidDecode`] if `/Decode` is present and malformed.
+/// reporting [`Fault::InvalidDecode`] if `/Decode` is present and malformed: no array as `reading`
+/// reaches one, one of another length than `2 * components`, or an element that's no finite
+/// number as it reads one ([`Reading::number`]).
 pub(crate) fn parse_decode<'o, R, S>(
-    objects: R,
+    reading: &Reading<R>,
     dict: &'o Dict,
     components: u8,
     default_decode: Vec<(f64, f64)>,
@@ -297,7 +418,7 @@ where
     let emit_fault = |sink: &mut S| {
         sink.fault(fault_place, Fault::InvalidDecode);
     };
-    let Some(obj) = resolve_obj(objects, raw)? else {
+    let Some(obj) = reading.value(raw, sink)? else {
         emit_fault(sink);
         return Ok(default_decode);
     };
@@ -312,8 +433,8 @@ where
     }
     let mut pairs = Vec::with_capacity(usize::from(components));
     for [lo_obj, hi_obj] in arr.as_chunks::<2>().0 {
-        let lo = resolve_obj(objects, lo_obj)?.and_then(Object::as_number);
-        let hi = resolve_obj(objects, hi_obj)?.and_then(Object::as_number);
+        let lo = reading.number(lo_obj, sink)?;
+        let hi = reading.number(hi_obj, sink)?;
         match (lo, hi) {
             (Some(a), Some(b)) if a.is_finite() && b.is_finite() => pairs.push((a, b)),
             _ => {
@@ -325,9 +446,11 @@ where
     Ok(pairs)
 }
 
-/// Parses `/Mask` on an image dictionary into [`MaskSpec`].
+/// Parses `/Mask` on an image dictionary into [`MaskSpec`], reached as `reading` reaches a
+/// value: a stream the mask's, by its own number; an array a color key.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_mask<'o, R, S>(
-    objects: R,
+    reading: &Reading<R>,
     dict: &'o Dict,
     components: u8,
     bpc: u8,
@@ -347,29 +470,27 @@ where
         sink.fault(fault_place, Fault::InvalidMask);
         return Ok(MaskSpec::None);
     }
-    if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.resolve(id)? else {
-            sink.fault(fault_place, Fault::InvalidMask);
-            return Ok(MaskSpec::None);
-        };
-        if target.as_stream().is_some() {
-            return Ok(MaskSpec::Stencil(id));
-        }
-        if let Some(arr) = target.as_array() {
-            return parse_color_key(objects, arr, components, bpc, fault_place, sink);
-        }
+    let Some(reached) = reading.reached(raw, sink)? else {
         sink.fault(fault_place, Fault::InvalidMask);
         return Ok(MaskSpec::None);
+    };
+    if reached.object.as_stream().is_some()
+        && reached.hops > 0
+        && let Some(id) = reached.owner
+    {
+        return Ok(MaskSpec::Stencil(id));
     }
-    if let Some(arr) = raw.as_array() {
-        return parse_color_key(objects, arr, components, bpc, fault_place, sink);
+    if let Some(arr) = reached.object.as_array() {
+        return parse_color_key(reading, arr, components, bpc, fault_place, sink);
     }
     sink.fault(fault_place, Fault::InvalidMask);
     Ok(MaskSpec::None)
 }
 
+/// A color-key mask's ranges, each element an integer as `reading` reads one
+/// ([`Reading::integer_of`]).
 fn parse_color_key<'o, R, S>(
-    objects: R,
+    reading: &Reading<R>,
     arr: &'o [Object],
     components: u8,
     bpc: u8,
@@ -392,8 +513,8 @@ where
     };
     let mut ranges = Vec::with_capacity(usize::from(components));
     for [lo_obj, hi_obj] in arr[..needed].as_chunks::<2>().0 {
-        let lo = resolve_obj(objects, lo_obj)?.and_then(Object::as_integer);
-        let hi = resolve_obj(objects, hi_obj)?.and_then(Object::as_integer);
+        let lo = reading.integer_of(lo_obj, sink)?;
+        let hi = reading.integer_of(hi_obj, sink)?;
         let (Some(lo), Some(hi)) = (lo, hi) else {
             sink.fault(place, Fault::InvalidMask);
             return Ok(MaskSpec::None);
@@ -410,4 +531,40 @@ where
         ranges.push((lo_clamped, hi_clamped));
     }
     Ok(MaskSpec::ColorKey(ranges))
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_objects::ObjectId;
+    use pdf_objects::access::{self, FaultKind};
+    use pdf_objects::fault::Place;
+
+    use super::told;
+    use crate::Fault;
+
+    /// Of `access`' faults only an object the file damaged is told, as the crate's own, at the
+    /// image; each kind is placed.
+    #[test]
+    fn every_kind_of_access_fault_is_told_as_the_crates() {
+        let (id, place) = (
+            ObjectId::new(7, 0),
+            Place::new(Some(ObjectId::new(4, 0)), None),
+        );
+        for &kind in FaultKind::ALL {
+            let (fault, said) = match kind {
+                FaultKind::Damaged => (
+                    access::Fault::Damaged { id },
+                    Some((place, Fault::Damaged { id })),
+                ),
+                FaultKind::Chained => (access::Fault::Chained { id }, None),
+                FaultKind::Loop => (access::Fault::Loop { id }, None),
+                FaultKind::WrongType => (access::Fault::WrongType, None),
+                FaultKind::OutOfRange => (access::Fault::OutOfRange, None),
+                FaultKind::StreamAsDict => (access::Fault::StreamAsDict, None),
+                _ => panic!("{kind:?}: a kind of access' faults placed nowhere"),
+            };
+            assert_eq!(fault.kind(), kind);
+            assert_eq!(told(place, fault), said, "{kind:?}");
+        }
+    }
 }

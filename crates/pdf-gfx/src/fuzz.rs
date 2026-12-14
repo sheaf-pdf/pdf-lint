@@ -992,7 +992,9 @@ where
         };
         let mut join = Join::new(&BOUNDS);
         if let Some(contents) = page_dict.get(b"Contents")
-            && join.push_contents(streams, contents).is_err()
+            && join
+                .push_contents(streams, contents, Rules::Pdfium)
+                .is_err()
         {
             continue;
         }

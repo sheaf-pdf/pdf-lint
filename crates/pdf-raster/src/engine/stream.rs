@@ -276,7 +276,7 @@ impl StreamState {
 
                 let is_group = form_use.group.is_some();
                 if let Some(ref grp) = form_use.group
-                    && approximates_group(objects, grp)?
+                    && approximates_group(objects, grp, ctx.opts.rules)?
                 {
                     sink.fault(
                         Place::new(Some(form_use.form), None),

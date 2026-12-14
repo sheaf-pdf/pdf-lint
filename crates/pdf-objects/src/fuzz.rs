@@ -3,8 +3,9 @@
 //! Compiled only under `#[cfg(any(test, fuzzing))]`. Exercises every input under both
 //! [`Rules::Iso`] and [`Rules::Pdfium`], checks side-by-side lexical/decoding equivalence prior to
 //! the first rule divergence, verifies resource limits and streaming windows, round-trips
-//! parsed values through plain, encrypted ([`Toy`]), mutated, and renumbered serialization, and
-//! puts them in an [`Overlay`] over a map that holds them ([`overlaid`]).
+//! parsed values through plain, encrypted ([`Toy`]), mutated, and renumbered serialization,
+//! puts them in an [`Overlay`] over a map that holds them ([`overlaid`]), and reads their
+//! dictionaries through every one of [`access`]' readers under both rules ([`accessed`]).
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -13,7 +14,8 @@ use std::collections::BTreeMap;
 use pdf_tokenizer::decode::{self, NumberError, pdfium};
 use pdf_tokenizer::{Kind, Pdfium, Rules, Token, Tokenizer};
 
-use crate::Resolve;
+use crate::access::{self, Reached};
+use crate::limits::HOPS;
 use crate::object::{
     Data, Dict, Entry, Form, Name, Object, ObjectId, SmallBytes, Span, Str, Stream, Value,
 };
@@ -21,6 +23,7 @@ use crate::parse::{Body, Error, ErrorKind, Fault, Limits, OwnedFault, Parser, Si
 use crate::serialize::{self, Encrypt, Renumber};
 use crate::store::{ObjectStore, Overlay, Stored};
 use crate::text::{self, Encoding};
+use crate::{Resolve, Unreadable, Why};
 
 /// Sink recording `(Span, Display)` pairs for every emitted parser fault, each fault's words
 /// checked to be one line ([`one_line`]).
@@ -220,6 +223,7 @@ fn promised(input: &[u8], how: How) -> (Read, Kept) {
             assert!(object.eq_value(&object));
             rewrite(input, how, &object);
             overlaid(&object, how.seed);
+            accessed(&object, how.seed);
         }
         Err(error) => {
             let words = error.to_string();
@@ -1080,6 +1084,245 @@ pub fn overlaid(object: &Object, seed: u16) {
     assert_eq!(base, before, "the base is untouched");
 }
 
+/// The objects [`accessed`] reads through: `object`, and for each reference in it an object of a
+/// kind `seed` picks, or none, or one that doesn't read.
+struct Reads {
+    objects: BTreeMap<ObjectId, Object>,
+    unread: BTreeMap<ObjectId, Why>,
+}
+
+impl<'o> Resolve<'o> for &'o Reads {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        match self.unread.get(&id) {
+            Some(&why) => Err(Unreadable::new(id, why, "it doesn't read")),
+            None => Ok(self.objects.get(&id)),
+        }
+    }
+}
+
+/// How many of an object's dictionaries, and of each one's keys, [`accessed`] reads.
+const ACCESSED: usize = 8;
+
+/// The numbers a chain [`accessed`] makes is given, past any a file's object names.
+const CHAINED: u32 = u32::MAX - 4096;
+
+/// What [`access`] promises of every dictionary `object` holds (the first [`ACCESSED`], each by
+/// its first [`ACCESSED`] keys and one it doesn't hold), read through objects that hold it at a
+/// number `seed` gives, each reference in it given an object of a kind `seed` picks (the object,
+/// a reference to the reference, a chain to the object as long as `seed` makes it, one past
+/// [`HOPS`] among them, a loop of references as long as `seed` makes it, an object the file
+/// damaged, one behind a password, none, a number), under both rules: no panic; the same answer
+/// told to a sink as to `&mut ()`; each fault and error one line; what's reached no reference,
+/// through no more than [`HOPS`] references, and through one at most by PDFium's rules where its
+/// getters follow one; a loop, however long, none and a loop told, never the cap;
+/// an integer and a number always some by PDFium's rules; and an array of numbers exactly as long
+/// as asked.
+pub fn accessed(object: &Object, seed: u16) {
+    let at = ObjectId::new(u32::from(seed).max(1), 0);
+    let mut reads = Reads {
+        objects: BTreeMap::from([(at, object.clone())]),
+        unread: BTreeMap::new(),
+    };
+    let mut found = Vec::new();
+    references(object, &mut found);
+    let mut next = CHAINED;
+    let mut looped = Vec::new();
+    for (i, &id) in found.iter().enumerate().take(64) {
+        if id == at || reads.objects.contains_key(&id) || reads.unread.contains_key(&id) {
+            continue;
+        }
+        let pick = (usize::from(seed) + i) % 8;
+        let made = match pick {
+            0 => Some(Object::from(at)),
+            1 => Some(Object::from(id)),
+            2 => {
+                // A chain to the object, as long as the seed makes it: past `HOPS` from 32 on.
+                let long = (usize::from(seed) % 40) as u32;
+                let mut from = id;
+                for _ in 0..long {
+                    reads
+                        .objects
+                        .insert(from, Object::from(ObjectId::new(next, 0)));
+                    from = ObjectId::new(next, 0);
+                    next = next.wrapping_add(1);
+                }
+                reads.objects.insert(from, Object::from(at));
+                None
+            }
+            3 => {
+                reads.unread.insert(id, Why::Damaged);
+                None
+            }
+            4 => {
+                reads.unread.insert(id, Why::Locked);
+                None
+            }
+            5 => Some(Object::from(i64::from(seed) - 7)),
+            6 => {
+                // A loop of references back to the reference, as long as the seed makes it:
+                // past `HOPS` from 32 on.
+                let long = (usize::from(seed) % 80) as u32;
+                let mut from = id;
+                for _ in 0..long {
+                    reads
+                        .objects
+                        .insert(from, Object::from(ObjectId::new(next, 0)));
+                    from = ObjectId::new(next, 0);
+                    next = next.wrapping_add(1);
+                }
+                reads.objects.insert(from, Object::from(id));
+                looped.push(id);
+                None
+            }
+            _ => None,
+        };
+        if let Some(made) = made {
+            reads.objects.insert(id, made);
+        }
+    }
+    let reads = &reads;
+
+    let mut dicts: Vec<(&Dict, Option<ObjectId>)> = Vec::new();
+    let mut stack = vec![object];
+    while let Some(o) = stack.pop() {
+        if dicts.len() >= ACCESSED {
+            break;
+        }
+        match o.value() {
+            Value::Dict(d) => {
+                dicts.push((d, Some(at)));
+                stack.extend(d.entries().iter().map(Entry::value));
+            }
+            Value::Stream(st) => {
+                dicts.push((&st.dict, Some(at)));
+                stack.extend(st.dict.entries().iter().map(Entry::value));
+            }
+            Value::Array(a) => stack.extend(a.iter().take(ACCESSED)),
+            _ => {}
+        }
+    }
+    for (dict, within) in dicts {
+        let keys = dict.iter().take(ACCESSED).map(|(key, _)| key);
+        for key in keys.chain([&b"Absent"[..]]) {
+            for rules in [Rules::Iso, Rules::Pdfium] {
+                read_entry(reads, dict, within, key, rules);
+            }
+        }
+        for (_, value) in dict.iter().take(ACCESSED) {
+            for rules in [Rules::Iso, Rules::Pdfium] {
+                read_value(reads, value, within, rules);
+            }
+        }
+    }
+    for &id in found.iter().take(ACCESSED) {
+        alike(|sink| access::resolve_with(&reads, id, Some(at), None, sink));
+        let reached = told_alike(|sink| access::follow_id_with(reads, id, sink));
+        reached_within(reached, HOPS);
+    }
+    // A loop, however far past `HOPS` it's met again, names no object: none, and a loop told,
+    // never the cap.
+    for &id in looped.iter().take(ACCESSED) {
+        let mut faults: Vec<(crate::fault::Place, access::Fault)> = Vec::new();
+        let reached = access::follow_id_with(reads, id, &mut faults);
+        assert!(matches!(reached, Ok(None)), "{id} on a loop: {reached:?}");
+        let told = faults.iter().map(|(_, fault)| fault.kind());
+        assert!(
+            told.eq([access::FaultKind::Loop]),
+            "{id} on a loop: {faults:?}"
+        );
+    }
+}
+
+/// `read` told to a sink and to `&mut ()`: the same answer, each fault and an error one line.
+fn told_alike<T: PartialEq + std::fmt::Debug>(
+    read: impl Fn(&mut dyn crate::fault::Sink<access::Fault>) -> Result<T, Unreadable>,
+) -> Result<T, Unreadable> {
+    let mut faults: Vec<(crate::fault::Place, access::Fault)> = Vec::new();
+    let told = read(&mut faults);
+    assert_eq!(told, read(&mut ()), "the same answer told to a sink as not");
+    for (_, fault) in &faults {
+        one_line(&fault.to_string());
+        assert!(access::FaultKind::ALL.contains(&fault.kind()));
+    }
+    if let Err(unreadable) = &told {
+        one_line(&unreadable.to_string());
+    }
+    told
+}
+
+/// [`told_alike`], its answer checked there alone.
+fn alike<T: PartialEq + std::fmt::Debug>(
+    read: impl Fn(&mut dyn crate::fault::Sink<access::Fault>) -> Result<T, Unreadable>,
+) {
+    let _ = told_alike(read);
+}
+
+/// What's reached is no reference, through `hops` references at most; a chain past them is
+/// [`Why::Capped`], or another reason the objects give.
+fn reached_within(reached: Result<Option<Reached<'_>>, Unreadable>, hops: usize) {
+    match reached {
+        Ok(Some(reached)) => {
+            assert!(reached.object.as_reference().is_none(), "{reached:?}");
+            assert!(reached.hops <= hops, "{reached:?} past {hops}");
+        }
+        Ok(None) => {}
+        Err(unreadable) => assert!(
+            matches!(unreadable.why, Why::Capped | Why::Locked),
+            "{unreadable:?}"
+        ),
+    }
+}
+
+/// Each of [`access`]' readers of `dict`'s entry `key`, in the object `within`, by `rules`.
+fn read_entry(reads: &Reads, dict: &Dict, within: Option<ObjectId>, key: &[u8], rules: Rules) {
+    let pdfium = rules == Rules::Pdfium;
+    let reached = told_alike(|sink| access::entry_for_with(reads, dict, within, key, rules, sink));
+    if pdfium && let Ok(Some(reached)) = reached {
+        assert!(reached.hops <= 1, "{reached:?}");
+    }
+    let n = told_alike(|s| access::integer_for_with(reads, dict, within, key, -7, rules, s));
+    if pdfium {
+        assert!(n.is_ok() || n.is_err_and(|u| u.why == Why::Locked));
+    }
+    alike(|s| access::i64_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::number_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::f32_for_with(reads, dict, within, key, -7.0, rules, s));
+    alike(|s| access::bool_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::name_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::byte_string_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::string_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::dict_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::array_for_with(reads, dict, within, key, rules, s));
+    alike(|s| access::numbers_for_with::<4, _, _>(reads, dict, within, key, rules, s));
+    alike(|s| access::numbers_for_with::<6, _, _>(reads, dict, within, key, rules, s));
+}
+
+/// Each of [`access`]' readers of `value`, in the object `within`, by `rules`.
+fn read_value(reads: &Reads, value: &Object, within: Option<ObjectId>, rules: Rules) {
+    let pdfium = rules == Rules::Pdfium;
+    let reached = told_alike(|s| access::follow_with(reads, value, within, s));
+    reached_within(reached, HOPS);
+    alike(|s| access::follow_non_null_with(reads, value, within, s));
+    let direct = told_alike(|s| access::direct_with(reads, value, within, s));
+    reached_within(direct, 1);
+    let n = told_alike(|s| access::integer_of_with(reads, value, within, rules, s));
+    let f = told_alike(|s| access::f32_of_with(reads, value, within, rules, s));
+    if pdfium {
+        assert!(n.is_err() || n.is_ok_and(|n| n.is_some()));
+        assert!(f.is_err() || f.is_ok_and(|f| f.is_some()));
+    }
+    alike(|s| access::i64_of_with(reads, value, within, rules, s));
+    alike(|s| access::number_of_with(reads, value, within, rules, s));
+    alike(|s| access::bool_of_with(reads, value, within, rules, s));
+    alike(|s| access::name_of_with(reads, value, within, rules, s));
+    alike(|s| access::byte_string_of_with(reads, value, within, rules, s));
+    alike(|s| access::string_of_with(reads, value, within, rules, s));
+    alike(|s| access::dict_of_with(reads, value, within, rules, s));
+    alike(|s| access::array_of_with(reads, value, within, rules, s));
+    alike(|s| access::stream_of_with(reads, value, within, rules, s));
+    alike(|s| access::numbers_of_with::<4, _, _>(reads, value, within, rules, s));
+}
+
 /// Deterministic reference-renumbering function derived from `seed`.
 pub fn renumbering(seed: u16) -> impl Fn(ObjectId) -> Option<ObjectId> {
     move |id: ObjectId| match seed {
@@ -1534,7 +1777,9 @@ fn placed(input: &[u8], o: &Object, outer: Span, how: How) {
 
 #[cfg(test)]
 mod tests {
-    use super::{every_window, parse, texts};
+    use super::{accessed, every_window, parse, texts};
+    use crate::parse::Parser;
+    use pdf_tokenizer::Rules;
 
     const FRAGMENTS: &[&[u8]] = &[
         b"1 0 obj",
@@ -1800,6 +2045,27 @@ mod tests {
         ];
         for (how, input) in seeds {
             parse(&[how, input].concat());
+        }
+    }
+
+    /// Every class of value in a dictionary, each reference given each kind of object (a chain
+    /// past `HOPS` among them, from a seed of 32 on), read through every accessor.
+    #[test]
+    fn dictionaries_read_through_every_accessor_keep_every_promise() {
+        const WRITTEN: &[&[u8]] = &[
+            b"<< /I 7 /R 2.5 /B true /N /Name /S (text) /H <FEFF0041> /A [1 2 3 4] \
+              /A6 [1 0 0 1 2 3] /D << /K 1 >> /Z null /U 3000000000 /Big 99999999999999999999999999999999999999999.5 >>",
+            b"<< /I 1 0 R /R 2 0 R /B 3 0 R /N 4 0 R /S 5 0 R /A [6 0 R 7 0 R 8 0 R 9 0 R] \
+              /D 10 0 R /K 11 0 R /Kids [12 0 R 13 0 R] >>",
+            b"<< /Length 0 /Filter 1 0 R /DecodeParms << /Predictor 2 0 R >> >>\nstream\n\nendstream",
+            b"[<< /Rect [0 0 1 0 R] >> << /Rect 2 0 R /F 3 0 R /Border [0 0 4 0 R] >>]",
+        ];
+        for written in WRITTEN {
+            let object = Parser::at(written, 0).rules(Rules::Pdfium).value(&mut ());
+            let object = object.expect("the case parses");
+            for seed in [0, 1, 2, 3, 4, 5, 6, 7, 32, 33, 38, 39, 72, 100] {
+                accessed(&object, seed);
+            }
         }
     }
 

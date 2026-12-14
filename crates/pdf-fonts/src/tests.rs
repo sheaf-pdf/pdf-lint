@@ -233,7 +233,13 @@ fn each_character_s_code_reads_back_as_it() {
 fn a_standard_14_font_s_codes_read_back_as_its_text() {
     for font in Std14::ALL {
         let dict = font.dict();
-        let read = Font::read(crate::fonts::NoObjects, &dict, &mut bytes(0), &mut ());
+        let read = Font::read(
+            crate::fonts::NoObjects,
+            &dict,
+            pdf_objects::Rules::Pdfium,
+            &mut bytes(0),
+            &mut (),
+        );
         let read = read.unwrap();
         let encoding = font.written_in();
         let mut all = String::new();
@@ -888,7 +894,14 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
     };
     let mut faults = Vec::new();
     let mut budget = bytes(1 << 20);
-    let t0 = Font::read(streams, &t0_dict, &mut budget, &mut faults).unwrap();
+    let t0 = Font::read(
+        streams,
+        &t0_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut faults,
+    )
+    .unwrap();
     assert!(faults.is_empty(), "unexpected faults: {faults:?}");
     assert!(!t0.style().bold, "subset tag ABBOLD+ must not trigger bold");
     assert!(
@@ -906,7 +919,14 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
         "LastChar" => 32,
         "Widths" => vec![Object::from(500)],
     };
-    let monotype = Font::read(streams, &monotype_dict, &mut budget, &mut ()).unwrap();
+    let monotype = Font::read(
+        streams,
+        &monotype_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     assert!(
         !monotype.style().fixed_pitch,
         "MonotypeCorsiva must not be classified as fixed_pitch"
@@ -920,7 +940,14 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
         "LastChar" => 32,
         "Widths" => vec![Object::from(600)],
     };
-    let mono = Font::read(streams, &mono_dict, &mut budget, &mut ()).unwrap();
+    let mono = Font::read(
+        streams,
+        &mono_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     assert!(mono.style().fixed_pitch);
     assert!(!mono.style().serif);
     assert!(mono.style().bold);
@@ -943,7 +970,14 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
             "B" => Object::reference(21),
         },
     };
-    let t3 = Font::read(streams, &t3_dict, &mut budget, &mut ()).unwrap();
+    let t3 = Font::read(
+        streams,
+        &t3_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     let ga = t3.type3_glyph(65).unwrap();
     let gb = t3.type3_glyph(66).unwrap();
     assert!(!ga.uncolored);
@@ -1068,7 +1102,14 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "LastChar" => 122,
         "Widths" => vec![Object::from(600); 91],
     };
-    let tt_font = Font::read(streams, &tt_dict, &mut budget, &mut ()).unwrap();
+    let tt_font = Font::read(
+        streams,
+        &tt_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     // Under `PDFDocEncoding`, `char_box(b'A')` is `None` (`Gid::Unknown`), YET `outline` succeeds!
     assert_eq!(tt_font.char_box(u32::from(b'A')), None);
     let mut verbs = Vec::new();
@@ -1089,7 +1130,14 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "LastChar" => 122,
         "Widths" => vec![Object::from(600); 91],
     };
-    let tt_win = Font::read(streams, &tt_win_dict, &mut budget, &mut ()).unwrap();
+    let tt_win = Font::read(
+        streams,
+        &tt_win_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     for code in [
         u32::from(b'A'),
         u32::from(b'B'),
@@ -1126,7 +1174,14 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "LastChar" => 122,
         "Widths" => vec![Object::from(600); 91],
     };
-    let t1_font = Font::read(streams, &t1_dict, &mut budget, &mut ()).unwrap();
+    let t1_font = Font::read(
+        streams,
+        &t1_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     for code in [u32::from(b'A'), u32::from(b'g')] {
         verbs.clear();
         assert!(t1_font.outline(code, None, &mut verbs));
@@ -1156,7 +1211,14 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "Encoding" => Object::name("Identity-H"),
         "DescendantFonts" => vec![Object::reference(7)],
     };
-    let cid_font = Font::read(streams, &cid_dict, &mut budget, &mut ()).unwrap();
+    let cid_font = Font::read(
+        streams,
+        &cid_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     verbs.clear();
     assert!(cid_font.outline(7, None, &mut verbs));
     let cid_got = verb_control_bounds(&verbs).unwrap();
@@ -1212,6 +1274,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
     let heavy_font = Font::read_as(
         streams2,
         &heavy_dict,
+        pdf_objects::Rules::Pdfium,
         &zero_fuel,
         &mut budget,
         &mut (),
@@ -1253,7 +1316,14 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "Subtype" => Object::name("Type1"),
         "BaseFont" => Object::name("Helvetica"),
     };
-    let unembedded_font = Font::read(streams2, &unembedded_dict, &mut budget, &mut ()).unwrap();
+    let unembedded_font = Font::read(
+        streams2,
+        &unembedded_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     verbs.clear();
     assert_eq!(
         unembedded_font.outline_status(u32::from(b'A'), None, &mut verbs),
@@ -1307,7 +1377,14 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
             "FontWeight" => 700,
         },
     };
-    let styled_font = Font::read(streams2, &styled_dict, &mut budget, &mut ()).unwrap();
+    let styled_font = Font::read(
+        streams2,
+        &styled_dict,
+        pdf_objects::Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
     let st = styled_font.style();
     assert!(st.fixed_pitch && st.serif && st.italic && st.bold);
     assert_eq!(

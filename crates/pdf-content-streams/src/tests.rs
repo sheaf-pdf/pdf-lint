@@ -4097,12 +4097,21 @@ impl Pages {
         Pages(File { objects, data })
     }
 
-    /// `contents`, as written, joined: the joined bytes and each stream's,
-    /// or what refused them, and what was joined before.
+    /// `contents`, as written, joined as PDFium joins them: the joined bytes
+    /// and each stream's, or what refused them, and what was joined before.
     fn joined(&self, contents: &str) -> Result<Vec<String>, (Pushed<Unreadable>, usize)> {
+        self.joined_under(contents, Rules::Pdfium)
+    }
+
+    /// `contents`, as written, joined under `rules`, as [`Pages::joined`].
+    fn joined_under(
+        &self,
+        contents: &str,
+        rules: Rules,
+    ) -> Result<Vec<String>, (Pushed<Unreadable>, usize)> {
         let contents = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
         let mut join = Join::new(&Lim::DEFAULT.bounds());
-        let joined = join.push_contents(&self.0, &contents);
+        let joined = join.push_contents(&self.0, &contents, rules);
         let page = join.finish();
         match joined {
             Ok(()) => {
@@ -4148,7 +4157,8 @@ fn a_page_s_contents_joined_as_pdfium_reads_them() {
     // A stream written in place has no number to ask its data by.
     let in_place = Object::from(vec![Object::stream(dict! {}), Object::reference(3)]);
     let mut join = Join::new(&Lim::DEFAULT.bounds());
-    join.push_contents(&pages.0, &in_place).unwrap();
+    join.push_contents(&pages.0, &in_place, Rules::Pdfium)
+        .unwrap();
     let page = join.finish();
     assert_eq!((page.bytes(), page.stream_count()), (&b" Q"[..], 2));
 }
@@ -4184,7 +4194,7 @@ fn a_page_s_contents_that_do_not_read_for_the_reader_are_an_error() {
     }
     let contents = Parser::at(b"[1 0 R 2 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(3));
-    let refused = join.push_contents(&pages.0, &contents);
+    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium);
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 3 })));
 }
 
@@ -4203,7 +4213,8 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
         ] {
             let written = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
             let mut join = Join::new(&Lim::DEFAULT.bounds());
-            join.push_contents(&pages.0, &written).unwrap();
+            join.push_contents(&pages.0, &written, Rules::Pdfium)
+                .unwrap();
             let page = join.finish();
             let joined = (page.bytes(), page.stream_count());
             assert_eq!(joined, (bytes, streams), "{contents}");
@@ -4216,12 +4227,13 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
     // Joined as they are, none is said.
     let contents = Parser::at(b"[1 0 R 2 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Lim::DEFAULT.bounds());
-    join.push_contents(&pages.0, &contents).unwrap();
+    join.push_contents(&pages.0, &contents, Rules::Pdfium)
+        .unwrap();
     assert!(join.finish().undecoded().is_empty());
     // One of no data is still past the cap, its space and all.
     let contents = Parser::at(b"[1 0 R 13 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(1));
-    let refused = join.push_contents(&pages.0, &contents);
+    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium);
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 1 })));
     assert!(join.finish().undecoded().is_empty());
 }
@@ -4235,7 +4247,7 @@ fn a_page_s_contents_are_listed_as_the_join_joins_them() {
     let pages = Pages::new();
     let listed = |written: &str| {
         let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
-        let listed = contents(&pages.0, &written);
+        let listed = contents(&pages.0, &written, Rules::Pdfium);
         assert_eq!(listed.len(), listed.size_hint().0);
         let listed = listed.map(|element| element.map(|id| id.map(|id| id.number)));
         listed.collect::<Result<Vec<_>, _>>().unwrap()
@@ -4264,9 +4276,9 @@ fn a_page_s_contents_are_listed_as_the_join_joins_them() {
     }
     // A stream written in place has no number, alone or in an array.
     let in_place = Object::stream(dict! {});
-    assert_eq!(contents(&pages.0, &in_place).count(), 0);
+    assert_eq!(contents(&pages.0, &in_place, Rules::Pdfium).count(), 0);
     let in_place = Object::from(vec![Object::stream(dict! {}), Object::reference(3)]);
-    let listed: Vec<_> = contents(&pages.0, &in_place).collect();
+    let listed: Vec<_> = contents(&pages.0, &in_place, Rules::Pdfium).collect();
     assert_eq!(listed, [Ok(None), Ok(Some(ObjectId::new(3, 0)))]);
     // What the join joins of each is what's listed: a stream its data, or
     // none where it doesn't decode, and what's no stream an empty one.
@@ -4279,9 +4291,10 @@ fn a_page_s_contents_are_listed_as_the_join_joins_them() {
     ] {
         let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
         let mut join = Join::new(&Lim::DEFAULT.bounds());
-        join.push_contents(&pages.0, &written).unwrap();
+        join.push_contents(&pages.0, &written, Rules::Pdfium)
+            .unwrap();
         let page = join.finish();
-        let listed: Vec<_> = contents(&pages.0, &written).collect();
+        let listed: Vec<_> = contents(&pages.0, &written, Rules::Pdfium).collect();
         assert_eq!(listed.len(), page.stream_count());
         for (i, element) in listed.into_iter().enumerate() {
             let data = match element.unwrap().map(|id| &pages.0.data[&id]) {
@@ -4291,6 +4304,72 @@ fn a_page_s_contents_are_listed_as_the_join_joins_them() {
             assert_eq!(page.stream(i), data);
         }
     }
+}
+
+/// Under ISO 32000-2's rules a chain of references is followed to its end
+/// (7.3.10): a reference to a reference to a stream names that stream, as
+/// `/Contents` and as an element, where PDFium's reading names none. One on a
+/// loop of references names no stream, and a chain past [`HOPS`] is why it
+/// doesn't read, never read as no stream. What names an object through one
+/// reference, or written in place, is listed alike under both.
+#[test]
+fn a_page_s_contents_are_followed_through_a_chain_by_iso_s_rules() {
+    use pdf_objects::limits::HOPS;
+
+    let id = |n| ObjectId::new(n, 0);
+    let mut pages = Pages::new();
+    // 15 and 16 a loop; 20 on, a chain to stream 1, from 21 one past HOPS
+    // and from 22 as long as HOPS.
+    pages.0.objects.insert(id(15), Ok(Object::reference(16)));
+    pages.0.objects.insert(id(16), Ok(Object::reference(15)));
+    let last = 20 + u32::try_from(HOPS).unwrap();
+    for n in 20..last {
+        pages.0.objects.insert(id(n), Ok(Object::reference(n + 1)));
+    }
+    pages.0.objects.insert(id(last), Ok(Object::reference(1)));
+    let listed = |written: &str, rules| {
+        let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
+        let listed = contents(&pages.0, &written, rules).map(|element| match element {
+            Ok(id) => Ok(id.map(|id| id.number)),
+            Err(unreadable) => Err(unreadable.why),
+        });
+        listed.collect::<Vec<_>>()
+    };
+    let (iso, pdfium) = (Rules::Iso, Rules::Pdfium);
+    assert_eq!(listed("6 0 R", iso), [Ok(Some(1))]);
+    assert_eq!(listed("6 0 R", pdfium), []);
+    let element = "[1 0 R 6 0 R 3 0 R]";
+    assert_eq!(
+        listed(element, iso),
+        [Ok(Some(1)), Ok(Some(1)), Ok(Some(3))]
+    );
+    assert_eq!(
+        listed(element, pdfium),
+        [Ok(Some(1)), Ok(None), Ok(Some(3))]
+    );
+    assert_eq!(listed("15 0 R", iso), []);
+    assert_eq!(listed("[1 0 R 15 0 R]", iso), [Ok(Some(1)), Ok(None)]);
+    assert_eq!(listed("22 0 R", iso), [Ok(Some(1))]);
+    assert_eq!(listed("21 0 R", iso), [Err(Why::Capped)]);
+    assert_eq!(
+        listed("[21 0 R 3 0 R]", iso),
+        [Err(Why::Capped), Ok(Some(3))]
+    );
+    assert_eq!(listed("22 0 R", pdfium), []);
+    for written in [
+        "1 0 R",
+        "[1 0 R 2 0 R 3 0 R]",
+        "5 0 R",
+        "[4 0 R null 7 99 0 R 8 0 R]",
+        "4 0 R",
+        "99 0 R",
+        "8 0 R",
+        "[]",
+    ] {
+        assert_eq!(listed(written, iso), listed(written, pdfium), "{written}");
+    }
+    let joined = pages.joined_under(element, iso).unwrap();
+    assert_eq!(joined, ["q q Q", "q", "q", "Q"]);
 }
 
 /// An element that doesn't read for the reader's own reason, past a cap,
@@ -4303,7 +4382,7 @@ fn an_element_that_does_not_read_for_the_reader_is_listed_as_why() {
     let pages = Pages::new();
     let listed = |written: &str| {
         let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
-        let listed = contents(&pages.0, &written).map(|element| match element {
+        let listed = contents(&pages.0, &written, Rules::Pdfium).map(|element| match element {
             Ok(id) => Ok(id.map(|id| id.number)),
             Err(unreadable) => Err((unreadable.id.number, unreadable.why)),
         });
@@ -4319,7 +4398,7 @@ fn an_element_that_does_not_read_for_the_reader_is_listed_as_why() {
     assert_eq!(listed("[12 0 R]"), [Ok(Some(12))]);
     // Listed once, it's done.
     let written = Parser::at(b"9 0 R", 0).value(&mut ()).unwrap();
-    let mut listed = contents(&pages.0, &written);
+    let mut listed = contents(&pages.0, &written, Rules::Pdfium);
     assert_eq!(listed.len(), 1);
     assert!(listed.next().is_some_and(|element| element.is_err()));
     assert_eq!(listed.len(), 0);

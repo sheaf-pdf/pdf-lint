@@ -45,6 +45,7 @@ use std::collections::HashSet;
 use std::mem;
 
 use pdf_color::{Fault, FaultKind, Space};
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
@@ -53,7 +54,7 @@ use super::content::times;
 use super::kept::Kept;
 use super::own::Own;
 use super::told::{Keyed, Told, holding};
-use super::{Code, Finding, Graphic, Made, REFERENCES, Rule, Walk};
+use super::{Code, Finding, Graphic, Made, Rule, Walk};
 use crate::object::{Object, ObjectId, Span};
 
 /// The model's color space tables: what the walk reaches as one is a color
@@ -142,7 +143,8 @@ pub(super) enum Placement {
     /// says nothing of the file.
     Stop(&'static str),
     /// Not found: an object that doesn't read, which is the reader's, and
-    /// the walk says (`unresolved`).
+    /// the walk says (`unresolved`); and a reference to a reference, which
+    /// the reader tells only by PDFium's rules.
     Readers,
     /// Found at this key of a dictionary, which the kind is about, whether
     /// or not the key is written: a fault of a key absent is told at its
@@ -217,7 +219,10 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
     match kind {
         K::TooDeep => Placement::Stop(DEEP),
         K::TooManyVisits => Placement::Stop(VISITS),
-        K::Damaged => Placement::Readers,
+        // A reference to a reference only a function read by PDFium's rules
+        // tells, and a space is read here by ISO 32000-2's, which follow it
+        // (7.3.10).
+        K::Damaged | K::Chained => Placement::Readers,
         K::WhitePoint => Placement::Elements("WhitePoint"),
         K::BlackPoint => Placement::Elements("BlackPoint"),
         K::Gamma => Placement::Elements("Gamma"),
@@ -248,7 +253,6 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
         | K::AllInDeviceN
         | K::NoneInNChannel
         | K::NotADictionary
-        | K::Chained
         | K::Loop
         | K::NotAFunction
         | K::FunctionType
@@ -400,15 +404,11 @@ impl<'a> Walk<'a> {
                 .is_some_and(|(held, written, at)| held.is_none() && written.at() == Some(*at))
         });
         let family = there.filter(|_| placed.of_a_family()).and_then(|there| {
-            // Through its references, as the walk reaches the space.
-            let (mut object, mut space) = (object, there);
-            for _ in 0..REFERENCES {
-                let Some(id) = space.as_reference() else {
-                    break;
-                };
-                (object, space) = (Some(id), self.source.get(id).ok()?);
-            }
-            Some((object, space.as_array()?.first()?.at()?))
+            // Through its chain of references, as the walk reaches the
+            // space.
+            let reached = access::follow(self.source, there).ok().flatten()?;
+            let object = reached.owner.or(object);
+            Some((object, reached.object.as_array()?.first()?.at()?))
         });
         let first = object.and_then(|id| self.spaces_at.get(&id));
         let (path, table) = self.path_and_table(object, written, at, keyed, first, space);
@@ -907,8 +907,8 @@ pub(super) mod tests {
                     "10 0 R",
                 )],
             ),
-            // A base by a reference to a reference, in the object that's
-            // the reference.
+            // A base by a reference to a reference, read through it, as ISO
+            // 32000-2 reads one (7.3.10): nothing to find of the space.
             (
                 spaces(
                     "/CS0 10 0 R",
@@ -918,13 +918,7 @@ pub(super) mod tests {
                         (12, "/DeviceGray"),
                     ],
                 ),
-                vec![told(
-                    11,
-                    "CS0",
-                    "IndexedColorSpace/-",
-                    Fault::Chained,
-                    "12 0 R",
-                )],
+                vec![],
             ),
             // Elements past a family's: where the model lists none, told;
             // where the array fits another table better, which the model

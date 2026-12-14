@@ -161,16 +161,16 @@ fn unread_by<S: ByteSource>(
 
 /// Whose it is that the reader doesn't decode a stream by its `/Filter` and
 /// `/DecodeParms`, by what `why` says of them: the reader's where it's a
-/// filter it doesn't decode, a `/Crypt` filter's key it doesn't take, or more
-/// filters than it takes; none where it's the file's, a `/Filter` or
-/// `/DecodeParms` that isn't what ISO 32000-2 has them be (7.3.8.2, 7.4), as
-/// a `/Filter` that's a number, a `/Predictor` of 17 or a `/Columns` that
-/// isn't a count. A reason the reader learns later is the file's until it's
-/// placed here.
+/// filter it doesn't decode, a `/Crypt` filter's key it doesn't take, more
+/// filters than it takes, or a chain of references past those it follows;
+/// none where it's the file's, a `/Filter` or `/DecodeParms` that isn't what
+/// ISO 32000-2 has them be (7.3.8.2, 7.4), as a `/Filter` that's a number,
+/// a `/Predictor` of 17 or a `/Columns` that isn't a count. A reason the
+/// reader learns later is the file's until it's placed here.
 fn unfiltered_by(why: &Unfiltered) -> Option<Unread> {
     match why {
         Unfiltered::Unsupported { .. } | Unfiltered::Key { .. } => Some(Unread::Unfiltered),
-        Unfiltered::Filters { .. } => Some(Unread::Capped),
+        Unfiltered::Filters { .. } | Unfiltered::Chain { .. } => Some(Unread::Capped),
         Unfiltered::Parameters { why, .. } => unfiltered_by(why),
         _ => None,
     }
@@ -944,7 +944,7 @@ mod tests {
             key: b"Other".to_vec(),
         };
         let predictor = Unfiltered::Predictor { value: 17 };
-        let read: [(SectionFault, Option<Unread>); 16] = [
+        let read: [(SectionFault, Option<Unread>); 17] = [
             (
                 SectionFault::TooManySections { limit: 1 },
                 Some(Unread::Capped),
@@ -959,6 +959,12 @@ mod tests {
             (section(Unwritten::NoSection), Some(Unread::Capped)),
             (
                 section(Unwritten::Filters(Unfiltered::Filters { count: 26 })),
+                Some(Unread::Capped),
+            ),
+            (
+                section(Unwritten::Filters(Unfiltered::Chain {
+                    id: ObjectId::new(33, 0),
+                })),
                 Some(Unread::Capped),
             ),
             (

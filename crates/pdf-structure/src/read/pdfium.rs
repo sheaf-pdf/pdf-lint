@@ -6,11 +6,14 @@
 //! ([`scan_of`](super::scan_of)), each object it finds read by this crate's
 //! reader.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use pdf_objects::access::{self, own_dict, pdfium_integer_of};
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
 use pdf_objects::parse::{self, Parser};
+use pdf_objects::{Resolve, Unreadable, Why};
 use pdf_tokenizer::{Rules, Tokenizer, is_delimiter};
 
 use super::window::Bytes;
@@ -223,27 +226,6 @@ fn number_of(word: &[u8]) -> Option<u32> {
     Some(if minus { n.wrapping_neg() } else { n })
 }
 
-/// A dictionary, or a stream's, as PDFium takes a value for one.
-fn dict_of(o: &Object) -> Option<&Dict> {
-    match o.value() {
-        Value::Dict(dict) => Some(dict),
-        Value::Stream(stream) => Some(&stream.dict),
-        _ => None,
-    }
-}
-
-/// An integer, as PDFium takes a value for one: a real cut to its whole
-/// part, held to a 32-bit integer's range; anything else 0.
-fn integer_of(o: &Object) -> i64 {
-    let (lo, hi) = (i64::from(i32::MIN), i64::from(i32::MAX));
-    match *o.value() {
-        Value::Integer(n) => n.clamp(lo, hi),
-        // A float's cast saturates, and a NaN is 0.
-        Value::Real(r) => (r as i64).clamp(lo, hi),
-        _ => 0,
-    }
-}
-
 /// Where a scan goes on past a stream whose `stream` keyword ends at
 /// `keyword`, its object's `n g obj` at `object`, as PDFium reads a stream
 /// as it scans (`FindStreamEndPos` as of chromium/8152): its data from the
@@ -442,6 +424,26 @@ struct Frame<'a> {
     next: usize,
     count: i64,
     number: Option<u32>,
+}
+
+/// The reader's objects, by number ([`Reader::by_number`]), as a
+/// [`Resolve`], for [`access`]' reading of a value as PDFium reads one: what
+/// it gives; and where the file's bytes don't read, the error kept to give
+/// back, and in its place [`Why::Source`], which the read triage carries out
+/// whole.
+struct Numbered<'a, 'f, F: Bytes<'f>> {
+    reader: &'a Reader,
+    file: F,
+    failed: Cell<Option<F::Error>>,
+}
+
+impl<'a, 'f, F: Bytes<'f>> Resolve<'a> for &Numbered<'a, 'f, F> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        self.reader.by_number(self.file, id).map_err(|error| {
+            self.failed.set(Some(error));
+            Unreadable::new(id, Why::Source, "the file doesn't read")
+        })
+    }
 }
 
 impl Reader {
@@ -856,7 +858,7 @@ impl Reader {
         let Some(&Value::Ref(root)) = self.trailer.dict().get(b"Root").map(Object::value) else {
             return Ok(false);
         };
-        let Some(catalog) = self.by_number(file, root)?.and_then(dict_of) else {
+        let Some(catalog) = self.by_number(file, root)?.and_then(own_dict) else {
             return Ok(false);
         };
         let Some(node) = catalog.get(b"Pages") else {
@@ -866,7 +868,7 @@ impl Reader {
             Value::Ref(id) => Some(id.number),
             _ => None,
         };
-        let Some(pages) = self.direct(file, node)?.and_then(dict_of) else {
+        let Some(pages) = self.direct(file, node)?.and_then(own_dict) else {
             return Ok(false);
         };
         if !pages.has(b"Kids") {
@@ -895,27 +897,37 @@ impl Reader {
     }
 
     /// `o`, or the object it refers to, as PDFium reads a value through
-    /// one reference: none where that doesn't read, or is a reference.
+    /// one reference ([`access::direct_with`] over [`Reader::by_number`]):
+    /// none where that doesn't read, or is a reference.
     fn direct<'a, 'f, F: Bytes<'f>>(
         &'a self,
         file: F,
         o: &'a Object,
     ) -> Result<Option<&'a Object>, F::Error> {
-        let Value::Ref(id) = *o.value() else {
-            return Ok(Some(o));
+        let numbered = Numbered {
+            reader: self,
+            file,
+            failed: Cell::new(None),
         };
-        let object = self.by_number(file, id)?;
-        Ok(object.filter(|o| !matches!(o.value(), Value::Ref(_))))
+        let reached = access::direct_with(&numbered, o, None, &mut ());
+        match numbered.failed.take() {
+            Some(error) => Err(error),
+            // What doesn't read, by the triage, is none, as above.
+            None => Ok(reached.ok().flatten().map(|reached| reached.object)),
+        }
     }
 
     /// A page tree node `node`, as PDFium first looks at it: its `/Count`,
-    /// where that's past 0 and under [`PAGES`]; else its `/Kids`, where
-    /// that's an array; else no page.
+    /// as `GetIntegerFor` reads it ([`pdfium_integer_of`]: `true` is 1, a
+    /// real is cut through an `f32`, an integer is held in 32 bits as
+    /// PDFium's parser holds it), where that's past 0 and under [`PAGES`];
+    /// else its `/Kids`, where that's an array; else no page.
     fn node<'a, 'f, F: Bytes<'f>>(&'a self, file: F, node: &'a Dict) -> Result<Node<'a>, F::Error> {
         let count = match node.get(b"Count") {
-            Some(count) => self.direct(file, count)?.map_or(0, integer_of),
+            Some(count) => self.direct(file, count)?.map_or(0, pdfium_integer_of),
             None => 0,
         };
+        let count = i64::from(count);
         if count > 0 && count < PAGES {
             return Ok(Node::Counted(count));
         }
@@ -984,7 +996,7 @@ impl Reader {
                 Value::Ref(id) => Some(id.number),
                 _ => None,
             };
-            let Some(dict) = self.direct(file, kid)?.and_then(dict_of) else {
+            let Some(dict) = self.direct(file, kid)?.and_then(own_dict) else {
                 continue;
             };
             if number.is_some() && path.iter().any(|frame| frame.number == number) {

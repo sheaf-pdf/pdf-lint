@@ -368,3 +368,54 @@ fn a_locked_form_fails_the_register_and_changes_nothing() {
         Some(&Object::from(dict! { "Font" => dict! { "Helv" => r(10) } }))
     );
 }
+
+/// A form given by a loop of references is the file's damage, read as none: a
+/// new form in the catalog, with no fields. One given by a chain of more
+/// references than [`HOPS`](pdf_objects::limits::HOPS), which ISO 32000-2
+/// allows and the cap doesn't read, fails the register (`Why::Capped`), and
+/// nothing is put.
+#[test]
+fn a_loop_is_no_form_and_a_chain_past_hops_fails_the_register() {
+    let hops = u32::try_from(pdf_objects::limits::HOPS).unwrap();
+    let mut file = BTreeMap::from([(id(2), r(3)), (id(3), r(2))]);
+    for n in 100..101 + hops {
+        file.insert(id(n), r(n + 1));
+    }
+    file.insert(
+        id(101 + hops),
+        Object::from(dict! { "Fields" => vec![] as Vec<Object> }),
+    );
+    let catalog = |form: Object| (id(1), Object::from(dict! { "AcroForm" => form }));
+    let registered = |form: Object| {
+        let mut file = file.clone();
+        file.extend([catalog(form)]);
+        let mut store = Overlay::new(&file, 500);
+        let mut built = note("/Helv 12 Tf 0 g");
+        let done = register(
+            &mut store,
+            id(1),
+            &mut built,
+            &mut HashMap::new(),
+            &mut Budget::default(),
+        );
+        let catalog = (store.puts().get(&id(1)).cloned()).and_then(|o| o.as_dict().cloned());
+        (done, catalog, store.puts().len())
+    };
+    let (done, catalog, _) = registered(r(2));
+    assert_eq!(done, Ok(()));
+    let form = catalog.unwrap();
+    let form = form.get(b"AcroForm").and_then(Object::as_dict).unwrap();
+    assert_eq!(
+        form.get(b"Fields"),
+        Some(&Object::from(Vec::<Object>::new()))
+    );
+    // From 102, a chain of `HOPS` references to the form; from 101, one more.
+    let (done, _, puts) = registered(r(101));
+    let Err(Error::Unreadable(unreadable)) = done else {
+        panic!("{done:?}");
+    };
+    assert_eq!(unreadable.why, Why::Capped);
+    assert_eq!(puts, 0);
+    let (done, _, _) = registered(r(102));
+    assert_eq!(done, Ok(()));
+}

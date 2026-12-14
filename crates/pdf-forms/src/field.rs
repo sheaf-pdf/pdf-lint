@@ -231,7 +231,12 @@ pub struct Field<'o> {
     pub(crate) flags: FieldFlags,
     pub(crate) value: Option<Arc<FieldValue<'o>>>,
     pub(crate) default_value: Option<Arc<FieldValue<'o>>>,
-    pub(crate) da: Option<&'o [u8]>,
+    pub(crate) da: Option<Cow<'o, [u8]>>,
+    /// The form's `/DA` as PDFium's font map reads it, under
+    /// [`Rules::Pdfium`] alone: a widget's text is in the font it names where
+    /// the string it's drawn with reads empty.
+    #[cfg(feature = "text-layout")]
+    pub(crate) form_da: Option<Cow<'o, [u8]>>,
     pub(crate) quadding: Option<Quadding>,
     pub(crate) max_len: Option<u32>,
     pub(crate) options: Found<'o>,
@@ -322,8 +327,8 @@ impl<'o> Field<'o> {
     /// The bytes of the default appearance string (`/DA`) the field's text is
     /// drawn with. A widget's own `/DA` comes before it.
     #[must_use]
-    pub const fn default_appearance(&self) -> Option<&'o [u8]> {
-        self.da
+    pub fn default_appearance(&self) -> Option<&[u8]> {
+        self.da.as_deref()
     }
 
     /// How the field's text is justified (`/Q`); left when none is written.

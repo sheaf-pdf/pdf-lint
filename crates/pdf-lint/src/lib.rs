@@ -240,13 +240,12 @@ pub(crate) mod extension {
     /// and one made in memory is given it
     /// ([`Document::set_metadata`](pdf_structure::Document::set_metadata)).
     pub(crate) fn read(source: &dyn Source) -> (BTreeSet<String>, Packet) {
-        let resolve = |id| source.get(id).ok().cloned();
         let trailer = source.trailer().dict();
         let (read, packet) = read_packet(source, trailer);
         let mut claims = Claims::default();
         claims.pdfa_part = read.pdfa_part.as_deref();
         claims.pdfvt_version = read.pdfvt_version.as_deref();
-        let declared = pdf_arlington::extension::declared(trailer.get(b"Root"), claims, &resolve);
+        let declared = pdf_arlington::extension::declared(source, trailer.get(b"Root"), claims);
         (declared, packet)
     }
 
@@ -287,7 +286,6 @@ pub(crate) mod extension {
         /// wants no faults, so none is looked for: what [`declared`] gives,
         /// which reads it with both, as neither changes what's read.
         fn quietly(doc: &Document) -> BTreeSet<String> {
-            let resolve = |id| doc.get(id).ok().cloned();
             let read = (doc.metadata())
                 .map(|xml| {
                     xmp::read(xml, None, &Budget::default(), &mut ())
@@ -297,7 +295,7 @@ pub(crate) mod extension {
             let mut claims = Claims::default();
             claims.pdfa_part = read.pdfa_part.as_deref();
             claims.pdfvt_version = read.pdfvt_version.as_deref();
-            pdf_arlington::extension::declared(doc.trailer().dict().get(b"Root"), claims, &resolve)
+            pdf_arlington::extension::declared(doc, doc.trailer().dict().get(b"Root"), claims)
         }
 
         /// A packet read once, for what it declares and what it tells: with

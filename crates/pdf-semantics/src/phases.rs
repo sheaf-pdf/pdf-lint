@@ -45,7 +45,7 @@ mod tests {
     use crate::date::Date;
     use crate::pages::{self, FANOUT};
     use crate::xmp::{self, Claims};
-    use crate::{catalog, follow, tree};
+    use crate::{catalog, tree};
 
     /// A span as it was made: its name, its level, and each field's name
     /// and whether its value was a number.
@@ -281,7 +281,10 @@ mod tests {
             );
             assert_eq!(Date::read("D:2026").unwrap().write(), "D:2026");
             let one = Object::reference(1);
-            assert_eq!(follow(nothing, &one), Ok(None));
+            assert_eq!(
+                pdf_objects::access::follow_non_null(nothing, &one),
+                Ok(None)
+            );
             let trailer = dict! { "Root" => Object::reference(1) };
             assert_eq!(catalog(nothing, &trailer), Ok(None));
         });

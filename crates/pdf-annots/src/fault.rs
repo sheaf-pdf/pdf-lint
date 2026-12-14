@@ -10,8 +10,9 @@ use pdf_objects::ObjectId;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Fault {
-    /// An indirect reference chain exceeded pdf-objects' `HOPS`
-    /// or formed a cycle.
+    /// A chain of indirect references met one of its references again: a
+    /// loop, which names no object. (A chain longer than pdf-objects'
+    /// `HOPS` is an `Unreadable` error, `Why::Capped`.)
     ReferenceLoop,
     /// An indirect object could not be parsed (`Why::Damaged`).
     DamagedObject(ObjectId),
@@ -87,7 +88,7 @@ impl From<pdf_semantics::Fault> for Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ReferenceLoop => f.write_str("indirect reference loop or hop limit exceeded"),
+            Self::ReferenceLoop => f.write_str("indirect reference loop"),
             Self::DamagedObject(id) => write!(f, "object {id} is damaged"),
             Self::AnnotsNotArray => f.write_str("page /Annots is not an array"),
             Self::DanglingAnnot(id) => write!(f, "/Annots entry {id} is a dangling reference"),

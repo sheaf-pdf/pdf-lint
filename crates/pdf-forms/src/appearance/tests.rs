@@ -332,7 +332,14 @@ fn a_missing_font_falls_back_by_name_and_keeps_its_style() {
         let fallback = FieldFont::standard(face);
         let written = face.dict();
         let mut budget = pdf_objects::limits::Budget::default();
-        let read = Font::read(reading(&objects), &written, &mut budget, &mut ()).unwrap();
+        let read = Font::read(
+            reading(&objects),
+            &written,
+            Rules::Pdfium,
+            &mut budget,
+            &mut (),
+        )
+        .unwrap();
         for code in 0..=255 {
             let (ours, theirs) = (fallback.font(), &read);
             assert_eq!(
@@ -3348,4 +3355,132 @@ mod fallback {
         );
         assert!(debug.contains("glyphs: 2"), "{debug}");
     }
+}
+
+/// A widget whose default appearance string reads empty (there's none, or
+/// it's `null`, an empty string, or a value of another type) is drawn under
+/// PDFium's rules in the font the form's `/DA` names, read through the two
+/// references PDFium's font map reads it through, and in black at an
+/// automatic size, the string's own; one that names no font keeps none.
+/// Under ISO's rules one string gives all three: a `null` is none, so the
+/// form's is taken whole, and an empty string names no font.
+#[test]
+fn a_widget_whose_default_appearance_reads_empty_takes_the_forms_font_by_pdfiums_rules() {
+    type Read = (Option<Vec<u8>>, Option<f32>, Option<Color>, bool);
+    // The widget's own `/DA` where `kid` is false, else its parent field's,
+    // the widget a kid that holds none.
+    let made_by = |own: Option<Object>, form_da: Object, kid: bool, rules: Rules| -> Read {
+        let mut widget = dict! {
+            "T" => Object::text("f"),
+            "FT" => Object::name("Tx"),
+            "V" => Object::text("text"),
+            "Subtype" => Object::name("Widget"),
+            "Rect" => vec![Object::from(0), Object::from(0), Object::from(100), Object::from(20)],
+        };
+        let mut parent = dict! {
+            "T" => Object::text("p"),
+            "FT" => Object::name("Tx"),
+            "V" => Object::text("text"),
+            "Kids" => vec![Object::from(id(1))],
+        };
+        if kid {
+            for key in ["T", "FT", "V"] {
+                widget.remove(key);
+            }
+            widget.set("Parent", id(2));
+        }
+        if let Some(own) = own {
+            if kid {
+                parent.set("DA", own);
+            } else {
+                widget.set("DA", own);
+            }
+        }
+        let helvetica = dict! {
+            "Type" => Object::name("Font"),
+            "Subtype" => Object::name("Type1"),
+            "BaseFont" => Object::name("Helvetica"),
+        };
+        let objects = Objects::from([
+            (id(1), Object::from(widget)),
+            (id(2), Object::from(parent)),
+            (id(7), Object::from(helvetica)),
+            (id(10), Object::from(id(11))),
+            (id(11), Object::text("/Helv 9 Tf 0 0 1 rg")),
+        ]);
+        let catalog = dict! { "AcroForm" => dict! {
+            "Fields" => vec![Object::from(id(if kid { 2 } else { 1 }))],
+            "DR" => dict! { "Font" => dict! { "Helv" => id(7) } },
+            "DA" => form_da,
+        } };
+        let form = Form::read(&objects, &catalog, rules, &mut Budget::default())
+            .unwrap()
+            .unwrap();
+        let field = form
+            .fields()
+            .iter()
+            .find(|field| field.is_terminal())
+            .unwrap();
+        let widget = &field.widgets()[0];
+        let read = widget_text(
+            reading(&objects),
+            field,
+            widget,
+            rules,
+            None,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap();
+        let made = text_for_widget(
+            reading(&objects),
+            &form,
+            field,
+            widget,
+            &Fonts::default(),
+            rules,
+            None,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap();
+        let da = read.default_appearance();
+        (
+            da.font_name.clone(),
+            da.font_size,
+            da.color,
+            made.font.is_fallback(),
+        )
+    };
+    let made = |own, form_da, rules| made_by(own, form_da, false, rules);
+    let blue = || Object::text("/Helv 9 Tf 0 0 1 rg");
+    let chained = || Object::from(id(10));
+    let helv = || Some(b"Helv".to_vec());
+    let (pdfium, iso) = (Rules::Pdfium, Rules::Iso);
+    let from_form = (helv(), None, None, false);
+    let whole = (helv(), Some(9.0), Some(Color::Rgb([0.0, 0.0, 1.0])), false);
+    let no_font = (None, None, None, true);
+
+    assert_eq!(made(None, blue(), pdfium), whole);
+    assert_eq!(made(Some(Object::null()), blue(), pdfium), from_form);
+    assert_eq!(made(Some(Object::text("")), blue(), pdfium), from_form);
+    let array = Object::from(vec![Object::from(1), Object::from(2)]);
+    assert_eq!(made(Some(array), blue(), pdfium), from_form);
+    assert_eq!(made(None, chained(), pdfium), from_form);
+    let blue_alone = (None, None, Some(Color::Rgb([0.0, 0.0, 1.0])), true);
+    assert_eq!(
+        made(Some(Object::text("0 0 1 rg")), blue(), pdfium),
+        blue_alone
+    );
+    // A parent's held, read where its kid widget holds none.
+    for own in [Object::null(), Object::text("")] {
+        assert_eq!(made_by(Some(own), blue(), true, pdfium), from_form);
+    }
+    assert_eq!(made_by(None, blue(), true, pdfium), whole);
+
+    assert_eq!(made(Some(Object::null()), blue(), iso), whole);
+    assert_eq!(made(Some(Object::text("")), blue(), iso), no_font);
+    assert_eq!(made(None, chained(), iso), whole);
+    assert_eq!(made_by(Some(Object::null()), blue(), true, iso), whole);
+    assert_eq!(made_by(Some(Object::text("")), blue(), true, iso), no_font);
 }

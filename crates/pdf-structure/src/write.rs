@@ -786,9 +786,11 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
 
     fn metadata(&self) -> Option<ObjectId> {
         let reading: &Reading<S> = self;
-        // Found as the reading finds it to decrypt (`read::quiet`).
+        // Found as the reading finds it to decrypt (`read::quiet`), by its
+        // rules.
         let get: Get<'_, '_, std::convert::Infallible> = &|id| Ok(crate::read::quiet(&reading, id));
-        let Ok(metadata) = crate::crypt::metadata_stream(self.trailer().dict(), get);
+        let rules = reading.rules();
+        let Ok(metadata) = crate::crypt::metadata_stream(self.trailer().dict(), get, rules);
         metadata
     }
 

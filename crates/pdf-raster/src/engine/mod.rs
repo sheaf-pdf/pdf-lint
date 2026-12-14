@@ -17,7 +17,7 @@ use pdf_content_streams::{Concat, FillRule, Join, Pushed, contents};
 use pdf_gfx::{BlendState, Mark, MarkProps, PageGeom, Point, Rect, Seg, TransparencyGroup};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 use pdf_semantics::ocg::{OcEvent, OcState, read as read_oc_properties};
 use pdf_semantics::pages::{Inheritable, Page};
 
@@ -31,9 +31,10 @@ use crate::fallback::{FontFallback, RenderCache};
 use crate::fault::Fault;
 use crate::limits::Caps;
 use crate::opts::{RenderMedium, RenderOpts, RenderSummary, ResolvedViewport};
-use crate::paint::{ActiveColorKey, resolve_opt};
+use crate::paint::ActiveColorKey;
 use crate::phases::phase;
 use crate::pixmap::Pixmap;
+use crate::read;
 
 pub(crate) type TileCacheKey = (ObjectId, u32, u32, u8, Option<[u8; 4]>);
 pub(crate) type ImageCacheKey = (ObjectId, Option<[u8; 4]>);
@@ -54,30 +55,34 @@ pub(crate) fn check_cancelled(opts: &RenderOpts) -> Result<(), Error> {
 /// Whether the render approximates transparency group `group`
 /// ([`Fault::ApproximatedGroup`]): one that isn't isolated, or is a knockout
 /// group, or blends in a space other than the render's ([`is_srgb_group_cs`],
-/// read only where the rest doesn't say).
+/// read only where the rest doesn't say, by `rules`).
 pub(crate) fn approximates_group<'o, R: Resolve<'o> + Copy>(
     objects: R,
     group: &TransparencyGroup<'o>,
+    rules: Rules,
 ) -> Result<bool, Unreadable> {
     Ok(!group.isolated
         || group.knockout
         || match group.color_space {
-            Some(cs) => !is_srgb_group_cs(objects, cs)?,
+            Some(cs) => !is_srgb_group_cs(objects, cs, rules)?,
             None => false,
         })
 }
 
 /// Whether a transparency group's `/CS`, `cs_obj`, is `/DeviceRGB`, the space
 /// the render blends in, so the group isn't said to be approximated: so too
-/// where it names nothing, or is damaged ([`resolve_opt`]), as a group with
-/// no `/CS` blends in the page's. Any other reason it doesn't read is the
-/// `Err`, as the group's own does ([`TransparencyGroup::from_dict`]): what
-/// the render says it approximated never rests on a read that couldn't happen.
+/// where it names nothing, or is damaged, as a group with no `/CS` blends in
+/// the page's. The space and an array's first element are each read by
+/// `rules` ([`read::direct`]: one reference by PDFium's, the chain by
+/// ISO's). Any other reason it doesn't read is the `Err`, as the group's own
+/// does ([`TransparencyGroup::from_dict`]): what the render says it
+/// approximated never rests on a read that couldn't happen.
 fn is_srgb_group_cs<'o, R: Resolve<'o> + Copy>(
     objects: R,
     cs_obj: &'o Object,
+    rules: Rules,
 ) -> Result<bool, Unreadable> {
-    let Some(resolved) = resolve_opt(objects, cs_obj)? else {
+    let Some(resolved) = read::direct(objects, cs_obj, rules)? else {
         return Ok(true);
     };
     if let Some(name) = resolved.as_name() {
@@ -86,7 +91,7 @@ fn is_srgb_group_cs<'o, R: Resolve<'o> + Copy>(
     if let Some(arr) = resolved.as_array()
         && let Some(first) = arr.first()
     {
-        let head = resolve_opt(objects, first)?;
+        let head = read::direct(objects, first, rules)?;
         return Ok(head.is_some_and(|head| head.as_name() == Some(b"DeviceRGB")));
     }
     Ok(false)
@@ -709,7 +714,7 @@ where
     check_cancelled(opts)?;
     let mut geom = PageGeom::from_page(page);
     if let Some(dict) = page.dict {
-        geom = geom.with_page_boxes(objects, dict);
+        geom = geom.with_page_boxes(objects, dict, opts.rules);
     }
     let resolved_vp = opts
         .viewport
@@ -798,7 +803,7 @@ where
         .transpose()?
         .flatten();
     if let Some(ref g) = page_group
-        && approximates_group(ctx.objects, g)?
+        && approximates_group(ctx.objects, g, opts.rules)?
     {
         sink.fault(Place::new(page.id, None), Fault::ApproximatedGroup);
         state.approximated = true;
@@ -1035,7 +1040,7 @@ where
     // The most the joined content may come to: nothing is charged, or let
     // go, while it's joined.
     let cap = join.room();
-    for element in contents(objects, written) {
+    for element in contents(objects, written, opts.rules) {
         check_cancelled(opts)?;
         state.work(1)?;
         let (id, pushed) = match element {

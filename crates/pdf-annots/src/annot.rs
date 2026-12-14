@@ -76,7 +76,7 @@ pub fn page_tabs<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some(name) = reader.name_entry(page_dict, page_id, "Tabs")? else {
         return Ok(None);
     };
-    match TabOrder::from_name(name) {
+    match TabOrder::from_name(&name) {
         Some(tab) => Ok(Some(tab)),
         None => {
             reader.say(page_id, None, Fault::WrongType { key: "Tabs" });
@@ -416,14 +416,9 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         budget,
         sink,
     };
-    let Some(raw_annots) = page_dict.get(b"Annots") else {
-        return Ok(Vec::new());
-    };
-    let Some((annots_obj, annots_id)) = reader.reached(raw_annots, page_id)? else {
-        return Ok(Vec::new());
-    };
-    let Some(items) = annots_obj.as_array() else {
-        reader.say(annots_id, annots_obj.at(), Fault::AnnotsNotArray);
+    let Some((items, annots_id, _)) =
+        reader.array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
+    else {
         return Ok(Vec::new());
     };
     phase!(DEBUG, "page_annots", count = items.len());
@@ -433,11 +428,16 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut out = Vec::with_capacity(items.len().min(64));
     for (index, item) in items.iter().enumerate() {
         let direct_ref = item.as_reference();
-        let Some((entry_obj, entry_id)) = reader.reached(item, annots_id)? else {
-            if let Some(dangling) = direct_ref {
-                reader.say(annots_id, item.at(), Fault::DanglingAnnot(dangling));
-            } else {
-                reader.say(annots_id, item.at(), Fault::AnnotNotDict);
+        let (entry, said) = reader.element(item, annots_id, Fault::AnnotNotDict)?;
+        let Some((entry_obj, entry_id)) = entry else {
+            // A reference to a reference, which PDFium's rules don't follow,
+            // was told as no dictionary.
+            match direct_ref {
+                _ if said => {}
+                Some(dangling) => {
+                    reader.say(annots_id, item.at(), Fault::DanglingAnnot(dangling));
+                }
+                None => reader.say(annots_id, item.at(), Fault::AnnotNotDict),
             }
             continue;
         };
@@ -470,7 +470,7 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     index: Option<usize>,
 ) -> Result<Annot<'o>, Error> {
     let subtype = match reader.name_entry(dict, id, "Subtype")? {
-        Some(name) => AnnotSubtype::from_name(name),
+        Some(name) => AnnotSubtype::from_name(&name),
         None => {
             reader.say(id, None, Fault::MissingSubtype);
             AnnotSubtype::Other(Box::default())
@@ -487,37 +487,27 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }
     };
 
-    let contents = reader.text_or_name_entry(dict, id, "Contents")?;
-    let name = reader.text_or_name_entry(dict, id, "NM")?;
+    let contents = reader.text_entry(dict, id, "Contents")?;
+    let name = reader.text_entry(dict, id, "NM")?;
     let modified = match dict.get(b"M") {
         Some(_) => reader.dated_entry(dict, id, "M")?,
         None => None,
     };
     let flags = reader
-        .int_entry(dict, id, "F")?
-        .map_or(AnnotFlags::NONE, AnnotFlags::from_pdf_int);
+        .flags_entry(dict, id, "F")?
+        .map_or(AnnotFlags::NONE, AnnotFlags::from_bits);
     let color = read_color(reader, dict, id, "C")?;
     let (legacy_border, border) = read_borders(reader, dict, id)?;
     let appearances = read_appearances(reader, dict, id)?;
-    let struct_parent = reader
-        .int_entry(dict, id, "StructParent")?
-        .and_then(|n| i32::try_from(n).ok());
-    let oc = match dict.get(b"OC") {
-        Some(raw) => match reader.reached(raw, id)? {
-            Some((obj, oc_id)) if obj.as_dict().is_some() => oc_id,
-            Some((obj, oc_id)) => {
-                reader.say(oc_id, obj.at(), Fault::WrongType { key: "OC" });
-                None
-            }
-            None => None,
-        },
-        None => None,
-    };
+    let struct_parent = reader.int_entry(dict, id, "StructParent")?;
+    let oc = reader
+        .dict_entry(dict, id, "OC")?
+        .and_then(|(_, oc_id)| oc_id);
     let additional_actions = reader.additional_actions(dict, id)?;
 
     let markup = if subtype.is_markup() {
-        let author = reader.text_or_name_entry(dict, id, "T")?;
-        let subject = reader.text_or_name_entry(dict, id, "Subj")?;
+        let author = reader.text_entry(dict, id, "T")?;
+        let subject = reader.text_entry(dict, id, "Subj")?;
         let opacity = reader
             .float_entry(dict, id, "CA")?
             .unwrap_or(1.0)
@@ -525,20 +515,19 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         let fill_opacity = reader
             .float_entry(dict, id, "ca")?
             .map(|v| v.clamp(0.0, 1.0));
-        let rich_text = match dict.get(b"RC") {
-            Some(rc) => match reader.reached(rc, id)? {
-                None => None,
-                Some((rc_obj, _)) if rc_obj.as_stream().is_some() => None,
-                Some(_) => reader.text_entry(dict, id, "RC")?,
-            },
-            None => None,
+        // A text string or a text stream (ISO 32000-2, Table 172): a
+        // stream's text isn't read.
+        let rich_text = if reader.holds_stream(dict, id, "RC")? {
+            None
+        } else {
+            reader.text_entry(dict, id, "RC")?
         };
         let created = reader.dated_entry(dict, id, "CreationDate")?;
         let popup = dict.get(b"Popup").and_then(|o| o.as_reference());
         let in_reply_to = dict.get(b"IRT").and_then(|o| o.as_reference());
         let reply_kind = reader
             .name_entry(dict, id, "RT")?
-            .map_or(ReplyKind::Reply, ReplyKind::from_name);
+            .map_or(ReplyKind::Reply, |name| ReplyKind::from_name(&name));
         Some(MarkupInfo {
             author,
             subject,

@@ -384,4 +384,160 @@ def cases():
         ],
     )
 
+    # 13. An annotation's entries through references and of every type, as each
+    #     getter PDFium reads it by takes them: /Subtype by `GetNameFor`, a name
+    #     written in place; /F by `GetIntegerFor`, one reference, its 32 bits;
+    #     /Rect by `GetRectFor`, exactly four numbers each by `GetFloatAt`;
+    #     /Contents, /T and /NM by `GetUnicodeTextFor`, one reference, a
+    #     string's or a name's text; /Border, /QuadPoints, /L, /Vertices and
+    #     /InkList by `GetArrayFor`, one reference, each number by `GetFloatAt`
+    #     (an /InkList path by `GetArrayAt`); /Annots by `GetArrayFor` and each
+    #     element by `GetDirectObjectAt`, a plain dictionary. The annotation is
+    #     object 5, what its entries name 6 on; object 9 is damaged.
+    damaged = b">>"
+
+    def entry(name, entries=b"", more=None, subtype=b"/Square", rect=b"[10 20 30 40]"):
+        objs = {5: b"<< /Type /Annot /Subtype " + subtype + b" /Rect " + rect + b" " + entries + b" >>",
+                9: damaged}
+        objs.update(more or {})
+        add("entry-" + name, annots=b"[5 0 R]", extra_objs=objs, page_count=1)
+
+    entry("subtype-by-reference", subtype=b"6 0 R", more={6: b"/Text"})
+    entry("subtype-chained", subtype=b"6 0 R", more={6: b"7 0 R", 7: b"/Text"})
+    entry("subtype-string", subtype=b"(Text)")
+    entry("subtype-null", subtype=b"null")
+    entry("flags-by-reference", b"/F 6 0 R", {6: b"4"})
+    entry("flags-chained", b"/F 6 0 R", {6: b"7 0 R", 7: b"4"})
+    entry("flags-dangling", b"/F 8 0 R")
+    entry("flags-damaged", b"/F 9 0 R")
+    entry("flags-real", b"/F 4.9")
+    entry("flags-real-past-i32", b"/F 3000000000.0")
+    entry("flags-true", b"/F true")
+    entry("flags-false", b"/F false")
+    entry("flags-name", b"/F /Print")
+    entry("flags-string", b"/F (4)")
+    entry("flags-null", b"/F null")
+    entry("flags-u32-max", b"/F 4294967295")
+    entry("flags-past-32-bits", b"/F 4294967300")
+    entry("rect-by-reference", rect=b"6 0 R", more={6: b"[10 20 30 40]"})
+    entry("rect-chained", rect=b"6 0 R", more={6: b"7 0 R", 7: b"[10 20 30 40]"})
+    entry("rect-five", rect=b"[10 20 30 40 50]")
+    entry("rect-element-by-reference", rect=b"[10 6 0 R 30 40]", more={6: b"20"})
+    entry("rect-element-chained", rect=b"[10 6 0 R 30 40]", more={6: b"7 0 R", 7: b"20"})
+    entry("rect-element-name", rect=b"[10 /N 30 40]")
+    entry("rect-element-null", rect=b"[10 null 30 40]")
+    entry("rect-element-dangling", rect=b"[10 8 0 R 30 40]")
+    entry("rect-null", rect=b"null")
+    entry("rect-name", rect=b"/Rect")
+    entry("contents-by-reference", b"/Contents 6 0 R", {6: b"(hi)"})
+    entry("contents-chained", b"/Contents 6 0 R", {6: b"7 0 R", 7: b"(hi)"})
+    entry("contents-name", b"/Contents /hi")
+    entry("contents-name-high-bytes", b"/Contents /Caf#E9")
+    entry("contents-number", b"/Contents 42")
+    entry("contents-null", b"/Contents null")
+    entry("author-and-name-by-reference", b"/T 6 0 R /NM 7 0 R", {6: b"(me)", 7: b"(n1)"})
+    entry("author-and-name-chained", b"/T 6 0 R /NM 7 0 R", {6: b"8 0 R", 7: b"8 0 R", 8: b"(me)"})
+    entry("author-and-name-names", b"/T /me /NM /n1")
+    entry("border-by-reference", b"/Border 6 0 R", {6: b"[0 0 3]"})
+    entry("border-chained", b"/Border 6 0 R", {6: b"7 0 R", 7: b"[0 0 3]"})
+    entry("border-element-by-reference", b"/Border [0 0 6 0 R]", {6: b"3"})
+    entry("border-element-chained", b"/Border [0 0 6 0 R]", {6: b"7 0 R", 7: b"3"})
+    entry("border-element-name", b"/Border [0 0 /W]")
+    entry("border-element-null", b"/Border [0 null 2]")
+    entry("border-dangling", b"/Border 8 0 R")
+    quads = b"[72 720 200 720 72 700 200 700]"
+    entry("quadpoints-by-reference", subtype=b"/Highlight", entries=b"/QuadPoints 6 0 R", more={6: quads})
+    entry("quadpoints-chained", subtype=b"/Highlight", entries=b"/QuadPoints 6 0 R",
+          more={6: b"7 0 R", 7: quads})
+    entry("quadpoints-element-by-reference", subtype=b"/Highlight",
+          entries=b"/QuadPoints [72 720 200 6 0 R 72 700 200 700]", more={6: b"720"})
+    entry("quadpoints-element-chained", subtype=b"/Highlight",
+          entries=b"/QuadPoints [72 720 200 6 0 R 72 700 200 700]", more={6: b"7 0 R", 7: b"720"})
+    entry("quadpoints-element-name", subtype=b"/Highlight",
+          entries=b"/QuadPoints [72 720 200 /Y 72 700 200 700]")
+    entry("quadpoints-nine", subtype=b"/Highlight", entries=b"/QuadPoints [72 720 200 720 72 700 200 700 5]")
+    line = b"[15 25 105 75]"
+    entry("line-by-reference", b"/L 6 0 R", {6: line}, subtype=b"/Line")
+    entry("line-chained", b"/L 6 0 R", {6: b"7 0 R", 7: line}, subtype=b"/Line")
+    entry("line-five", b"/L [15 25 105 75 9]", subtype=b"/Line")
+    entry("line-three", b"/L [15 25 105]", subtype=b"/Line")
+    entry("line-element-by-reference", b"/L [15 6 0 R 105 75]", {6: b"25"}, subtype=b"/Line")
+    entry("line-element-chained", b"/L [15 6 0 R 105 75]", {6: b"7 0 R", 7: b"25"}, subtype=b"/Line")
+    entry("line-element-name", b"/L [15 /Y 105 75]", subtype=b"/Line")
+    verts = b"[10 10 90 10 50 85]"
+    entry("vertices-by-reference", b"/Vertices 6 0 R", {6: verts}, subtype=b"/Polygon")
+    entry("vertices-chained", b"/Vertices 6 0 R", {6: b"7 0 R", 7: verts}, subtype=b"/Polygon")
+    entry("vertices-odd", b"/Vertices [10 10 90 10 50]", subtype=b"/Polygon")
+    entry("vertices-element-name", b"/Vertices [10 10 /X 10 50 85]", subtype=b"/Polygon")
+    entry("vertices-element-chained", b"/Vertices [10 10 6 0 R 10 50 85]", {6: b"7 0 R", 7: b"90"},
+          subtype=b"/Polygon")
+    entry("inklist-by-reference", b"/InkList 6 0 R", {6: b"[[10 10 20 25]]"}, subtype=b"/Ink")
+    entry("inklist-chained", b"/InkList 6 0 R", {6: b"7 0 R", 7: b"[[10 10 20 25]]"}, subtype=b"/Ink")
+    entry("inklist-path-by-reference", b"/InkList [6 0 R]", {6: b"[10 10 20 25]"}, subtype=b"/Ink")
+    entry("inklist-path-chained", b"/InkList [6 0 R]", {6: b"7 0 R", 7: b"[10 10 20 25]"}, subtype=b"/Ink")
+    entry("inklist-path-element-name", b"/InkList [[10 10 /X 25]]", subtype=b"/Ink")
+    square = b"<< /Type /Annot /Subtype /Square /Rect [10 20 30 40] /F 4 >>"
+    add("entry-annots-by-reference", annots=b"6 0 R", extra_objs={6: b"[5 0 R]", 5: square}, page_count=1)
+    add("entry-annots-chained", annots=b"6 0 R", extra_objs={6: b"7 0 R", 7: b"[5 0 R]", 5: square},
+        page_count=1)
+    add("entry-annots-element-chained", annots=b"[6 0 R]", extra_objs={6: b"5 0 R", 5: square}, page_count=1)
+    add("entry-annots-element-stream", annots=b"[5 0 R]",
+        extra_objs={5: stream_obj(b"<< /Type /Annot /Subtype /Square /Rect [10 20 30 40]", b"")},
+        page_count=1)
+    add("entry-annots-null", annots=b"null", page_count=1)
+
+    # 14. An appearance found through references and of every type, as PDFium's
+    #     flattening finds it: /AP by `GetDictFor` (two references, a stream's
+    #     dictionary), its /N by `GetDirectObjectFor` (one), a state of it by
+    #     `GetStreamFor` (one), and /AS by `GetByteStringFor` (one reference, a
+    #     name's or a string's bytes). Each annotation's box is 80 by 40, its
+    #     appearance's 20 by 10.
+    def appearances(name, annots, more):
+        objs = {10: stream_obj(b"<<", b"0 0 1 1 re f"),
+                11: stream_obj(b"<< /Type /XObject /Subtype /Form /BBox [0 0 20 10]", b"0 0 20 10 re f"),
+                12: stream_obj(b"<< /Type /XObject /Subtype /Form /BBox [0 0 20 10]", b"0 0 10 5 re f")}
+        objs.update(more)
+        stamps = [b"<< /Subtype /Stamp /Rect [100 %d 180 %d] /F 4 " % (100 + 60 * i, 140 + 60 * i) + a + b" >>"
+                  for i, a in enumerate(annots)]
+        add(name, annots=b"[" + b" ".join(stamps) + b"]", extra_objs=objs, page_extra=b"/Contents 10 0 R",
+            page_count=1, kind="annots-flatten-display")
+
+    appearances(
+        "flatten-display-ap-references",
+        [b"/AP 20 0 R", b"/AP 21 0 R", b"/AP 23 0 R", b"/AP << /N 24 0 R >>", b"/AP << /N 25 0 R >>"],
+        {20: b"<< /N 11 0 R >>", 21: b"22 0 R", 22: b"<< /N 11 0 R >>", 23: b"21 0 R",
+         24: b"11 0 R", 25: b"24 0 R"},
+    )
+    appearances(
+        "flatten-display-ap-states",
+        [b"/AS /On /AP << /N << /On 12 0 R /Off 11 0 R >> >>",
+         b"/AS (On) /AP << /N << /On 12 0 R /Off 11 0 R >> >>",
+         b"/AS 30 0 R /AP << /N << /On 12 0 R /Off 11 0 R >> >>",
+         b"/AS /On /AP << /N << /On 31 0 R /Off 11 0 R >> >>",
+         b"/AS /On /AP << /N << /On 32 0 R /Off 11 0 R >> >>",
+         b"/AS /On /AP << /N 33 0 R >>"],
+        {30: b"/On", 31: b"12 0 R", 32: b"31 0 R", 33: b"<< /On 12 0 R /Off 11 0 R >>"},
+    )
+    appearances(
+        "flatten-display-ap-types",
+        [b"/AP << /N 11 0 R >> /F 40 0 R", b"/AP << /N 11 0 R >> /F 41 0 R", b"/AP 42 0 R",
+         b"/AP << /N 11 0 R >> /F 2.5", b"/AP << /N [11 0 R] >>"],
+        {40: b"2", 41: b"43 0 R", 43: b"2",
+         42: stream_obj(b"<< /N 11 0 R", b"")},
+    )
+
+    # 15. /Subtype as FPDFPage_Flatten reads it, by `GetByteStringFor`: one
+    #     reference, and a string's bytes, so a pop-up written as a string or
+    #     through a reference is passed over as one written as a name is,
+    #     where `FPDFAnnot_GetSubtype`'s `GetNameFor` reads none of them
+    #     (entry-subtype-*). A stamp written as a string is drawn.
+    objs = {10: stream_obj(b"<<", b"0 0 1 1 re f"),
+            11: stream_obj(b"<< /Type /XObject /Subtype /Form /BBox [0 0 20 10]", b"0 0 20 10 re f"),
+            30: b"/Popup", 31: b"32 0 R", 32: b"/Popup"}
+    subtypes = [b"/Popup", b"(Popup)", b"30 0 R", b"31 0 R", b"(Stamp)"]
+    annots = [b"<< /Subtype " + st + b" /Rect [100 %d 180 %d] /F 4 /AP << /N 11 0 R >> >>"
+              % (100 + 60 * i, 140 + 60 * i) for i, st in enumerate(subtypes)]
+    add("flatten-display-subtype-popup", annots=b"[" + b" ".join(annots) + b"]", extra_objs=objs,
+        page_extra=b"/Contents 10 0 R", page_count=1, kind="annots-flatten-display")
+
     return list(ROWS)

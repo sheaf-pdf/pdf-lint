@@ -10,8 +10,14 @@
 //! the input's first bytes give, it reads back as the value renumbered in
 //! memory; and put in an overlay over a map that holds it, what's put is
 //! read back as put, new numbers are past the map's, and the map is
-//! untouched. And the same input as a text string: decoded by ISO 32000-2's
-//! rules and PDFium's, and encoded and read back.
+//! untouched; and its dictionaries read through every one of pdf-objects'
+//! accessors under both rules, each reference in them given a kind of
+//! object the input's first bytes pick (a chain past the references
+//! followed, a loop as long, damaged, behind a password among them): the
+//! same answer whatever the sink, what's reached through those references
+//! at most, and a loop none and told, however long. And the same input as
+//! a text string: decoded by ISO 32000-2's rules and PDFium's, and encoded
+//! and read back.
 
 #![no_main]
 

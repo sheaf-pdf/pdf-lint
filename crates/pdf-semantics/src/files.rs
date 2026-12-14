@@ -10,6 +10,7 @@
 
 use std::fmt;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
@@ -21,7 +22,7 @@ use crate::date::Date;
 use crate::info::{Dated, Len, len};
 use crate::phases::phase;
 use crate::tree::{self, names, write_names};
-use crate::{ByRef, Fault, reached};
+use crate::{ByRef, Entries, Fault, reached, telling};
 
 /// Associated-file relationship (`/AFRelationship`, ISO 32000-2 §14.13
 /// Table 43).
@@ -281,57 +282,33 @@ fn read_spec_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         .or(fallback)
         .unwrap_or_default();
 
-    let description = text_entry(objects, dict, id, "Desc", rules, sink)?;
-    let volatile = match dict.get(b"V") {
-        Some(raw) => match reached(objects, raw, id, sink)? {
-            Some((o, vid)) => match o.as_bool() {
-                Some(b) => b,
-                None => {
-                    say(sink, vid, o.at(), Fault::FileSpecWrongType { key: "V" });
-                    false
-                }
-            },
-            None => false,
+    // `/Desc` in place by PDFium's rules (`FPDFAttachment_GetDescription`
+    // reads it by `GetObjectFor`), as a string; its chain by ISO's.
+    let description = match rules {
+        Rules::Pdfium => match dict.get(b"Desc") {
+            Some(desc) if desc.as_reference().is_none() => {
+                let mut read = entries(objects, rules, sink);
+                string_value(&mut read, desc, id, "Desc")?
+            }
+            _ => None,
         },
-        None => false,
+        _ => text_entry(objects, dict, id, "Desc", rules, sink)?,
     };
-    let relationship = match dict.get(b"AFRelationship") {
-        Some(raw) => match reached(objects, raw, id, sink)? {
-            Some((o, rid)) => match o.as_name() {
-                Some(n) => Some(AfRelationship::from_name(n)),
-                None => {
-                    say(
-                        sink,
-                        rid,
-                        o.at(),
-                        Fault::FileSpecWrongType {
-                            key: "AFRelationship",
-                        },
-                    );
-                    None
-                }
-            },
-            None => None,
-        },
-        None => None,
+    let mut read = entries(objects, rules, sink);
+    // PDFium reads no /V, so it's read as ISO 32000-2 reads it.
+    let wrong = Fault::FileSpecWrongType { key: "V" };
+    let volatile = read
+        .bool_by(dict, id, "V", Rules::Iso, wrong)?
+        .unwrap_or(false);
+    let wrong = Fault::FileSpecWrongType {
+        key: "AFRelationship",
     };
+    let relationship = read.name(dict, id, "AFRelationship", wrong)?;
+    let relationship = relationship.map(AfRelationship::from_name);
 
-    let embedded = match dict.get(b"EF") {
-        Some(raw_ef) => match reached(objects, raw_ef, id, sink)? {
-            Some((ef_obj, ef_id)) => match ef_obj.as_dict() {
-                Some(ef_dict) => read_ef_dict(objects, dict, ef_dict, ef_id, rules, sink)?,
-                None => {
-                    say(
-                        sink,
-                        ef_id,
-                        ef_obj.at(),
-                        Fault::FileSpecWrongType { key: "EF" },
-                    );
-                    None
-                }
-            },
-            None => None,
-        },
+    let wrong = Fault::FileSpecWrongType { key: "EF" };
+    let embedded = match read.dict(dict, id, "EF", wrong)? {
+        Some((ef_dict, ef_id)) => read_ef_dict(objects, dict, ef_dict, ef_id, rules, sink)?,
         None => None,
     };
 
@@ -368,94 +345,58 @@ fn read_ef_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             say(sink, within, raw.at(), Fault::FileSpecInvalid);
             continue;
         }
-        let Some((stream_obj, Some(stream_id))) = reached(objects, raw, within, sink)? else {
-            if !raw.is_null() {
-                say(sink, within, raw.at(), Fault::FileSpecWrongType { key });
-            }
-            continue;
-        };
-        if let Some(stream) = stream_obj.as_stream() {
+        // Through one reference by PDFium's rules (`GetStreamFor`).
+        let mut told = telling(sink, Some(Fault::FileSpecWrongType { key }));
+        let objects = ByRef(objects);
+        if let Some((stream_id, stream)) =
+            access::stream_of_with(objects, raw, within, rules, &mut told)?
+        {
             target = Some((stream_id, &stream.dict));
             break;
         }
-        say(
-            sink,
-            Some(stream_id),
-            stream_obj.at(),
-            Fault::FileSpecWrongType { key },
-        );
     }
 
     let Some((stream_id, sdict)) = target else {
         return Ok(None);
     };
 
-    let subtype = match sdict.get(b"Subtype") {
-        Some(raw) => match reached(objects, raw, Some(stream_id), sink)? {
-            Some((o, sid)) => match o.as_name() {
-                Some(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
-                None => {
-                    say(
-                        sink,
-                        sid,
-                        o.at(),
-                        Fault::FileSpecWrongType { key: "Subtype" },
-                    );
-                    None
-                }
-            },
-            None => None,
-        },
-        None => None,
-    };
+    let stream = Some(stream_id);
+    let mut read = entries(objects, rules, sink);
+    let wrong = Fault::FileSpecWrongType { key: "Subtype" };
+    let subtype = read.name(sdict, stream, "Subtype", wrong)?;
+    let subtype = subtype.map(|bytes| String::from_utf8_lossy(bytes).into_owned());
 
     let (mut size, mut created, mut modified, mut checksum) = (None, None, None, None);
-    if let Some(raw_params) = sdict.get(b"Params")
-        && let Some((p_obj, p_id)) = reached(objects, raw_params, Some(stream_id), sink)?
-    {
-        if let Some(p_dict) = p_obj.as_dict() {
-            if let Some(raw_sz) = p_dict.get(b"Size")
-                && let Some((sz_obj, sz_id)) = reached(objects, raw_sz, p_id, sink)?
-            {
-                match sz_obj.as_integer() {
-                    Some(n) if n >= 0 => size = u64::try_from(n).ok(),
-                    _ => say(
-                        sink,
-                        sz_id,
-                        sz_obj.at(),
-                        Fault::FileSpecWrongType { key: "Size" },
-                    ),
-                }
+    let wrong = Fault::FileSpecWrongType { key: "Params" };
+    if let Some((p_dict, p_id)) = read.dict(sdict, stream, "Params", wrong)? {
+        let wrong = Fault::FileSpecWrongType { key: "Size" };
+        match read.integer(p_dict, p_id, "Size", wrong)? {
+            Some(n) if n >= 0 => size = u64::try_from(n).ok(),
+            Some(_) => {
+                let at = p_dict.get(b"Size").and_then(Object::at);
+                say(read.sink, p_id, at, wrong);
             }
-            created = date_entry(objects, p_dict, p_id, "CreationDate", rules, sink)?;
-            modified = date_entry(objects, p_dict, p_id, "ModDate", rules, sink)?;
-            if let Some(raw_cs) = p_dict.get(b"CheckSum")
-                && let Some((cs_obj, cs_id)) = reached(objects, raw_cs, p_id, sink)?
-            {
-                match cs_obj.value() {
-                    Value::String(Str::Bytes(bytes), _) if bytes.len() == 16 => {
-                        let mut arr = [0u8; 16];
-                        arr.copy_from_slice(&bytes[..]);
-                        checksum = Some(arr);
-                    }
-                    Value::String(Str::Encrypted(_), _) => {
-                        return Err(locked_str(cs_id, "CheckSum"));
-                    }
-                    _ => say(
-                        sink,
-                        cs_id,
-                        cs_obj.at(),
-                        Fault::FileSpecWrongType { key: "CheckSum" },
-                    ),
-                }
+            None => {}
+        }
+        created = date_entry(objects, p_dict, p_id, "CreationDate", rules, sink)?;
+        modified = date_entry(objects, p_dict, p_id, "ModDate", rules, sink)?;
+        let wrong = Fault::FileSpecWrongType { key: "CheckSum" };
+        let sum = {
+            let mut told = telling(sink, Some(wrong));
+            let objects = ByRef(objects);
+            access::string_for_with(objects, p_dict, p_id, b"CheckSum", rules, &mut told)?
+        };
+        match sum {
+            Some(bytes) if bytes.len() == 16 => {
+                let mut arr = [0u8; 16];
+                arr.copy_from_slice(bytes);
+                checksum = Some(arr);
             }
-        } else {
-            say(
-                sink,
-                p_id,
-                p_obj.at(),
-                Fault::FileSpecWrongType { key: "Params" },
-            );
+            Some(_) => {
+                let at = p_dict.get(b"CheckSum").and_then(Object::at);
+                say(sink, p_id, at, wrong);
+            }
+            None => {}
         }
     }
 
@@ -485,19 +426,9 @@ pub fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<FileSpec>, Unreadable> {
-    let Some(raw_names) = catalog.get(b"Names") else {
-        return Ok(Vec::new());
-    };
-    let Some((names_obj, names_id)) = reached(&objects, raw_names, None, sink)? else {
-        return Ok(Vec::new());
-    };
-    let Some(names_dict) = names_obj.as_dict() else {
-        say(
-            sink,
-            names_id,
-            names_obj.at(),
-            Fault::FileSpecWrongType { key: "Names" },
-        );
+    let wrong = Fault::FileSpecWrongType { key: "Names" };
+    let names_read = entries(&objects, rules, sink).dict(catalog, None, "Names", wrong)?;
+    let Some((names_dict, names_id)) = names_read else {
         return Ok(Vec::new());
     };
     let Some(ef_root) = names_dict.get(b"EmbeddedFiles") else {
@@ -553,12 +484,10 @@ pub fn associated_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
     sink: &mut S,
 ) -> Result<Vec<FileSpec>, Unreadable> {
-    let Some(raw_af) = dict.get(b"AF") else {
+    let Some(found) = entries(&objects, rules, sink).entry(dict, within, "AF")? else {
         return Ok(Vec::new());
     };
-    let Some((af_obj, af_id)) = reached(&objects, raw_af, within, sink)? else {
-        return Ok(Vec::new());
-    };
+    let (af_obj, af_id) = (found.object, found.owner);
     // ISO 32000-2 §14.13 requires an array of file specification dictionaries;
     // under `Rules::Pdfium` tolerate a single direct/indirect dictionary too.
     match af_obj.value() {
@@ -608,6 +537,23 @@ impl Sink<Fault> for TreeCollector<'_> {
     }
 }
 
+/// The entries of a file specification's dictionaries, read through
+/// `access` under `rules`.
+fn entries<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: &'s R,
+    rules: Rules,
+    sink: &'s mut S,
+) -> Entries<'s, ByRef<'s, R>, S> {
+    Entries {
+        objects: ByRef(objects),
+        rules,
+        sink,
+    }
+}
+
+/// `key` as a string, decoded: through one reference by PDFium's rules, as
+/// `CPDF_FileSpec::GetFileName` reads a file name (`GetDirectObjectFor`), and
+/// its chain by ISO's; a name, or any other type, none and told.
 fn text_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: &R,
     dict: &'o Dict,
@@ -616,22 +562,39 @@ fn text_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
     sink: &mut S,
 ) -> Result<Option<String>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
+    let mut read = entries(objects, rules, sink);
+    let Some(found) = read.entry(dict, within, key)? else {
         return Ok(None);
     };
-    let Some((obj, id)) = reached(objects, raw, within, sink)? else {
-        return Ok(None);
-    };
-    match obj.value() {
-        Value::String(Str::Bytes(bytes), _) => Ok(Some(text::decode_str(bytes, rules))),
-        Value::String(Str::Encrypted(_), _) => Err(locked_str(id, key)),
+    string_value(&mut read, found.object, found.owner, key)
+}
+
+/// `value`, reached in `within`, as `key`'s string, decoded; none, and told,
+/// where it's none.
+fn string_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    read: &mut Entries<'_, R, S>,
+    value: &'o Object,
+    within: Option<ObjectId>,
+    key: &'static str,
+) -> Result<Option<String>, Unreadable> {
+    match value.value() {
+        Value::String(Str::Bytes(bytes), _) => Ok(Some(text::decode_str(bytes, read.rules))),
+        Value::String(Str::Encrypted(_), _) => Err(locked_str(within, key)),
+        Value::Null => Ok(None),
         _ => {
-            say(sink, id, obj.at(), Fault::FileSpecWrongType { key });
+            say(
+                read.sink,
+                within,
+                value.at(),
+                Fault::FileSpecWrongType { key },
+            );
             Ok(None)
         }
     }
 }
 
+/// `key` as a date, a text string (`GetUnicodeTextFor` by PDFium's rules)
+/// read as one; kept as text where it doesn't read as a date, which is told.
 fn date_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: &R,
     dict: &'o Dict,
@@ -640,24 +603,15 @@ fn date_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
     sink: &mut S,
 ) -> Result<Option<Dated>, Unreadable> {
-    let Some(raw) = dict.get(key.as_bytes()) else {
+    let wrong = Fault::FileSpecWrongType { key };
+    let Some(s) = entries(objects, rules, sink).text(dict, within, key, wrong)? else {
         return Ok(None);
-    };
-    let Some((obj, id)) = reached(objects, raw, within, sink)? else {
-        return Ok(None);
-    };
-    let s = match obj.value() {
-        Value::String(Str::Bytes(bytes), _) => text::decode_str(bytes, rules),
-        Value::String(Str::Encrypted(_), _) => return Err(locked_str(id, key)),
-        _ => {
-            say(sink, id, obj.at(), Fault::FileSpecWrongType { key });
-            return Ok(None);
-        }
     };
     Ok(Some(match Date::read(&s) {
         Ok(d) => Dated::Date(d),
         Err(error) => {
-            say(sink, id, obj.at(), Fault::FileSpecDate { key, error });
+            let at = dict.get(key.as_bytes()).and_then(Object::at);
+            say(sink, within, at, Fault::FileSpecDate { key, error });
             Dated::Text(s)
         }
     }))
@@ -854,8 +808,8 @@ mod tests {
     use pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams, dict};
 
     use super::{
-        AfRelationship, NewEmbeddedFile, associated_files, embedded_files, write_embedded,
-        write_embedded_tree,
+        AfRelationship, NewEmbeddedFile, associated_files, embedded_files, read_spec,
+        write_embedded, write_embedded_tree,
     };
     use pdf_objects::limits::Budget;
 
@@ -925,5 +879,23 @@ mod tests {
         spec.description = Some(long.clone());
         let desc = desc.with_description(&long);
         crate::hygiene::bounded("a file", &format!("{spec:?} {desc:?}"));
+    }
+
+    /// PDFium reads no `/V`, so it's read through its references by either
+    /// rules, as ISO 32000-2 reads it.
+    #[test]
+    fn volatile_by_reference_is_read_through_it_by_either_rules() {
+        let objects = BTreeMap::from([(ObjectId::new(1, 0), Object::from(true))]);
+        let spec = Object::from(dict! {
+            "Type" => Object::name("Filespec"),
+            "UF" => Object::text("a.xml"),
+            "V" => Object::reference(1),
+        });
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut faults = Vec::new();
+            let read = read_spec(&objects, &spec, None, rules, &mut faults);
+            assert!(read.unwrap().unwrap().volatile, "{rules:?}");
+            assert!(faults.is_empty(), "{faults:?}");
+        }
     }
 }

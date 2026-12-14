@@ -494,7 +494,7 @@ fn edited<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) {
 /// doesn't read.
 fn form_fonts(doc: &pdf_structure::Document) -> Option<&Dict> {
     fn entry<'d>(doc: &'d pdf_structure::Document, dict: &'d Dict, key: &[u8]) -> Option<&'d Dict> {
-        let reached = pdf_objects::access::follow(doc, dict.get(key)?, pdf_objects::limits::HOPS);
+        let reached = pdf_objects::access::follow(doc, dict.get(key)?);
         reached.ok().flatten()?.object.as_dict()
     }
     let form = entry(doc, doc.catalog()?, b"AcroForm")?;

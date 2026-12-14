@@ -4,7 +4,7 @@
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve};
+use pdf_objects::{Dict, ObjectId, Resolve};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -77,16 +77,20 @@ impl FormKind {
     /// [`Form::has_xfa`](crate::Form::has_xfa) says by the same rules. What
     /// counts as `/XFA` and as a true `/NeedsRendering` goes by `rules`:
     ///
-    /// - [`Rules::Pdfium`], as of chromium/8152: an `/XFA` entry counts
-    ///   whatever it holds, `null` and a reference to no object among them;
-    ///   `/NeedsRendering` counts only as the boolean `true` written in the
-    ///   catalog itself, not one reached by reference.
-    /// - [`Rules::Iso`]: `/XFA` counts where it is, or refers to, a stream
-    ///   or an array, the two types the entry has (ISO 32000-2 §12.7.3,
-    ///   Table 224). One that is `null`, or a reference to `null` or to no
-    ///   object, is no entry (§7.3.9, §7.3.10); one of another type is none
-    ///   either, and a [`Fault::WrongType`]. `/NeedsRendering` is read
-    ///   through a reference as any entry is, and is true only as a boolean.
+    /// - [`Rules::Pdfium`], as of chromium/8152: the form dictionary is the
+    ///   catalog's `/AcroForm` through two references at most, a stream's
+    ///   dictionary among them, as `GetDictFor` reads it; an `/XFA` entry counts whatever it holds,
+    ///   `null` and a reference to no object among them; `/NeedsRendering`
+    ///   counts only as the boolean `true` written in the catalog itself,
+    ///   not one reached by reference.
+    /// - [`Rules::Iso`]: `/AcroForm` is read through its chain of
+    ///   references, a dictionary and not a stream's. `/XFA` counts where it
+    ///   is, or refers to, a stream or an array, the two types the entry has
+    ///   (ISO 32000-2 §12.7.3, Table 224). One that is `null`, or a
+    ///   reference to `null` or to no object, is no entry (§7.3.9, §7.3.10);
+    ///   one of another type is none either, and a [`Fault::WrongType`].
+    ///   `/NeedsRendering` is read through a reference as any entry is, and
+    ///   is true only as a boolean.
     ///
     /// By either, the last of an entry written twice is the one read.
     ///
@@ -103,8 +107,9 @@ impl FormKind {
 
     /// The kind of form a document holds, as [`read`](Self::read) reads it,
     /// reporting recoverable ISO 32000-2 departures to `sink`: an
-    /// `/AcroForm` that is no dictionary, and by [`Rules::Iso`] an `/XFA`
-    /// that is neither a stream nor an array.
+    /// `/AcroForm` that is no dictionary, a `/NeedsRendering` that is no
+    /// boolean, and by [`Rules::Iso`] an `/XFA` that is neither a stream nor
+    /// an array.
     ///
     /// # Errors
     ///
@@ -127,13 +132,7 @@ impl FormKind {
         if !has_xfa(&mut reader, form, id)? {
             return Ok(Self::AcroForm);
         }
-        let needs_rendering = if rules == Rules::Pdfium {
-            catalog.get("NeedsRendering").and_then(Object::as_bool)
-        } else {
-            reader
-                .entry(catalog, None, "NeedsRendering")?
-                .and_then(|(object, _)| object.as_bool())
-        };
+        let needs_rendering = reader.bool_entry(catalog, None, "NeedsRendering")?;
         Ok(if needs_rendering == Some(true) {
             Self::XfaFull
         } else {
@@ -175,7 +174,7 @@ pub(crate) fn has_xfa<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 mod tests {
     use std::collections::HashMap;
 
-    use pdf_objects::{ObjectId, Unreadable, Why, dict};
+    use pdf_objects::{Object, ObjectId, Unreadable, Why, dict};
 
     use super::*;
 
@@ -261,6 +260,33 @@ mod tests {
                 FormKind::None
             );
         }
+    }
+
+    /// By PDFium's rules the form dictionary is read through two references,
+    /// as `GetDictFor` reads it, and told of only where a third is met; by
+    /// ISO's through the whole chain, told of nowhere.
+    #[test]
+    fn a_form_through_references_is_read_as_far_as_the_rules_go() {
+        let objects = HashMap::from([
+            (id(5), Object::from(dict! { "XFA" => Vec::<Object>::new() })),
+            (id(6), Object::reference(5)),
+            (id(7), Object::reference(6)),
+        ]);
+        let read = |first: u32, rules| {
+            let catalog = dict! { "AcroForm" => Object::reference(first) };
+            let mut told: Vec<(pdf_objects::fault::Place, Fault)> = Vec::new();
+            let kind = FormKind::read_with(&objects, &catalog, rules, &mut told).unwrap();
+            let told: Vec<_> = told.into_iter().map(|(_, fault)| fault).collect();
+            (kind, told)
+        };
+        let fore = FormKind::XfaForeground;
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            assert_eq!(read(5, rules), (fore, vec![]), "{rules:?}");
+            assert_eq!(read(6, rules), (fore, vec![]), "{rules:?}");
+        }
+        assert_eq!(read(7, Rules::Iso), (fore, vec![]));
+        let wrong = Fault::WrongType { key: "AcroForm" };
+        assert_eq!(read(7, Rules::Pdfium), (FormKind::None, vec![wrong]));
     }
 
     #[test]

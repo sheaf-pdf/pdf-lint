@@ -2395,8 +2395,11 @@ fn by_iso_s_rules_a_root_s_departures_are_said() {
     assert_eq!(faults, [Fault::PageTreeType]);
 }
 
+/// A chain is followed, and not said: an object may be only a reference
+/// (ISO 32000-2, 7.3.10). A loop of them names no object: the kid is none,
+/// and the loop said, where the walk failed for it.
 #[test]
-fn by_iso_s_rules_a_chain_is_followed_and_said() {
+fn by_iso_s_rules_a_chain_is_followed_and_a_loop_said() {
     let (list, faults) = iso_with(
         3,
         "<< /Type /Pages /Parent 2 0 R /Kids [8 0 R 6 0 R] /Count 2 >>",
@@ -2409,11 +2412,24 @@ fn by_iso_s_rules_a_chain_is_followed_and_said() {
     let (list, faults) = iso(&objects);
     // Its number the object's own.
     assert_eq!(list, [FIVE, SIX, FOUR]);
-    assert_eq!(faults, [Fault::PageTreeChain]);
+    assert_eq!(faults, []);
     // And PDFium's has a place there with no page.
     let read = open(&objects).unwrap();
     assert_eq!(read[0].id, Some(ObjectId::new(8, 0)));
     assert!(!read[0].loads);
+
+    let mut objects = well_formed();
+    objects.push(object(8, "9 0 R"));
+    objects.push(object(9, "8 0 R"));
+    objects[2].1 = "<< /Type /Pages /Parent 2 0 R /Kids [8 0 R 6 0 R] /Count 2 >>".to_string();
+    let (list, faults) = iso(&objects);
+    assert_eq!(list, [SIX, FOUR]);
+    let looped = Fault::ReferenceLoop {
+        id: ObjectId::new(8, 0),
+    };
+    assert_eq!(faults.first(), Some(&looped), "{faults:?}");
+    let unchecked = |fault: &Fault| matches!(fault, Fault::Unchecked { .. });
+    assert!(!faults.iter().any(unchecked), "{faults:?}");
 }
 
 #[test]
@@ -2636,8 +2652,9 @@ fn a_fault_says_where_it_is() {
 fn what_only_a_sink_reads_fails_no_walk() {
     // A node's /Count and its own /Parent: read only for a sink that wants
     // faults, so nothing that fails there can fail a walk, whatever its why.
-    // What doesn't read is the count or the parent said; past a cap or a
-    // password, as a loop of references is past one, it isn't checked.
+    // What doesn't read is the count or the parent said, and so is a loop of
+    // references, which names no object; past a cap or a password it isn't
+    // checked.
     let by_chain = [(7, "7 0 R")];
     let shapes = [
         (
@@ -2702,7 +2719,14 @@ fn what_only_a_sink_reads_fails_no_walk() {
                 assert!(faults.contains(&fault), "{faults:?}");
                 continue;
             }
-            let why = why.unwrap_or(Why::Capped);
+            let Some(why) = why else {
+                let looped = Fault::ReferenceLoop {
+                    id: ObjectId::new(7, 0),
+                };
+                assert!(faults.contains(&looped), "{root} {kid}: {faults:?}");
+                assert!(faults.contains(&fault), "{root} {kid}: {faults:?}");
+                continue;
+            };
             let unchecked = Fault::Unchecked {
                 id: ObjectId::new(7, 0),
                 why,

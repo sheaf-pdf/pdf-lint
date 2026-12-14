@@ -8,7 +8,7 @@ use pdf_content_streams::{Concat, FillRule};
 use pdf_gfx::{ActiveColorSpace, Event, Matrix, Point, Rect};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable};
 use vello_cpu::Pixmap as VelloPixmap;
 
 use crate::canvas2d::{Canvas2d, build_vello_pixmap_straight, segs_to_bez_path};
@@ -21,6 +21,7 @@ use crate::fault::Fault;
 use crate::limits::MESH_TRIANGLES;
 use crate::opts::RenderOpts;
 use crate::phases::phase;
+use crate::read;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ActiveColorKey {
@@ -60,43 +61,26 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_color::Fault> for ColorSink<'_, S> {
     }
 }
 
-/// `obj`, or the object its reference names: none where that isn't there,
-/// or is damaged ([`Triage::Damaged`]), as PDFium reads one; any other
-/// reason it doesn't read is the `Err` ([`Unreadable::triage`]).
-#[inline]
-pub(crate) fn resolve_opt<'o, R: Resolve<'o>>(
-    objects: R,
-    obj: &'o Object,
-) -> Result<Option<&'o Object>, Unreadable> {
-    match obj.as_reference() {
-        None => Ok(Some(obj)),
-        Some(id) => match objects.resolve(id).map_err(Unreadable::triage) {
-            Ok(v) => Ok(v),
-            Err(Triage::Damaged(_)) => Ok(None),
-            Err(Triage::Limit(u) | Triage::Propagate(u)) => Err(u),
-        },
-    }
-}
-
-/// Resolves an entry inside `/Resources/<category>/<name>`, falling back to
-/// `page_resources` when `resources` omits `<category>`, matching PDFium's
-/// resource inheritance while propagating what doesn't read for a reason
-/// that isn't the file's damage ([`resolve_opt`]).
+/// Looks `name` up in `resources`' dictionary of `category`, or in
+/// `page_resources`' where `resources` has none of that category, as PDFium's
+/// content parser finds a resource (`FindResourceHolder`): each resources
+/// dictionary and its category read by `rules` ([`read::dict`],
+/// [`read::dict_for`]), and the entry given as written, for its caller to
+/// read. Propagates what doesn't read for a reason that isn't the file's
+/// damage.
 pub(crate) fn lookup_resource_entry<'o, R: Resolve<'o> + Copy>(
     objects: R,
     resources: Option<&'o Object>,
     page_resources: Option<&'o Object>,
     category: &[u8],
     name: &[u8],
+    rules: Rules,
 ) -> Result<Option<&'o Object>, Unreadable> {
     let cat_in = |res: &'o Object| -> Result<Option<&'o Dict>, Unreadable> {
-        let Some(res_dict) = resolve_opt(objects, res)?.and_then(Object::as_dict) else {
+        let Some(res_dict) = read::dict(objects, res, rules)? else {
             return Ok(None);
         };
-        let Some(cat_val) = res_dict.get(category) else {
-            return Ok(None);
-        };
-        Ok(resolve_opt(objects, cat_val)?.and_then(Object::as_dict))
+        read::dict_for(objects, res_dict, category, rules)
     };
     if let Some(res) = resources
         && let Some(cat) = cat_in(res)?
@@ -177,7 +161,15 @@ where
             Some(&device_obj)
         }
         ActiveColorSpace::Named(name) => {
-            lookup_resource_entry(objects, resources, page_resources, b"ColorSpace", name)?
+            let rules = ctx.opts.rules;
+            lookup_resource_entry(
+                objects,
+                resources,
+                page_resources,
+                b"ColorSpace",
+                name,
+                rules,
+            )?
         }
         ActiveColorSpace::Pattern | _ => None,
     };
@@ -318,6 +310,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let objects = ctx.objects;
+    let rules = ctx.opts.rules;
     check_cancelled(ctx.opts)?;
     if layer_depth + 1 > state.caps.layer_depth {
         sink.fault(Place::new(None, None), Fault::LayerDepthExceeded);
@@ -325,8 +318,14 @@ where
         return Ok(ResolvedPaint::None);
     }
 
-    let Some(pat_entry) =
-        lookup_resource_entry(objects, resources, page_resources, b"Pattern", pat_name)?
+    let Some(pat_entry) = lookup_resource_entry(
+        objects,
+        resources,
+        page_resources,
+        b"Pattern",
+        pat_name,
+        rules,
+    )?
     else {
         sink.fault(Place::new(None, None), Fault::InvalidPattern);
         state.approximated = true;
@@ -354,8 +353,13 @@ where
         }
     };
 
-    let pat_type = dict_int(objects, dict, b"PatternType")?.unwrap_or(0);
-    let pat_matrix = dict_matrix(objects, dict, b"Matrix")?.unwrap_or(Matrix::IDENTITY);
+    // PDFium reads `/PatternType`, `/PaintType` by `GetIntegerFor`, `/XStep`
+    // and `/YStep` by `GetFloatFor`, `/Matrix` by `GetMatrixFor` (the
+    // identity unless six numbers) and `/BBox` by `GetRectFor` (empty unless
+    // four), as `read` reads each by its rules.
+    let pat_type = read::integer(objects, dict, b"PatternType", rules)?.unwrap_or(0);
+    let pat_matrix = read::numbers::<6, _>(objects, dict, b"Matrix", rules)?
+        .map_or(Matrix::IDENTITY, Matrix::from_array);
     // ISO 32000-2 §8.7.2: pattern space maps to the enclosing stream's initial
     // coordinate space (`stream_base_ctm`), then onto device pixels (`page_to_device`).
     let pat_to_device = pat_matrix.then(stream_base_ctm).then(page_to_device);
@@ -375,15 +379,27 @@ where
                 state.approximated = true;
                 return Ok(ResolvedPaint::None);
             }
-            let paint_type = dict_int(objects, dict, b"PaintType")?.unwrap_or(1);
-            let Some([bx0, by0, bx1, by1]) = dict_float4(objects, dict, b"BBox")? else {
+            // Uncolored by PDFium's rules unless `/PaintType` is 1, as its
+            // tiling pattern holds it (`GetIntegerFor("PaintType") == 1`);
+            // by ISO's where it's 2, the one value that says so (8.7.3.1).
+            let paint_type = read::integer(objects, dict, b"PaintType", rules)?;
+            let uncolored = match rules {
+                Rules::Iso => paint_type == Some(2),
+                _ => paint_type != Some(1),
+            };
+            let Some([bx0, by0, bx1, by1]) = read::numbers::<4, _>(objects, dict, b"BBox", rules)?
+            else {
                 sink.fault(Place::new(Some(sid), None), Fault::InvalidPattern);
                 state.approximated = true;
                 return Ok(ResolvedPaint::None);
             };
             let bbox = Rect::new(bx0, by0, bx1, by1);
-            let x_step = dict_float(objects, dict, b"XStep")?.unwrap_or(0.0).abs();
-            let y_step = dict_float(objects, dict, b"YStep")?.unwrap_or(0.0).abs();
+            let x_step = read::number(objects, dict, b"XStep", rules)?
+                .unwrap_or(0.0)
+                .abs();
+            let y_step = read::number(objects, dict, b"YStep", rules)?
+                .unwrap_or(0.0)
+                .abs();
             if bbox.is_empty() || !(x_step > 1e-4 && y_step > 1e-4) {
                 sink.fault(Place::new(Some(sid), None), Fault::InvalidPattern);
                 state.approximated = true;
@@ -404,7 +420,7 @@ where
             let tile_w = (ideal_w as u32).clamp(1, max_side);
             let tile_h = (ideal_h as u32).clamp(1, max_side);
 
-            let uncolored_rgba = if paint_type == 2 {
+            let uncolored_rgba = if uncolored {
                 match eval_solid_color(
                     ctx,
                     underlying_space,
@@ -431,7 +447,7 @@ where
             };
             let paint_transform = tile_to_pat.then(pat_to_device);
 
-            let alpha_u8 = if paint_type != 2 && alpha < 1.0 {
+            let alpha_u8 = if !uncolored && alpha < 1.0 {
                 (alpha.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
             } else {
                 255
@@ -696,7 +712,8 @@ where
         return Ok(None);
     };
 
-    let shading_type = dict_int(objects, dict, b"ShadingType")?.unwrap_or(0);
+    let rules = opts.rules;
+    let shading_type = read::integer(objects, dict, b"ShadingType", rules)?.unwrap_or(0);
     phase!(
         DEBUG,
         "eval_shading",
@@ -710,10 +727,11 @@ where
         state.approximated = true;
         return Ok(None);
     };
-    let cs_resolved = resolve_opt(objects, cs_raw)?;
+    let cs_resolved = read::direct(objects, cs_raw, rules)?;
     let cs_obj = match cs_resolved.and_then(Object::as_name) {
         Some(name) if !matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK") => {
-            lookup_resource_entry(objects, resources, page_resources, b"ColorSpace", name)?
+            let category = b"ColorSpace";
+            lookup_resource_entry(objects, resources, page_resources, category, name, rules)?
                 .unwrap_or(cs_raw)
         }
         _ => cs_raw,
@@ -737,7 +755,7 @@ where
 
     let alpha_u8 = (alpha.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let bg_rgba = if include_background {
-        dict_float_vec(objects, dict, b"Background")?
+        read::floats(objects, dict, b"Background", rules)?
             .and_then(|vals| {
                 prepared
                     .eval_with_rules(&vals, opts.rules)
@@ -774,8 +792,14 @@ where
         return Ok(None);
     }
 
-    let shading_bbox =
-        dict_float4(objects, dict, b"BBox")?.map(|[a, b, c, d]| Rect::new(a, b, c, d));
+    // By PDFium's rules a `/BBox` there that isn't four numbers is an empty
+    // rectangle (`GetRectFor`), which the shading is clipped to: nothing is
+    // drawn. By ISO's it's none, and the shading isn't clipped.
+    let shading_bbox = read::numbers::<4, _>(objects, dict, b"BBox", rules)?;
+    if shading_bbox.is_none() && rules != Rules::Iso && dict.has(b"BBox") {
+        return Ok(None);
+    }
+    let shading_bbox = shading_bbox.map(|[a, b, c, d]| Rect::new(a, b, c, d));
 
     // Each sample a function-based, axial or radial shading evaluates is a
     // unit of the render's work; a mesh's are charged as it steps.
@@ -867,7 +891,7 @@ where
 fn read_shading_functions<'o, O, S>(
     objects: O,
     dict: &'o Dict,
-    rules: pdf_objects::Rules,
+    rules: Rules,
     budget: &mut Budget,
     sink: &mut ColorSink<'_, S>,
 ) -> Result<Option<Vec<Function>>, Error>
@@ -878,7 +902,7 @@ where
     let Some(fn_raw) = dict.get(b"Function") else {
         return Ok(None);
     };
-    let resolved = resolve_opt(objects, fn_raw)?;
+    let resolved = read::direct(objects, fn_raw, rules)?;
     if let Some(arr) = resolved.and_then(Object::as_array) {
         let mut funcs = Vec::with_capacity(arr.len().min(16));
         for item in arr.iter().take(16) {
@@ -931,8 +955,11 @@ where
     let Some(funcs) = read_shading_functions(objects, dict, opts.rules, budget, sink)? else {
         return Ok(());
     };
-    let domain = dict_float4(objects, dict, b"Domain")?.unwrap_or([0.0, 1.0, 0.0, 1.0]);
-    let dom_to_sh = dict_matrix(objects, dict, b"Matrix")?.unwrap_or(Matrix::IDENTITY);
+    let rules = opts.rules;
+    let domain =
+        read::floats_at::<4, _>(objects, dict, b"Domain", rules)?.unwrap_or([0.0, 1.0, 0.0, 1.0]);
+    let dom_to_sh = read::numbers::<6, _>(objects, dict, b"Matrix", rules)?
+        .map_or(Matrix::IDENTITY, Matrix::from_array);
     let Some(sh_to_dom) = dom_to_sh.inverse() else {
         return Ok(());
     };
@@ -997,14 +1024,16 @@ where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let Some([ax0, ay0, ax1, ay1]) = dict_float4(objects, dict, b"Coords")? else {
+    let rules = opts.rules;
+    let Some([ax0, ay0, ax1, ay1]) = read::floats_at::<4, _>(objects, dict, b"Coords", rules)?
+    else {
         return Ok(());
     };
     let Some(funcs) = read_shading_functions(objects, dict, opts.rules, budget, sink)? else {
         return Ok(());
     };
-    let [t0, t1] = dict_float2(objects, dict, b"Domain")?.unwrap_or([0.0, 1.0]);
-    let [ext0, ext1] = dict_bool2(objects, dict, b"Extend")?.unwrap_or([false, false]);
+    let [t0, t1] = read::floats_at::<2, _>(objects, dict, b"Domain", rules)?.unwrap_or([0.0, 1.0]);
+    let [ext0, ext1] = read::booleans(objects, dict, b"Extend", rules)?;
 
     let (dx, dy) = (ax1 - ax0, ay1 - ay0);
     let denom = dx * dx + dy * dy;
@@ -1091,7 +1120,10 @@ where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let Some([cx0, cy0, r0, cx1, cy1, r1]) = dict_float6(objects, dict, b"Coords")? else {
+    let rules = opts.rules;
+    let Some([cx0, cy0, r0, cx1, cy1, r1]) =
+        read::floats_at::<6, _>(objects, dict, b"Coords", rules)?
+    else {
         return Ok(());
     };
     if r0 < 0.0 || r1 < 0.0 {
@@ -1100,8 +1132,8 @@ where
     let Some(funcs) = read_shading_functions(objects, dict, opts.rules, budget, sink)? else {
         return Ok(());
     };
-    let [t0, t1] = dict_float2(objects, dict, b"Domain")?.unwrap_or([0.0, 1.0]);
-    let [ext0, ext1] = dict_bool2(objects, dict, b"Extend")?.unwrap_or([false, false]);
+    let [t0, t1] = read::floats_at::<2, _>(objects, dict, b"Domain", rules)?.unwrap_or([0.0, 1.0]);
+    let [ext0, ext1] = read::booleans(objects, dict, b"Extend", rules)?;
 
     const LUT_LEN: usize = 512;
     let mut lut = [[0u8; 4]; LUT_LEN];
@@ -1220,8 +1252,9 @@ where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let bpc_coord = dict_int(objects, dict, b"BitsPerCoordinate")?.unwrap_or(0);
-    let bpc_comp = dict_int(objects, dict, b"BitsPerComponent")?.unwrap_or(0);
+    let rules = opts.rules;
+    let bpc_coord = read::integer(objects, dict, b"BitsPerCoordinate", rules)?.unwrap_or(0);
+    let bpc_comp = read::integer(objects, dict, b"BitsPerComponent", rules)?.unwrap_or(0);
     if !matches!(bpc_coord, 1 | 2 | 4 | 8 | 12 | 16 | 24 | 32)
         || !matches!(bpc_comp, 1 | 2 | 4 | 8 | 12 | 16)
     {
@@ -1233,10 +1266,13 @@ where
     } else {
         (prepared.components() as usize).clamp(1, 16)
     };
-    let Some(decode_arr) = dict_float_vec(objects, dict, b"Decode")? else {
+    // A mesh's `/Decode` is exactly the numbers its coordinates and
+    // components take (ISO 32000-2, 8.7.4.5.5; PDFium's `CPDF_MeshStream`
+    // reads no mesh whose array is another length).
+    let Some(decode_arr) = read::floats(objects, dict, b"Decode", rules)? else {
         return Ok(());
     };
-    if decode_arr.len() < 4 + n_vals * 2 {
+    if decode_arr.len() != 4 + n_vals * 2 {
         return Ok(());
     }
     // A mesh's data past the budget's `stream_bytes`, or past what's left of
@@ -1289,7 +1325,7 @@ where
     let mut truncated = false;
 
     if shading_type == 4 {
-        let bp_flag = dict_int(objects, dict, b"BitsPerFlag")?.unwrap_or(0);
+        let bp_flag = read::integer(objects, dict, b"BitsPerFlag", rules)?.unwrap_or(0);
         if !matches!(bp_flag, 2 | 4 | 8) {
             return Ok(());
         }
@@ -1339,7 +1375,7 @@ where
             triangles.push(tri);
         }
     } else {
-        let per_row = dict_int(objects, dict, b"VerticesPerRow")?.unwrap_or(0);
+        let per_row = read::integer(objects, dict, b"VerticesPerRow", rules)?.unwrap_or(0);
         if !(2..=4096).contains(&per_row) {
             return Ok(());
         }
@@ -1555,125 +1591,4 @@ impl<'a> BitReader<'a> {
     fn has_more_bytes(&self) -> bool {
         (self.bit_pos >> 3) < self.data.len()
     }
-}
-
-pub(crate) fn dict_int<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<i64>, Unreadable> {
-    let Some(v) = dict.get(key) else {
-        return Ok(None);
-    };
-    Ok(resolve_opt(objects, v)?.and_then(Object::as_integer))
-}
-
-pub(crate) fn dict_float<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<f32>, Unreadable> {
-    let Some(v) = dict.get(key) else {
-        return Ok(None);
-    };
-    let Some(resolved) = resolve_opt(objects, v)? else {
-        return Ok(None);
-    };
-    let Some(raw) = resolved.as_number() else {
-        return Ok(None);
-    };
-    let n = raw as f32;
-    Ok(n.is_finite().then_some(n))
-}
-
-pub(crate) fn dict_float_vec<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<Vec<f32>>, Unreadable> {
-    let Some(v) = dict.get(key) else {
-        return Ok(None);
-    };
-    let Some(arr) = resolve_opt(objects, v)?.and_then(Object::as_array) else {
-        return Ok(None);
-    };
-    let mut out = Vec::with_capacity(arr.len().min(64));
-    for item in arr.iter().take(64) {
-        let Some(r) = resolve_opt(objects, item)? else {
-            return Ok(None);
-        };
-        let Some(raw) = r.as_number() else {
-            return Ok(None);
-        };
-        let n = raw as f32;
-        if !n.is_finite() {
-            return Ok(None);
-        }
-        out.push(n);
-    }
-    Ok(Some(out))
-}
-
-pub(crate) fn dict_float2<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<[f32; 2]>, Unreadable> {
-    let Some(v) = dict_float_vec(objects, dict, key)? else {
-        return Ok(None);
-    };
-    Ok(v.get(..2).and_then(|s| s.try_into().ok()))
-}
-
-pub(crate) fn dict_float4<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<[f32; 4]>, Unreadable> {
-    let Some(v) = dict_float_vec(objects, dict, key)? else {
-        return Ok(None);
-    };
-    Ok(v.get(..4).and_then(|s| s.try_into().ok()))
-}
-
-pub(crate) fn dict_float6<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<[f32; 6]>, Unreadable> {
-    let Some(v) = dict_float_vec(objects, dict, key)? else {
-        return Ok(None);
-    };
-    Ok(v.get(..6).and_then(|s| s.try_into().ok()))
-}
-
-pub(crate) fn dict_bool2<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<[bool; 2]>, Unreadable> {
-    let Some(v) = dict.get(key) else {
-        return Ok(None);
-    };
-    let Some(arr) = resolve_opt(objects, v)?.and_then(Object::as_array) else {
-        return Ok(None);
-    };
-    if arr.len() < 2 {
-        return Ok(None);
-    }
-    let Some(b0) = resolve_opt(objects, &arr[0])?.and_then(Object::as_bool) else {
-        return Ok(None);
-    };
-    let Some(b1) = resolve_opt(objects, &arr[1])?.and_then(Object::as_bool) else {
-        return Ok(None);
-    };
-    Ok(Some([b0, b1]))
-}
-
-pub(crate) fn dict_matrix<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    key: &[u8],
-) -> Result<Option<Matrix>, Unreadable> {
-    Ok(dict_float6(objects, dict, key)?.map(Matrix::from_array))
 }

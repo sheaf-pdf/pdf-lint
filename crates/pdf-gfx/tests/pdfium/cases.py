@@ -415,6 +415,136 @@ def text_layout_cases():
     )
 
 
+def read_through_cases():
+    """What each entry the interpreter reads is read as: a form's `/Matrix` of
+    another length, by reference and through a chain, and its elements so; a
+    form's `/Resources`, a resource category and a property list through two
+    references and as a stream's dictionary; an image's `/Width` and
+    `/Height` as a real, by reference and through a chain; an `/ExtGState`'s
+    numbers, dash and dictionary each written another way; a shading through
+    a chain."""
+    forms = {}
+    names = []
+    matrices = [
+        b"[2 0 0 2 10]",
+        b"[2 0 0 2 10 20 30]",
+        b"30 0 R",
+        b"31 0 R",
+        b"[2 0 0 2 33 0 R 20]",
+        b"[2 0 0 2 34 0 R 20]",
+        b"[2 0 0 2 /x 20.5]",
+    ]
+    for i, matrix in enumerate(matrices):
+        names.append(b"/Fm%d %d 0 R" % (i, 10 + i))
+        forms[10 + i] = stream(
+            b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Matrix " + matrix,
+            b"0 %d m 10 %d l S" % (10 * i, 10 * i),
+        )
+    forms.update({
+        30: b"[2 0 0 2 10 20]",
+        31: b"32 0 R",
+        32: b"[2 0 0 2 10 20]",
+        33: b"15",
+        34: b"35 0 R",
+        35: b"15",
+    })
+    add_gfx(
+        "form-matrix-of-other-lengths-and-references",
+        b" ".join(b"/Fm%d Do" % i for i in range(len(matrices))),
+        resources=b"<< /XObject << " + b" ".join(names) + b" >> >>",
+        extra=forms,
+    )
+    image = stream(
+        b"/Type /XObject /Subtype /Image /Width 4 /Height 5 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+        b"\x00" * 20,
+    )
+    add_gfx(
+        "resources-through-two-references-and-a-stream",
+        b"/Fm1 Do /Fm2 Do q 10 0 0 10 100 100 cm /Im2 Do Q "
+        b"/Span /P BDC 0 0 5 5 re f EMC /Sh sh",
+        resources=(
+            b"<< /XObject 40 0 R /Properties << /P 42 0 R >> "
+            b"/Shading << /Sh 44 0 R >> >>"
+        ),
+        extra={
+            10: stream(
+                b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 20 0 R",
+                b"q 10 0 0 10 10 10 cm /Im Do Q",
+            ),
+            11: stream(
+                b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 22 0 R",
+                b"q 10 0 0 10 50 50 cm /Im Do Q",
+            ),
+            20: b"21 0 R",
+            21: b"<< /XObject << /Im 30 0 R >> >>",
+            22: stream(b"/XObject << /Im 30 0 R >>", b""),
+            30: image,
+            40: b"41 0 R",
+            41: b"<< /Fm1 10 0 R /Fm2 11 0 R /Im2 30 0 R >>",
+            42: b"43 0 R",
+            43: b"<< /MCID 5 >>",
+            44: b"45 0 R",
+            45: (
+                b"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 10] "
+                b"/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>"
+            ),
+        },
+    )
+    add_gfx(
+        "images-header-reals-references-and-chains",
+        b"q 20 0 0 30 10 10 cm /Im1 Do Q q 20 0 0 30 40 10 cm /Im2 Do Q "
+        b"q 20 0 0 30 70 10 cm /Im3 Do Q",
+        resources=b"<< /XObject << /Im1 10 0 R /Im2 11 0 R /Im3 12 0 R >> >>",
+        extra={
+            10: stream(
+                b"/Type /XObject /Subtype /Image /Width 4.7 /Height 5.2 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+                b"\x00" * 20,
+            ),
+            11: stream(
+                b"/Type /XObject /Subtype /Image /Width 20 0 R /Height 21 0 R /BitsPerComponent 8 /ColorSpace /DeviceGray",
+                b"\x00" * 20,
+            ),
+            12: stream(
+                b"/Type /XObject /Subtype /Image /Width true /Height 5 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+                b"\x00" * 5,
+            ),
+            20: b"4",
+            21: b"22 0 R",
+            22: b"5",
+        },
+    )
+    states = [
+        b"/LW /x",
+        b"/LW 20 0 R",
+        b"/LW 22 0 R",
+        b"/LW 99 0 R",
+        b"/LC 1.7 /LJ true",
+        b"/D [[3 /x 23 0 R] 24 0 R]",
+        b"/D [[4 2]]",
+    ]
+    gs = b" ".join(b"/GS%d << %s >>" % (i, entries) for i, entries in enumerate(states))
+    content = b" ".join(
+        b"q 3 w /GS%d gs 10 %d m 50 %d l S Q" % (i, 10 + 15 * i, 10 + 15 * i)
+        for i in range(len(states))
+    )
+    content += b" q 3 w /GSs gs 10 150 m 50 150 l S Q q 3 w /GSc gs 10 165 m 50 165 l S Q"
+    add_gfx(
+        "extgstate-entries-as-pdfium-reads-them",
+        content,
+        resources=b"<< /ExtGState << " + gs + b" /GSs 25 0 R /GSc 26 0 R >> >>",
+        extra={
+            20: b"21 0 R",
+            21: b"7",
+            22: b"20 0 R",
+            23: b"2",
+            24: b"1.5",
+            25: stream(b"/LW 9", b""),
+            26: b"27 0 R",
+            27: b"<< /LW 9 >>",
+        },
+    )
+
+
 def cases():
     del ROWS[:]
     geom_cases()
@@ -423,4 +553,5 @@ def cases():
     text_cases()
     xobject_and_marked_cases()
     text_layout_cases()
+    read_through_cases()
     return list(ROWS)

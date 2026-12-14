@@ -80,9 +80,11 @@ pub struct Options<'a> {
     /// 32000-2's. They're the rules the file is read by
     /// ([`read::Options::rules`]: its objects' tokens, its streams' filters,
     /// and how it's read where its sections or objects aren't where it says),
-    /// its page tree walked by, its text strings decoded by, and its pages
-    /// drawn, flattened and their images decoded by, whatever rules a call's
-    /// own options name.
+    /// its page tree walked by, its text strings decoded by, its pages'
+    /// `/Contents` read by, for what's drawn and what's read of them alike,
+    /// and its pages drawn, flattened and their images decoded by, whatever
+    /// rules a call's own options name. A page's fonts are read as PDFium
+    /// reads them to draw them, by either.
     pub rules: Rules,
     /// The backend its Flate streams inflate on: zlib-rs
     /// ([`Backend::ZlibRs`]) by default, or miniz_oxide. On clean data the

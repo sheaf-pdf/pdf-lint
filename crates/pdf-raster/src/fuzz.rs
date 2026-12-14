@@ -80,7 +80,7 @@ impl Streams for &FuzzStore {
         let Some(raw) = stream.data.bytes() else {
             return Err(Unreadable::new(id, Why::Detached, "detached"));
         };
-        let (chain, _) = parse_filter_chain(*self, &stream.dict)
+        let (chain, _) = parse_filter_chain(*self, &stream.dict, Rules::Pdfium)
             .map_err(|_| Unreadable::new(id, Why::Damaged, "bad filter chain"))?;
         if chain.standard.is_empty() {
             if raw.len() > limit {

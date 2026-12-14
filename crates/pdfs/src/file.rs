@@ -6,6 +6,7 @@
 //! (version resolution, `/Info` metadata, XMP claims, and linearization checks).
 
 use pdf_linearize::check::{self, Verdict};
+use pdf_objects::access;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
@@ -32,7 +33,10 @@ use crate::phases::phase;
 /// later version than its header says has (ISO 32000-2, 7.7.2); the header's
 /// where the catalog has none that reads as one, or there's no catalog, or
 /// it's damaged; none where neither says one. So `/1.10` is later than
-/// `1.9`.
+/// `1.9`. The `/Version` is read by the reading's rules
+/// ([`Reading::rules`]): by PDFium's where it's written, as
+/// `FPDF_GetFileVersion` reads it (`GetNameFor`, `as of chromium/8152`); by
+/// ISO 32000-2's through its chain of references (7.3.10).
 ///
 /// ```
 /// use pdfs::pdf_objects::version::Version;
@@ -49,9 +53,10 @@ use crate::phases::phase;
 ///
 /// # Errors
 ///
-/// The [`Unreadable`] of a catalog that doesn't read for the reader's own
-/// reason, past a cap it reads under, behind a password, or whose bytes the
-/// source didn't give: never read as no `/Version`.
+/// The [`Unreadable`] of a catalog, or of its `/Version`'s object, that
+/// doesn't read for the reader's own reason, past a cap it reads under,
+/// behind a password, or whose bytes the source didn't give: never read as
+/// no `/Version`.
 pub fn version<S: ByteSource>(reading: &Reading<S>) -> Result<Option<Version>, Unreadable> {
     let header = reading.header_version();
     let root = match catalog(reading, reading.trailer().dict()).map_err(Unreadable::triage) {
@@ -59,10 +64,12 @@ pub fn version<S: ByteSource>(reading: &Reading<S>) -> Result<Option<Version>, U
         Err(Triage::Damaged(_)) => None,
         Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => return Err(unreadable),
     };
-    let named = (root.and_then(|root| root.get(b"Version")))
-        .and_then(|version| version.as_name())
-        .and_then(Version::parse);
-    Ok(header.max(named))
+    let rules = reading.rules();
+    let named = match root {
+        Some(root) => access::name_for_with(reading, root, None, b"Version", rules, &mut ())?,
+        None => None,
+    };
+    Ok(header.max(named.and_then(Version::parse)))
 }
 
 /// What the file `reading` reads says of itself: its trailer's `/Info`, the

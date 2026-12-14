@@ -22,8 +22,9 @@
 //! The pages ISO's walk reads, where it reads the tree whole, are what the
 //! predicates' `fn:NumberOfPages` and `fn:PageProperty` read. Of what it
 //! tells, what the walk can't say is a [`Rule::PageTree`] finding: a page
-//! or a node listed again, a node listed inside itself, a `/Parent` chain
-//! that loops, and a reference that names another reference, always; a
+//! or a node listed again, a node listed inside itself and a `/Parent`
+//! chain that loops, always (a chain of references is followed, and a loop
+//! of them is the walk's `unresolved`); a
 //! root's `/Parent`, a `/Parent` that isn't the numbered node listing it, a
 //! `/Type` that doesn't say what's there, a tree of no pages, and a node's
 //! `/Count` that's an integer other than the pages under it, where the walk
@@ -110,6 +111,7 @@ use std::collections::HashSet;
 use std::mem;
 use std::rc::Rc;
 
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
@@ -122,7 +124,7 @@ use pdf_tokenizer::Rules;
 use super::content::times;
 use super::kept::{Each, Kept};
 use super::own::{ObjectRef, Own};
-use super::{Code, Finding, MODEL, REFERENCES, Rule, Trail, Visit, Walk, checksummed, entry_at};
+use super::{Code, Finding, MODEL, Rule, Trail, Visit, Walk, checksummed, entry_at};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span};
 use crate::source::Source;
@@ -256,16 +258,16 @@ pub(super) struct PageTree<'a> {
 
 /// The faults of the page tree's walk by ISO's rules that
 /// [`Walk::structures`] reads, kept: those it can find ([`page_tree_key`]),
-/// a reference that names another, an object that doesn't read and what
-/// isn't checked; so that a kind's first and its count are of those, and
-/// never of one it doesn't find by what the fault holds.
+/// an object that doesn't read, or a loop of references, and what isn't
+/// checked; so that a kind's first and its count are of those, and never of
+/// one it doesn't find by what the fault holds.
 struct PageFaults<'k>(&'k mut Kept<Fault>);
 
 impl Sink<Fault> for PageFaults<'_> {
     fn fault(&mut self, at: Place, fault: Fault) {
         let read = matches!(
             placement(fault.kind()),
-            Placement::PageChain | Placement::Readers | Placement::Unchecked
+            Placement::Readers | Placement::Unchecked
         );
         if read || page_tree_key(&fault).is_some() {
             self.0.fault(at, fault);
@@ -526,19 +528,18 @@ fn parted<'a>(
     parted
 }
 
-/// The page tree's root, as `catalog`'s `/Pages` leads to it through any
-/// references: the number of the last, none where it's written in place,
-/// and the root.
+/// The page tree's root, as `catalog`'s `/Pages` leads to it through its
+/// chain of references, as ISO 32000-2 reads a value (7.3.10), through
+/// [`HOPS`](pdf_objects::limits::HOPS) of them at most
+/// ([`access::follow`]): the number of the last, none where it's written
+/// in place, and the root. None where one names what the file hasn't or
+/// what doesn't read, a loop of them, or a chain past
+/// [`HOPS`](pdf_objects::limits::HOPS).
 fn root<'a>(source: &'a dyn Source, catalog: &'a Dict) -> Option<(Option<ObjectId>, &'a Object)> {
-    let (mut id, mut at) = (None, catalog.get(b"Pages")?);
-    for _ in 0..REFERENCES {
-        let Some(to) = at.as_reference() else {
-            return Some((id, at));
-        };
-        at = source.get(to).ok()?;
-        id = Some(to);
-    }
-    None
+    let reached = access::follow(source, catalog.get(b"Pages")?)
+        .ok()
+        .flatten()?;
+    Some((reached.owner, reached.object))
 }
 
 /// Whether `page` and `theirs`, each walk's at one place, are the same
@@ -616,9 +617,6 @@ pub(super) enum Placement {
     /// rules ([`MODEL`]) in that object at that key. What a fault holds
     /// may still leave it to the walk ([`page_tree_key`]).
     Page(&'static str, bool),
-    /// The page tree's, a [`Rule::PageTree`] finding: a reference that
-    /// names another, at the key holding it.
-    PageChain,
     /// A name or number tree's, a [`Rule::Tree`] finding.
     Tree,
     /// A name or number tree's, a [`Rule::Tree`] finding: a node with
@@ -631,8 +629,9 @@ pub(super) enum Placement {
     TreeStop(&'static str),
     /// The XMP packet's, a [`Rule::Xmp`] finding.
     Packet,
-    /// Not found: an object that doesn't read, which is the reader's, and
-    /// the walk says (`unresolved`).
+    /// Not found: an object that doesn't read, which is the reader's, or a
+    /// loop of references, which names none; the walk says either
+    /// (`unresolved`).
     Readers,
     /// What a walk couldn't check, for what isn't the file's fault, counted
     /// as not checked for the reason it holds.
@@ -659,7 +658,7 @@ impl Placement {
     /// The rule a finding of the kind breaks, where the check makes one.
     fn rule(self) -> Option<Rule> {
         match self {
-            Placement::Page(..) | Placement::PageChain => Some(Rule::PageTree),
+            Placement::Page(..) => Some(Rule::PageTree),
             Placement::Tree | Placement::TreeNode => Some(Rule::Tree),
             Placement::Packet => Some(Rule::Xmp),
             _ => None,
@@ -673,7 +672,7 @@ impl Placement {
 pub(super) fn placement(kind: FaultKind) -> Placement {
     use FaultKind as K;
     match kind {
-        K::Damaged => Placement::Readers,
+        K::Damaged | K::ReferenceLoop => Placement::Readers,
         K::Unchecked => Placement::Unchecked,
         K::PageTreeRepeated | K::PageTreeCycle => Placement::Page("Kids", false),
         K::PageTreeParentLoop => Placement::Page("Parent", false),
@@ -681,7 +680,6 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
         K::PageTreeType => Placement::Page("Type", true),
         K::PageTreeEmpty => Placement::Page("Kids", true),
         K::PageTreeCount => Placement::Page("Count", true),
-        K::PageTreeChain => Placement::PageChain,
         K::TreeRepeated
         | K::TreeKidDirect
         | K::TreeBadLimits
@@ -897,6 +895,9 @@ fn way_unread(why: Why, catalog: bool) -> Option<&'static str> {
 fn data_unread(error: &bytes::Error) -> &'static str {
     match error {
         bytes::Error::Decode(_) => "a metadata stream that doesn't decode cleanly",
+        bytes::Error::Filters(bytes::Unfiltered::Chain { .. }) => {
+            "a metadata stream whose filters are through a chain of references past those followed"
+        }
         bytes::Error::Filters(_) => "a metadata stream through filters the reader doesn't take",
         bytes::Error::Decrypt(_) => "a metadata stream that doesn't decrypt cleanly",
         bytes::Error::Encrypted | bytes::Error::Locked | bytes::Error::Unsupported => {
@@ -1102,11 +1103,10 @@ impl<'a> Walk<'a> {
             kept,
             unread,
             viewer,
-            root,
+            ..
         } = mem::take(&mut self.page_tree);
         let catalog = self.catalog();
-        let root = root.and_then(Object::as_dict);
-        self.page_tree_told(&kept, unread, catalog, root);
+        self.page_tree_told(&kept, unread, catalog);
         self.viewer_told(viewer, catalog);
         let roots = mem::take(&mut self.roots);
         // Each numbered object's kinds told, so that a node two trees
@@ -1125,7 +1125,7 @@ impl<'a> Walk<'a> {
     fn catalog(&self) -> Option<ObjectId> {
         match self.trailer.get(b"Root").map(|root| self.resolve(root)) {
             Some(Ok((id, _))) => id.or(self.trailer_id),
-            Some(Err(id)) => Some(id),
+            Some(Err(gone)) => Some(gone.id()),
             None => self.trailer_id,
         }
     }
@@ -1152,7 +1152,6 @@ impl<'a> Walk<'a> {
         kept: &Kept<Fault>,
         unread: Option<&'static str>,
         catalog: Option<ObjectId>,
-        root: Option<&Dict>,
     ) {
         // What the walk found by the model's rules, where a kind is told
         // only where it found nothing.
@@ -1169,10 +1168,6 @@ impl<'a> Walk<'a> {
             let object = place.object.or(catalog);
             let kind = fault.kind();
             let key = match (placement(kind), fault) {
-                (Placement::PageChain, _) => {
-                    let root = root.filter(|_| place.object.is_none());
-                    self.key_holding(object, root, place.at())
-                }
                 (Placement::Unchecked, Fault::Unchecked { why, .. }) => {
                     stops.extend(pages_unread(why));
                     continue;
@@ -1243,36 +1238,6 @@ impl<'a> Walk<'a> {
         {
             self.unchecked("-", why.to_string(), "PageTreeNodeRoot", "-");
         }
-    }
-
-    /// The key whose value holds the bytes `at`, as written: of `within`,
-    /// a dictionary written in `object`, where one of its keys does, else of
-    /// `object`'s own dictionary; `-` where none does, or where they aren't
-    /// known.
-    fn key_holding(
-        &self,
-        object: Option<ObjectId>,
-        within: Option<&Dict>,
-        at: Option<Span>,
-    ) -> String {
-        let dict = match object {
-            Some(id) => self.source.get(id).ok().and_then(Object::as_dict),
-            None => Some(self.trailer),
-        };
-        let holds = |value: Span, at: Span| {
-            value.stream() == at.stream() && value.start() <= at.start() && at.end() <= value.end()
-        };
-        let Some(at) = at else {
-            return "-".to_string();
-        };
-        let key = |dict: &Dict| {
-            (dict.entries().iter())
-                .find(|entry| entry.value().at().is_some_and(|value| holds(value, at)))
-                .map(|entry| String::from_utf8_lossy(entry.key()).into_owned())
-        };
-        (within.and_then(key))
-            .or_else(|| dict.and_then(key))
-            .unwrap_or_else(|| "-".to_string())
     }
 
     /// Finds what pdf-semantics' walk of `root`'s tree tells that
@@ -1987,7 +1952,6 @@ mod tests {
 
     const ROOT: &str = "Root/Pages";
     const KID: &str = "Root/Pages/Kids[0]";
-    const CHAIN: &str = "a reference in the page tree names another reference";
     const TYPE: &str = "a /Type in the page tree doesn't say what's there";
 
     /// Each kind of fault pdf-semantics' walk of the page tree by ISO's
@@ -2000,9 +1964,9 @@ mod tests {
     /// the node listing the page, and a `/Parent` chain that loops; a
     /// root's `/Parent`; an empty tree, once, its `/Count` of 0 no finding;
     /// a node whose `/Type` is `/Page`, which the walk takes for a page; a
-    /// reference to a reference, a kid, a `/Parent` and a box, at the key
-    /// that holds it, told once though the walk reads a `/Parent` twice;
-    /// and a root written in the catalog, its faults in the catalog.
+    /// reference to a reference, a kid, a `/Parent` and a box, which is no
+    /// fault (ISO 32000-2, 7.3.10); and a root written in the catalog, its
+    /// faults in the catalog.
     #[test]
     fn what_the_page_trees_walk_tells_that_the_walk_cant_is_found_once() {
         let two = node("null", "3 0 R", "1");
@@ -2183,11 +2147,11 @@ mod tests {
                     (3, &page("2 0 R")),
                     (4, "3 0 R"),
                 ]),
-                vec![tree(2, ROOT, "PageTreeNodeRoot/Kids", CHAIN, "4 0 R")],
+                vec![],
             ),
             (
                 paged(&[(2, &two), (3, &page("4 0 R")), (4, "2 0 R")]),
-                vec![tree(3, KID, "PageObject/Parent", CHAIN, "4 0 R")],
+                vec![],
             ),
             (
                 paged(&[
@@ -2196,7 +2160,7 @@ mod tests {
                     (4, "5 0 R"),
                     (5, "[0 0 595 842]"),
                 ]),
-                vec![tree(3, KID, "PageObject/MediaBox", CHAIN, "4 0 R")],
+                vec![],
             ),
             (
                 paged(&[
@@ -2406,38 +2370,26 @@ mod tests {
 
     /// What pdf-semantics tells in no object is the catalog's, its path
     /// and table the root's where that's written in the catalog, and none
-    /// else's: a chain at the catalog's `/Pages`, at its key there, `-` and
-    /// `-` though a page's `/Parent` is a node written in place, which the
-    /// walk visits as a root too; and a chain in the root's own `/Kids`,
-    /// written in the catalog, at the root's key, `Kids`.
+    /// else's: a root written there whose `/Count` is more than its pages,
+    /// at the root's key, `Count`, and so though a page's `/Parent` is a
+    /// node written in place, which the walk visits as a root too.
     #[test]
     fn what_s_in_no_object_is_the_root_written_in_the_catalog_s_alone() {
-        let chained = "<< /Type /Catalog /Pages 7 0 R >>";
-        let two = node("null", "3 0 R", "1");
+        let root = "<< /Type /Pages /Kids [3 0 R] /Count 2 >>";
+        let catalog = format!("<< /Type /Catalog /Pages {root} >>");
         let in_place = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
-        let shapes = [
-            (
-                paged(&[(1, chained), (7, "2 0 R"), (2, &two), (3, &page("2 0 R"))]),
-                tree(1, "-", "-/Pages", CHAIN, "7 0 R"),
-            ),
-            (
-                paged(&[(1, chained), (7, "2 0 R"), (2, &two), (3, &page(in_place))]),
-                tree(1, "-", "-/Pages", CHAIN, "7 0 R"),
-            ),
-            (
-                paged(&[
-                    (
-                        1,
-                        "<< /Type /Catalog /Pages << /Type /Pages /Kids [4 0 R] /Count 1 >> >>",
-                    ),
-                    (4, "3 0 R"),
-                    (3, &page("1 0 R")),
-                ]),
-                tree(1, ROOT, "PageTreeNodeRoot/Kids", CHAIN, "4 0 R"),
-            ),
-        ];
-        for (file, expected) in shapes {
-            assert_eq!(page_tree_found(&file), [expected]);
+        let count = "a node's /Count is 2, with 1 page under it";
+        for parent in ["1 0 R", in_place] {
+            let file = paged(&[(1, &catalog), (3, &page(parent))]);
+            let found = page_tree_found(&file);
+            let at_root = |f: &Found| {
+                (f.0, f.1.as_str(), f.2.as_str()) == (Some(1), ROOT, "PageTreeNodeRoot/Count")
+            };
+            assert!(
+                found.iter().any(|f| at_root(f) && f.3 == count),
+                "{parent}: {found:?}"
+            );
+            assert!(found.iter().all(|f| f.1 == ROOT), "{parent}: {found:?}");
         }
     }
 
@@ -3163,6 +3115,39 @@ mod tests {
         fixture::assembled("1.7", &objects, "<< /Size 5 /Root 1 0 R >>")
     }
 
+    /// [`metadata`]'s file, its stream's `/Filter` through a chain of one
+    /// more reference than are followed, objects 10 on.
+    fn filters_past_the_chain(data: &[u8]) -> Vec<u8> {
+        let hops = u32::try_from(pdf_objects::limits::HOPS).unwrap();
+        let stream = [
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Filter 10 0 R /Length {} >>\nstream\n",
+                data.len()
+            )
+            .into_bytes(),
+            data.to_vec(),
+            b"\nendstream".to_vec(),
+        ]
+        .concat();
+        let page = page("2 0 R");
+        let mut objects: Vec<(u32, Vec<u8>)> = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, page.into_bytes()),
+            (4, stream),
+        ];
+        for n in 10..10 + hops {
+            objects.push((n, format!("{} 0 R", n + 1).into_bytes()));
+        }
+        objects.push((10 + hops, b"/FlateDecode".to_vec()));
+        let objects: Vec<(u32, &[u8])> = objects.iter().map(|(n, o)| (*n, &o[..])).collect();
+        let trailer = format!("<< /Size {} /Root 1 0 R >>", 11 + hops);
+        fixture::assembled("1.7", &objects, &trailer)
+    }
+
     /// Each XMP finding of `file`'s check, holding what `hold` does, as
     /// [`found`] gives a tree finding, but its bytes those of `data`, the
     /// packet, in its stream, 4 0 R.
@@ -3765,31 +3750,33 @@ mod tests {
         file.out
     }
 
-    /// A packet's stream through more references than the reader follows
-    /// to keep one in plain view (7) is read beside the reading, which
-    /// follows as many as pdf-semantics does (31), where the document alone
-    /// has none; past those, it isn't read, which is counted as not
-    /// checked, where the catalog is held.
+    /// A packet's stream through a chain of as many references as a value
+    /// is followed through (32) is read, beside the reading and in the
+    /// document alone, which the reader keeps in plain view; past those, it
+    /// isn't read, which is counted as not checked, where the catalog is
+    /// held.
     #[test]
-    fn a_packet_through_more_references_than_the_reader_follows_is_read() {
+    fn a_packet_through_as_many_references_as_are_followed_is_read() {
         let (data, finding) = faulty();
         let default = bytes::Options::DEFAULT;
         let values = |found: Vec<Found>| -> Vec<(String, String)> {
             found.into_iter().map(|f| (f.3, f.4)).collect()
         };
         let want = values(vec![finding]);
-        // Through 1, 2, 7, 8, 13 and 31 references.
-        for n in [0, 1, 6, 7, 12, 30] {
+        // Through 1, 2, 7, 8, 13 and 32 references.
+        for n in [0, 1, 6, 7, 12, 31] {
             let file = chained(n, &data);
             let read = beside(&file, &default, &ALL);
             assert_eq!(values(xmp_of(&read, &data)), want, "{n}: {read}");
             assert!(a3(&read) && packet_rows(&read).is_empty(), "{n}: {read}");
             let doc = checked(&file, &ALL, &Options::default());
-            assert_eq!(a3(&doc), n < 7, "{n}: {doc}");
+            assert!(a3(&doc), "{n}: {doc}");
         }
-        // Through 32 and 41.
-        for n in [31, 40] {
+        // Through 33 and 41.
+        for n in [32, 40] {
             let file = chained(n, &data);
+            let doc = checked(&file, &ALL, &Options::default());
+            assert!(!a3(&doc), "{n}: {doc}");
             let read = beside(&file, &default, &ALL);
             assert_eq!(
                 (xmp_of(&read, &data), a3(&read)),
@@ -3809,7 +3796,8 @@ mod tests {
     /// A packet whose stream's data doesn't come whole beside its reading
     /// isn't read, which is counted as not checked, where its stream is
     /// held, in content's words for the same: data that doesn't decode
-    /// cleanly, and filters the reader doesn't take.
+    /// cleanly, filters the reader doesn't take, and filters past the chain
+    /// of references the reader follows.
     #[test]
     fn a_packet_whose_stream_doesnt_decode_isnt_read() {
         let (data, _) = faulty();
@@ -3824,6 +3812,10 @@ mod tests {
             (
                 metadata(&data, "/Filter /JBIG2Decode"),
                 "a metadata stream through filters the reader doesn't take",
+            ),
+            (
+                filters_past_the_chain(&data),
+                "a metadata stream whose filters are through a chain of references past those followed",
             ),
         ];
         for (file, why) in shapes {

@@ -245,8 +245,10 @@ fn a_field_inherits_what_it_doesnt_hold() {
 }
 
 /// A `/V` or `/DV` that reaches nothing (null, a reference to no object or
-/// to null) is an absent one, and the parent's is inherited, as every other
-/// inherited entry is read; a value of the wrong type is the field's own,
+/// to null) is an absent one by ISO 32000-2's rules, and the parent's is
+/// inherited, as every other inherited entry is read; by PDFium's only a
+/// reference to no object is, and a `null` held is the field's own, as
+/// `GetFieldAttr` holds it. A value of the wrong type is the field's own,
 /// and no value.
 #[test]
 fn a_value_that_reaches_nothing_is_inherited() {
@@ -290,12 +292,16 @@ fn a_value_that_reaches_nothing_is_inherited() {
             (field.value().cloned(), field.default_value().cloned())
         };
         let text = |s: &str| Some(FieldValue::Text(s.into()));
-        for inherits in ["top.dangling", "top.null", "top.by-reference"] {
-            assert_eq!(
-                values(inherits),
-                (text("from top"), text("default")),
-                "{inherits}"
-            );
+        for (name, inherits) in [
+            ("top.dangling", true),
+            ("top.null", rules == Rules::Iso),
+            ("top.by-reference", rules == Rules::Iso),
+        ] {
+            let expected = match inherits {
+                true => (text("from top"), text("default")),
+                false => (None, None),
+            };
+            assert_eq!(values(name), expected, "{name} {rules:?}");
         }
         assert_eq!(values("top.wrong"), (None, None));
         assert_eq!(values("top.own"), (text("mine"), text("mine")));
@@ -640,8 +646,10 @@ fn a_real_for_an_integer_is_taken_only_under_pdfiums_rules() {
 /// ancestor's takes the first of its widgets' own: the first widget whose
 /// dictionary has the entry, whatever it holds. An entry the field or an
 /// ancestor holds keeps the widgets unread, `null` included, as PDFium finds
-/// it; a reference to no object is none. Under ISO 32000-2's rules the entry
-/// is a field's alone, and a widget's is never read.
+/// it; a reference to no object is none. What's held is read as
+/// `GetInteger` reads it, 0 for what holds no integer, as PDFium's
+/// `GetMaxLen` gives it. Under ISO 32000-2's rules the entry is a field's
+/// alone, and a widget's is never read.
 #[test]
 fn a_widgets_own_max_len_is_read_under_pdfiums_rules_alone() {
     let mut store = Store::default();
@@ -775,26 +783,28 @@ fn a_widgets_own_max_len_is_read_under_pdfiums_rules_alone() {
             ("held.kid", Some(5)),
             ("bare", None),
             ("bare.kid", Some(4)),
-            ("held-null", None),
-            ("held-null.kid", None),
+            ("held-null", Some(0)),
+            ("held-null.kid", Some(0)),
             ("second", Some(4)),
             ("first", Some(7)),
             ("own", Some(6)),
             ("zero", Some(0)),
             ("real", Some(3)),
-            ("text", None),
+            ("text", Some(0)),
             ("negative", None),
-            ("dangling", None),
-            ("own-text", None),
+            ("dangling", Some(0)),
+            ("own-text", Some(0)),
             ("none", None),
-            ("own-null", None),
-            ("own-to-null", None),
+            ("own-null", Some(0)),
+            ("own-to-null", Some(0)),
             ("own-dangling", Some(4)),
-            ("first-null", None),
+            ("first-null", Some(0)),
         ]
     );
     // The widgets' entries read are told as any field's are: the real, the
-    // text, and the field's own text.
+    // text and the field's own text. A `null` read as 0 (a field's own, a
+    // parent's, one by reference, and the first widget's) is no value, as a
+    // reference to nothing is, and is told nowhere.
     assert_eq!(faults, vec![Fault::WrongType { key: "MaxLen" }; 3]);
 
     // Under ISO 32000-2's rules, the field's own or an ancestor's alone.
@@ -815,7 +825,8 @@ fn a_widgets_own_max_len_is_read_under_pdfiums_rules_alone() {
 
 /// A field that is its own widget has one dictionary and one `/MaxLen`: an
 /// entry that reaches no object is told once under either rules, not again
-/// as the widget's.
+/// as the widget's. By PDFium's rules a loop is a reference to a reference,
+/// which `GetInteger` reads as 0, told as no integer.
 #[test]
 fn a_merged_widgets_max_len_is_read_once() {
     /// A store one of whose objects is damaged.
@@ -860,16 +871,19 @@ fn a_merged_widgets_max_len_is_read_once() {
         )
         .unwrap()
         .unwrap();
+        let pdfium = rules == Rules::Pdfium;
         for field in form.fields() {
-            assert_eq!(field.max_len(), None, "{rules:?}");
+            let looping = field.partial_name() == Some("looping");
+            let max_len = (pdfium && looping).then_some(0);
+            assert_eq!(field.max_len(), max_len, "{rules:?}");
             assert_eq!(field.widgets().len(), 1, "{rules:?}");
         }
         let faults: Vec<_> = sink.into_iter().map(|(_, fault)| fault).collect();
-        assert_eq!(
-            faults,
-            [Fault::ReferenceLoop, Fault::DamagedObject(damaged)],
-            "{rules:?}"
-        );
+        let looped = match pdfium {
+            true => Fault::WrongType { key: "MaxLen" },
+            false => Fault::ReferenceLoop,
+        };
+        assert_eq!(faults, [looped, Fault::DamagedObject(damaged)], "{rules:?}");
     }
 }
 
@@ -1070,26 +1084,51 @@ fn the_tree_is_read_field_depth_deep() {
     assert_eq!(FIELD_DEPTH, 64);
 }
 
-/// A chain of references is followed `HOPS` hops: one longer reads as
-/// nothing, told.
+/// A field is followed through `HOPS` references at most: one reference
+/// further is past the cap, which ISO 32000-2 doesn't set, so the read fails
+/// (`Why::Capped`); a chain that meets a reference again is a loop, the file's
+/// damage, no field and told, however long.
 #[test]
 fn a_chain_of_references_is_followed_as_far_as_hops() {
-    let far = |length: usize| {
+    let far = |length: usize, looped: bool| {
         let mut store = Store::default();
         let ids: Vec<_> = (0..length).map(|_| store.reserve()).collect();
         for pair in ids.windows(2) {
             store.set(pair[0], Object::from(pair[1]));
         }
-        store.set(
-            ids[length - 1],
-            dict! { "T" => Object::text("far"), "FT" => Object::name("Tx") },
-        );
+        match looped {
+            true => store.set(ids[length - 1], Object::from(ids[0])),
+            false => store.set(
+                ids[length - 1],
+                dict! { "T" => Object::text("far"), "FT" => Object::name("Tx") },
+            ),
+        }
         let catalog = catalog_of(refs(&ids[..1]));
-        let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
-        (form.fields().len(), faults)
+        let mut sink: Vec<(Place, Fault)> = Vec::new();
+        let form = Form::read_with(
+            &store.objects,
+            &catalog,
+            Rules::Pdfium,
+            &mut Budget::default(),
+            &mut sink,
+        );
+        let faults: Vec<Fault> = sink.into_iter().map(|(_, fault)| fault).collect();
+        (
+            form.map(|form| form.map(|form| form.fields().len())),
+            faults,
+        )
     };
-    assert_eq!(far(HOPS - 1), (1, vec![]));
-    assert_eq!(far(HOPS), (0, vec![Fault::ReferenceLoop]));
+    assert_eq!(far(HOPS, false), (Ok(Some(1)), vec![]));
+    let (past, faults) = far(HOPS + 1, false);
+    assert!(
+        matches!(past, Err(Error::Unreadable(ref u)) if u.why == Why::Capped),
+        "{past:?}"
+    );
+    assert_eq!(faults, vec![]);
+    assert_eq!(far(3, true), (Ok(Some(0)), vec![Fault::ReferenceLoop]));
+    // A loop longer than `HOPS` is a loop still, not a chain past the cap.
+    let loop_past = far(HOPS + 1, true);
+    assert_eq!(loop_past, (Ok(Some(0)), vec![Fault::ReferenceLoop]));
 }
 
 #[test]
@@ -1495,4 +1534,40 @@ fn a_lower_error_of_a_kind_not_named_is_kept_and_printed_once() {
     // Transparent: its words are the resolver's, and its source theirs.
     assert_eq!(error.to_string(), unreadable.to_string());
     assert_eq!(chain(&error).to_string(), chain(&unreadable).to_string());
+}
+
+/// Each kind of `pdf_objects::access`' faults is told as this crate's, as the
+/// crate's one mapping of them has it: a damaged object and a loop as
+/// themselves, and every other kind as the reader's own fault for what it
+/// reads, or not at all where it has none. A kind `access` gains fails this
+/// until it's placed.
+#[test]
+fn every_kind_of_access_fault_is_told_as_the_crates() {
+    use pdf_objects::access::{self, FaultKind};
+
+    let id = ObjectId::new(7, 0);
+    let wrong = Fault::WrongType { key: "Ff" };
+    for &kind in FaultKind::ALL {
+        let fault = match kind {
+            FaultKind::Damaged => access::Fault::Damaged { id },
+            FaultKind::Chained => access::Fault::Chained { id },
+            FaultKind::Loop => access::Fault::Loop { id },
+            FaultKind::WrongType => access::Fault::WrongType,
+            FaultKind::OutOfRange => access::Fault::OutOfRange,
+            FaultKind::StreamAsDict => access::Fault::StreamAsDict,
+            _ => panic!("{kind:?}: a kind of access' faults placed nowhere"),
+        };
+        assert_eq!(fault.kind(), kind);
+        let (with, alone) = match kind {
+            FaultKind::Damaged => (Fault::DamagedObject(id), Some(Fault::DamagedObject(id))),
+            FaultKind::Loop => (Fault::ReferenceLoop, Some(Fault::ReferenceLoop)),
+            _ => (wrong.clone(), None),
+        };
+        assert_eq!(
+            crate::read::told(fault, Some(&wrong)),
+            Some(with),
+            "{kind:?}"
+        );
+        assert_eq!(crate::read::told(fault, None), alone, "{kind:?}");
+    }
 }

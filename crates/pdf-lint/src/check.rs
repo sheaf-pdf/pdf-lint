@@ -227,14 +227,15 @@
 //! the page tree's depth.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::num::ParseIntError;
 use std::rc::Rc;
 
-use pdf_objects::limits::{Bounds, Budget};
-use pdf_objects::{Resolve, Unreadable};
+use pdf_objects::access;
+use pdf_objects::limits::{Bounds, Budget, HOPS, LOOP_HOPS};
+use pdf_objects::{Resolve, Rules, Unreadable};
 use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
@@ -280,9 +281,6 @@ pub(crate) use structure::{Packet, read_packet};
 /// How deeply direct objects may nest in an indirect one before the walk
 /// stops going in. A real file nests a few.
 pub const NESTING: usize = 64;
-
-/// How many references a value goes through to its object, as one chain.
-const REFERENCES: usize = 64;
 
 /// How many of the objects on the walk's way to one `parent::` may reach
 /// back through: the model's deepest is `parent::parent::parent::`.
@@ -786,10 +784,16 @@ pub enum Rule {
     /// A held object the walk never reached, and not under a key the
     /// model doesn't list, nor a linearized file's hint stream, which its
     /// linearization dictionary names by where it's written (ISO 32000-2,
-    /// F.3.6), or what it refers to.
+    /// F.3.6), or what it refers to. An object that is only a reference, on
+    /// a chain of them the walk followed, is reached with the value the
+    /// chain comes to; what a chain past those the walk follows goes on to
+    /// isn't known to be unreached.
     Unreached,
-    /// A reference to an object the file hasn't, or a trailer the file's
-    /// newest cross-reference section doesn't give.
+    /// A reference to an object the file hasn't, or that doesn't read, or a
+    /// loop of references, at the one met again; or a trailer the file's
+    /// newest cross-reference section doesn't give. A chain of more
+    /// references than the walk follows, 32, isn't one: what it comes to
+    /// isn't known, and its checks are counted as not made.
     Unresolved,
     /// A name or number tree's node that breaks ISO 32000-2 7.9.6 or 7.9.7.
     /// As the walk reads the tree: a root with neither `/Kids` nor its
@@ -952,10 +956,11 @@ pub enum Rule {
     /// it by ISO's rules reads it, from the catalog the trailer as written
     /// leads to, where the model can't say so: a page or a node the tree
     /// lists again, or a node listed inside itself, in the node that lists
-    /// it, its key `Kids`; a `/Parent` chain that loops, `Parent`; and a
-    /// reference that names another reference, at the key whose value holds
-    /// it. And where the walk found nothing by the model's rules
-    /// ([`Rule::Missing`], [`Rule::Type`], [`Rule::Value`],
+    /// it, its key `Kids`; and a `/Parent` chain that loops, `Parent`. A
+    /// chain of references is followed, as an object may be a reference
+    /// alone (7.3.10), and a loop of them is the walk's
+    /// [`Rule::Unresolved`]. And where the walk found nothing by the model's
+    /// rules ([`Rule::Missing`], [`Rule::Type`], [`Rule::Value`],
     /// [`Rule::Indirect`], [`Rule::Direct`], [`Rule::Special`],
     /// [`Rule::Unresolved`], [`Rule::Unlisted`]) in that object at that
     /// key: a `/Parent` on the root, or one that isn't the node listing it,
@@ -1048,15 +1053,14 @@ pub enum Rule {
     /// an Indexed space's lookup table a string not as long as its base and
     /// high value say, a profile's `/Alternate` of another count of
     /// components, a tint transform that doesn't take and give what its
-    /// space does, a space that reaches itself, a reference that names
-    /// another reference, elements past a family's, a `/WhitePoint`,
-    /// `/BlackPoint`, `/Gamma`, `/Matrix` or Lab `/Range` that isn't what
-    /// its family has, a colorant named twice, `All` in a DeviceN space,
-    /// `None` in an NChannel one, an NChannel space's spot colorant that
-    /// `/Colorants` has no entry for, a `/Colorants` entry that's a
-    /// Separation space of another colorant, and a process dictionary's
-    /// `/Components` not a name for each of its space's components. Each
-    /// where the walk found nothing by the model's rules
+    /// space does, a space that reaches itself, elements past a family's, a
+    /// `/WhitePoint`, `/BlackPoint`, `/Gamma`, `/Matrix` or Lab `/Range`
+    /// that isn't what its family has, a colorant named twice, `All` in a
+    /// DeviceN space, `None` in an NChannel one, an NChannel space's spot
+    /// colorant that `/Colorants` has no entry for, a `/Colorants` entry
+    /// that's a Separation space of another colorant, and a process
+    /// dictionary's `/Components` not a name for each of its space's
+    /// components. Each where the walk found nothing by the model's rules
     /// ([`Rule::Missing`], [`Rule::Type`], [`Rule::Value`],
     /// [`Rule::Indirect`], [`Rule::Direct`], [`Rule::Special`],
     /// [`Rule::Unresolved`], [`Rule::Unlisted`]) in that object at that
@@ -1103,11 +1107,12 @@ pub enum Rule {
     /// the same.
     ColorSpace,
     /// A font that breaks ISO 32000-2 (9.6.2.1, 9.6.5, 9.7.4.3, 9.7.5.3,
-    /// 9.7.6.1, 9.10.3, 7.3.10), as pdf-fonts reads each the walk reached
-    /// in the newest revision as one of the model's font tables, for its
-    /// text, no program read, where the model can't say so: a simple font
-    /// with no `/Widths` that isn't one of the standard 14, where the model
-    /// doesn't ask one, as of a TrueType font before PDF 2.0; a `/Widths`
+    /// 9.7.6.1, 9.10.3), as pdf-fonts reads each the walk reached in the
+    /// newest revision as one of the model's font tables, for its text, no
+    /// program read, each entry through its chain of references (7.3.10),
+    /// where the model can't say so: a simple font with no `/Widths` that
+    /// isn't one of the standard 14, where the model doesn't ask one, as of
+    /// a TrueType font before PDF 2.0; a `/Widths`
     /// of another length than `/FirstChar` and `/LastChar` say, where the
     /// model doesn't hold it, as of a TrueType or MMType1 font; a
     /// `/FirstChar` that's no byte's code, or none where a `/Widths` is; a
@@ -1115,9 +1120,8 @@ pub enum Rule {
     /// not one CIDFont; a `/W` or `/W2` cut short by an array where a
     /// range's last CID goes; a `/ToUnicode` stream that doesn't decode; a
     /// CMap's `/UseCMap` chain that comes back to a CMap of it, or with a
-    /// stream that doesn't decode, in that stream; and a reference that
-    /// names another reference, in the object it leads to. Each where the
-    /// walk found nothing by the model's rules ([`Rule::Missing`],
+    /// stream that doesn't decode, in that stream. Each where the walk
+    /// found nothing by the model's rules ([`Rule::Missing`],
     /// [`Rule::Type`], [`Rule::Value`], [`Rule::Indirect`],
     /// [`Rule::Direct`], [`Rule::Special`], [`Rule::Unresolved`],
     /// [`Rule::Unlisted`]) in that object at that key, so that what the
@@ -1851,6 +1855,7 @@ fn walking<R>(
         reached: HashMap::new(),
         referrers: HashMap::new(),
         under_unlisted: HashSet::new(),
+        passed: RefCell::new(HashSet::new()),
         hint_streams: HashSet::new(),
         one_table: options.one_table,
         unlisted_findings: options.unlisted,
@@ -2141,21 +2146,24 @@ const MODEL: [Rule; 8] = [
 ];
 
 /// `source`'s file's version: its header's (1.4 when it has none that
-/// reads), or its catalog's `/Version` when that's later.
+/// reads), or its catalog's `/Version` when that's later. The trailer's
+/// `/Root` is a reference, and it and the `/Version` are each read through
+/// their chain of references, as ISO 32000-2 reads a value (7.3.10;
+/// [`access::follow_non_null`], [`access::name_for_with`]).
 #[must_use]
 pub(crate) fn file_version_of(source: &dyn Source) -> Version {
     let header = source.header_version().unwrap_or(Version::new(1, 4));
     let catalog = (source.trailer().dict().get(b"Root"))
-        .and_then(|root| root.as_reference())
-        .and_then(|id| source.get(id).ok())
+        .filter(|root| root.as_reference().is_some())
+        .and_then(|root| access::follow_non_null(source, root).ok().flatten())
+        .and_then(|catalog| catalog.object.as_dict())
         .and_then(|catalog| {
-            catalog
-                .as_dict()?
-                .get(b"Version")?
-                .as_name()
-                .map(<[u8]>::to_vec)
+            let version = b"Version";
+            access::name_for_with(source, catalog, None, version, Rules::Iso, &mut ())
+                .ok()
+                .flatten()
         })
-        .and_then(|name| Version::parse(&name));
+        .and_then(Version::parse);
     header.max(catalog.unwrap_or(header))
 }
 
@@ -2396,6 +2404,29 @@ fn written_since(
     written.get(&n).is_some_and(|&last| last > revision)
 }
 
+/// What [`Walk::resolve`] doesn't come to an object through: a reference
+/// it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gone {
+    /// A reference to no object: one the file hasn't, or that doesn't
+    /// read, whatever the reason, or one met again on the way, a loop of
+    /// them; in an earlier revision's trailer, one written over or freed
+    /// since that isn't read too.
+    To(ObjectId),
+    /// The first reference past a chain of [`HOPS`], which isn't followed:
+    /// what the value comes to isn't known.
+    Past(ObjectId),
+}
+
+impl Gone {
+    /// The reference.
+    fn id(self) -> ObjectId {
+        match self {
+            Gone::To(id) | Gone::Past(id) => id,
+        }
+    }
+}
+
 /// An earlier revision's trailer, held, to visit ([`Walk::revisions`]):
 /// which revision it is, counted from the first as 1, its trailer, and what
 /// its predicates are evaluated in.
@@ -2504,6 +2535,11 @@ impl Untold for (Truth, Option<Truth>) {
 /// that revision had it.
 pub(crate) const WRITTEN_OVER: &str = "an earlier revision's object, written over or freed since";
 
+/// Why a check of an entry isn't made, when its value is a chain of
+/// references past [`HOPS`], which the walk doesn't follow: ISO 32000-2
+/// allows one (7.3.10), and what it comes to isn't known.
+pub(crate) const CHAIN: &str = "a value through a chain of references past those followed";
+
 /// A walk of one file.
 struct Walk<'a> {
     source: &'a dyn Source,
@@ -2532,6 +2568,14 @@ struct Walk<'a> {
     referrers: HashMap<ObjectId, (&'static str, String)>,
     /// The objects referenced under keys the model doesn't list.
     under_unlisted: HashSet<ObjectId>,
+    /// The objects a chain of references passed through on the walk's way
+    /// to an object, to a reference that names none, or to one past
+    /// [`HOPS`] of them, each only a reference ([`Walk::resolve`]): reached,
+    /// as the object at its end is. And what a
+    /// chain past [`HOPS`] goes on to, and what that refers to, in turn
+    /// ([`Walk::beyond`]): the walk doesn't follow it, so what it would
+    /// reach isn't known, and isn't found unreached.
+    passed: RefCell<HashSet<ObjectId>>,
     /// The hint streams the file's linearization dictionary names by where
     /// they're written, which nothing refers to, and what they refer to
     /// ([`hint_streams`]).
@@ -3099,13 +3143,19 @@ impl<'a> Walk<'a> {
         };
         let (id, value) = match self.resolve(raw) {
             Ok(found) => found,
-            Err(gone) if self.written_since(gone) => {
+            Err(Gone::To(gone)) if self.written_since(gone) => {
                 if let Some(made) = made {
-                    self.written_over(v, at, row, raw, written, made, parents);
+                    self.unread(v, at, row, raw, written, made, parents, WRITTEN_OVER);
                 }
                 return;
             }
-            Err(gone) => {
+            Err(Gone::Past(_)) => {
+                if let Some(made) = made {
+                    self.unread(v, at, row, raw, written, made, parents, CHAIN);
+                }
+                return;
+            }
+            Err(Gone::To(gone)) => {
                 if let Some(made) = made {
                     let value = format!("{gone} R");
                     let table = &v.table.name;
@@ -3200,16 +3250,18 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The entry `raw` at `at` in an earlier revision's trailer, `v`'s held
-    /// object, on `row` of its table, written at `written`: a reference to
-    /// an object a later revision wrote over or freed, which isn't read as
-    /// the revision had it: no reading of the file is given, or none of the
-    /// revision is, or it doesn't read there. What doesn't need the object is
-    /// checked, the key's versions and whether it may be a reference (where
-    /// the row's types ask the same); its type, and so all that follows
-    /// from it, is counted as not made.
+    /// The entry `raw` at `at`, `v`'s held object's, on `row` of its table,
+    /// written at `written`: a reference whose object isn't read, as `why`
+    /// says: in an earlier revision's trailer, one to an object a later
+    /// revision wrote over or freed, which isn't read as the revision had it
+    /// (no reading of the file is given, or none of the revision is, or it
+    /// doesn't read there, [`WRITTEN_OVER`]); or a chain of references past
+    /// [`HOPS`], which isn't followed ([`CHAIN`]). What doesn't need the
+    /// object is checked, the key's versions and whether it may be a
+    /// reference (where the row's types ask the same); its type, and so all
+    /// that follows from it, is counted as not made.
     #[allow(clippy::too_many_arguments)]
-    fn written_over(
+    fn unread(
         &mut self,
         v: &Visit<'a>,
         at: At<'a>,
@@ -3218,6 +3270,7 @@ impl<'a> Walk<'a> {
         written: Option<Span>,
         made: Made,
         parents: &[&'a Object],
+        why: &str,
     ) {
         let key = at_text(at);
         let table = &v.table.name;
@@ -3245,9 +3298,9 @@ impl<'a> Walk<'a> {
                     _ => {}
                 }
             }
-            _ => self.unchecked("IndirectReference", WRITTEN_OVER.to_string(), table, &key),
+            _ => self.unchecked("IndirectReference", why.to_string(), table, &key),
         }
-        self.unchecked("Type", WRITTEN_OVER.to_string(), table, &key);
+        self.unchecked("Type", why.to_string(), table, &key);
     }
 
     /// The key or element at `at` of `v`'s object, `value`, that no row
@@ -4102,8 +4155,11 @@ impl<'a> Walk<'a> {
                 self.note_root(&here, names, &row.key);
             }
             let made = self.made(here.holder);
-            // What's wrong with the node, as a tree finding unless said.
+            // What's wrong with the node, as a tree finding unless said; and
+            // how many of its values are through a chain of references past
+            // those followed, which can't be checked.
             let mut wrong = Vec::new();
+            let mut past = 0;
             let gone = |what: &str, id: ObjectId| {
                 (Rule::Unresolved, format!("its {what} is {id} R, no object"))
             };
@@ -4189,7 +4245,10 @@ impl<'a> Walk<'a> {
                                         self.reached.entry(vid).or_insert(None);
                                     }
                                 }
-                                Err(to) => wrong.push(gone(&word(label.as_bytes()), to)),
+                                Err(Gone::To(to)) => {
+                                    wrong.push(gone(&word(label.as_bytes()), to));
+                                }
+                                Err(Gone::Past(_)) => past += 1,
                             }
                         }
                     }
@@ -4199,9 +4258,10 @@ impl<'a> Walk<'a> {
                             format!("its /{} isn't an array", String::from_utf8_lossy(entries));
                         wrong.push((Rule::Tree, what));
                     }
-                    Err(to) => {
+                    Err(Gone::To(to)) => {
                         wrong.push(gone(&format!("/{}", String::from_utf8_lossy(entries)), to))
                     }
+                    Err(Gone::Past(_)) => past += 1,
                 }
             }
             if let Some(raw) = dict.get(b"Kids") {
@@ -4227,19 +4287,26 @@ impl<'a> Walk<'a> {
                                     );
                                     wrong.push((Rule::Tree, what));
                                 }
-                                Err(to) => wrong.push(gone(&format!("/Kids[{i}]"), to)),
+                                Err(Gone::To(to)) => {
+                                    wrong.push(gone(&format!("/Kids[{i}]"), to));
+                                }
+                                Err(Gone::Past(_)) => past += 1,
                             }
                         }
                     }
                     Ok(Value::Null) => {}
                     Ok(_) => wrong.push((Rule::Tree, "its /Kids isn't an array".to_string())),
-                    Err(to) => wrong.push(gone("/Kids", to)),
+                    Err(Gone::To(to)) => wrong.push(gone("/Kids", to)),
+                    Err(Gone::Past(_)) => past += 1,
                 }
             }
             if let Some(made) = made {
+                let table = &from.table.name;
                 for (rule, what) in wrong {
-                    let table = &from.table.name;
                     self.find(&here, made, rule, table, &row.key, what, node.at());
+                }
+                for _ in 0..past {
+                    self.unchecked("-", CHAIN.to_string(), table, &row.key);
                 }
             }
         }
@@ -4546,44 +4613,126 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `raw` with its references followed, at most [`REFERENCES`]: the
-    /// number of the object it's in, if it's an indirect object, and it. In
-    /// an earlier revision's trailer, each that a later revision wrote over
-    /// or freed is followed in that revision as it was written, where the
-    /// file's reading gives it ([`Walk::reads`]). The number of one the file
-    /// hasn't, or of the last of a chain too long, is the error; in an
-    /// earlier revision's trailer, of one written over or freed since that
-    /// isn't read too.
-    fn resolve<'o>(&self, raw: &'o Object) -> Result<(Option<ObjectId>, &'o Object), ObjectId>
+    /// `raw` with its chain of references followed, as ISO 32000-2 reads a
+    /// value (7.3.10), each through [`access::resolve_with`] over the file as
+    /// the walk reads it ([`AsOf`]): the number of the object it's in, if
+    /// it's an indirect object, and it. In an earlier revision's trailer,
+    /// each that a later revision wrote over or freed is followed in that
+    /// revision as it was written, where the file's reading gives it
+    /// ([`Walk::reads`]). What it doesn't come to an object through is
+    /// [`Gone`]: a reference to no object, as one the file hasn't, one that
+    /// doesn't read, one met again on the way, however far past [`HOPS`]
+    /// ([`Walk::looped`]), and in an earlier revision's trailer one written
+    /// over or freed since that isn't read; or one past [`HOPS`] references
+    /// that meets none again, which isn't followed. Outside an earlier
+    /// revision's trailer, the objects a chain passed through, each only a
+    /// reference, are kept as passed ([`Walk::passed`]), wherever it ends:
+    /// reached, the reference that names no object found once, where it's
+    /// written; and past [`HOPS`], what the chain goes on to
+    /// ([`Walk::beyond`]).
+    fn resolve<'o>(&self, raw: &'o Object) -> Result<(Option<ObjectId>, &'o Object), Gone>
     where
         'a: 'o,
     {
-        let (mut id, mut at) = (None, raw);
-        for _ in 0..REFERENCES {
-            let Value::Ref(to) = *at.value() else {
-                return Ok((id, at));
+        let as_of = AsOf {
+            source: self.source,
+            reads: self.reads,
+            written: self.written,
+            revision: self
+                .revision
+                .map_or(usize::MAX, |i| self.earlier[i].revision),
+            marked: self.marked,
+        };
+        let mut chain: Vec<ObjectId> = Vec::new();
+        let mut at = raw;
+        while let Value::Ref(to) = *at.value() {
+            if chain.contains(&to) {
+                self.pass(&chain);
+                return Err(Gone::To(to));
+            }
+            if chain.len() == HOPS {
+                self.pass(&chain);
+                if let Some(met) = self.looped(&as_of, &chain, to) {
+                    return Err(Gone::To(met));
+                }
+                self.beyond(to);
+                return Err(Gone::Past(to));
+            }
+            at = match access::resolve_with(&as_of, to, chain.last().copied(), None, &mut ()) {
+                Ok(Some(object)) => object,
+                Ok(None) | Err(_) => {
+                    self.pass(&chain);
+                    return Err(Gone::To(to));
+                }
             };
-            at = match self.written_since(to) {
-                true => self.as_it_was(to).ok_or(to)?,
-                false => self.source.get(to).map_err(|_| to)?,
-            };
-            id = Some(to);
+            chain.push(to);
         }
-        Err(id.unwrap_or(ObjectId::new(0, 0)))
+        let id = chain.pop();
+        self.pass(&chain);
+        Ok((id, at))
+    }
+
+    /// Where a chain of [`HOPS`] references, `chain`, that goes on to `to`
+    /// meets a reference again, read on a reference at a time through
+    /// [`LOOP_HOPS`] references in all: the reference met again, the objects
+    /// read on through kept as passed ([`Walk::pass`]), a loop however long
+    /// it is, which names no object (ISO 32000-2, 7.3.10). None where the
+    /// chain ends, or doesn't read, first, or meets none again within them:
+    /// a chain past [`HOPS`], which isn't followed.
+    fn looped(&self, as_of: &AsOf<'_>, chain: &[ObjectId], mut to: ObjectId) -> Option<ObjectId> {
+        let mut seen: HashSet<ObjectId> = chain.iter().copied().collect();
+        let mut more = Vec::new();
+        for _ in HOPS..LOOP_HOPS {
+            seen.insert(to);
+            more.push(to);
+            let object = access::resolve_with(as_of, to, None, None, &mut ())
+                .ok()
+                .flatten()?;
+            let Value::Ref(next) = *object.value() else {
+                return None;
+            };
+            if seen.contains(&next) {
+                self.pass(&more);
+                return Some(next);
+            }
+            to = next;
+        }
+        None
+    }
+
+    /// Keeps `chain`, objects a chain of references passed through, as
+    /// passed ([`Walk::passed`]), outside an earlier revision's trailer.
+    fn pass(&self, chain: &[ObjectId]) {
+        if self.revision.is_none() && !chain.is_empty() {
+            self.passed.borrow_mut().extend(chain);
+        }
+    }
+
+    /// Keeps `from`, where a chain past [`HOPS`] references stopped, and
+    /// each object it refers to, in turn, as passed ([`Walk::passed`]),
+    /// outside an earlier revision's trailer: the walk doesn't follow the
+    /// chain, so none of them is known to be unreached. Each is read once,
+    /// whatever refers to it, and one that doesn't read is no further.
+    fn beyond(&self, from: ObjectId) {
+        if self.revision.is_some() {
+            return;
+        }
+        let mut passed = self.passed.borrow_mut();
+        let mut next = vec![from];
+        while let Some(id) = next.pop() {
+            if !passed.insert(id) {
+                continue;
+            }
+            if let Ok(object) = self.source.get(id) {
+                each_reference(object, |to| next.push(to));
+            }
+        }
     }
 
     /// Whether, in an earlier revision's trailer, `id` names an object a
     /// later revision wrote over or freed.
     fn written_since(&self, id: ObjectId) -> bool {
         (self.revision).is_some_and(|i| written_since(self.written, self.earlier[i].revision, id))
-    }
-
-    /// In an earlier revision's trailer, object `id` as that revision had
-    /// it, read from the file as the revision was written, where the file's
-    /// reading gives it ([`Walk::reads`]).
-    fn as_it_was(&self, id: ObjectId) -> Option<&'a Object> {
-        let revision = self.earlier[self.revision?].revision;
-        self.reads?.earlier(revision, id)
     }
 
     /// Whether `key` is exempt from being found unlisted.
@@ -4879,6 +5028,7 @@ impl<'a> Walk<'a> {
         let mut left = Vec::new();
         for (id, made) in held {
             if self.reached.contains_key(&id)
+                || self.passed.get_mut().contains(&id)
                 || self.under_unlisted.contains(&id)
                 || self.hint_streams.contains(&id)
             {
@@ -5907,6 +6057,8 @@ mod tests {
     //! bounded, on cycles and on deep nesting.
 
     use pdf_fixtures::fixture::{self, Body, Xref};
+    use pdf_objects::access;
+    use pdf_objects::limits::HOPS;
     use pdf_objects::{Unreadable, dict};
     use pdf_structure::pdf_crypt;
 
@@ -8309,6 +8461,103 @@ mod tests {
         let report = check(&doc, &Hold::All(Made::Built), &Options::default());
         assert_eq!(walked(&report), [NO_PAGES], "{report}");
         assert_eq!(report.checked.get("ObjectStream"), Some(&1), "{report}");
+    }
+
+    /// A value through a chain of references, as ISO 32000-2 reads one
+    /// (7.3.10): followed through as many as [`HOPS`], each object on the
+    /// way, only a reference, reached with the value it comes to; past
+    /// them, not followed, and what it comes to counted as not checked, not
+    /// found unresolved, the objects on the way reached as far as it went
+    /// and what it goes on to not found unreached. A loop of references
+    /// names no object: unresolved, at the reference met again, its objects
+    /// reached, however long it is; and so a chain to an object the file
+    /// hasn't.
+    #[test]
+    fn a_chain_of_references_is_followed_and_what_it_passes_through_is_reached() {
+        // The annotation's /Contents through a chain of `n` references,
+        // objects 20 on, the last of them to its text.
+        let chained = |n: u32| {
+            let mut objects = changed(clean(), 4, |annot| annot.set("Contents", r(20)));
+            for k in 0..n - 1 {
+                objects.push((20 + k, r(21 + k).into()));
+            }
+            objects.push((19 + n, text("A note").into()));
+            checked(&objects)
+        };
+        let most = u32::try_from(HOPS).unwrap();
+        for n in [2, 3, most] {
+            let report = chained(n);
+            assert_eq!(found(&report), [], "{n}: {report}");
+            assert_eq!(report.unchecked, BTreeMap::new(), "{n}: {report}");
+        }
+        // One more, and more again: the text past them isn't unreached, nor
+        // what the rest of the chain goes through.
+        let report = chained(most + 1);
+        assert_eq!(found(&report), [], "{report}");
+        assert_eq!(found(&chained(2 * most + 5)), [], "{report}");
+        let unchecked = |column: &'static str| Unchecked {
+            column,
+            why: CHAIN.to_string(),
+            table: "AnnotText".to_string(),
+            key: "Contents".to_string(),
+        };
+        let counted = BTreeMap::from([(unchecked("Type"), 1)]);
+        let report_unchecked: BTreeMap<_, _> = (report.unchecked.iter())
+            .filter(|(u, _)| u.why == CHAIN)
+            .map(|(u, &n)| (u.clone(), n))
+            .collect();
+        assert_eq!(report_unchecked, counted, "{report}");
+        // A loop: 20 to 21 and back.
+        let mut objects = changed(clean(), 4, |annot| annot.set("Contents", r(20)));
+        objects.push((20, r(21).into()));
+        objects.push((21, r(20).into()));
+        let report = checked(&objects);
+        assert_eq!(
+            found(&report),
+            [(Some(4), "AnnotText", "Contents", Rule::Unresolved, "20 0 R")],
+            "{report}"
+        );
+        // A loop longer than the references followed is a loop too, however
+        // far past them it's met again: unresolved there, nothing of it
+        // unreached, nothing counted past the cap. Objects 20 to 20 + n - 1,
+        // the last back to `into`.
+        let ring = |n: u32, into: u32| {
+            let mut objects = changed(clean(), 4, |annot| annot.set("Contents", r(20)));
+            for k in 0..n {
+                let next = if k + 1 < n { 20 + k + 1 } else { 20 + into };
+                objects.push((20 + k, r(next).into()));
+            }
+            checked(&objects)
+        };
+        for (n, into) in [(most + 1, 0), (40, 0), (40, 5), (200, 150)] {
+            let report = ring(n, into);
+            let met = format!("{} 0 R", 20 + into);
+            assert_eq!(
+                found(&report),
+                [(
+                    Some(4),
+                    "AnnotText",
+                    "Contents",
+                    Rule::Unresolved,
+                    met.as_str()
+                )],
+                "{n} into {into}: {report}"
+            );
+            assert!(
+                (report.unchecked.keys()).all(|u| u.why != CHAIN),
+                "{n} into {into}: {report}"
+            );
+        }
+        // A chain to 99, which the file hasn't.
+        let mut objects = changed(clean(), 4, |annot| annot.set("Contents", r(20)));
+        objects.push((20, r(21).into()));
+        objects.push((21, r(99).into()));
+        let report = checked(&objects);
+        assert_eq!(
+            found(&report),
+            [(Some(4), "AnnotText", "Contents", Rule::Unresolved, "99 0 R")],
+            "{report}"
+        );
     }
 
     /// A stream whose `/Type` is the string `(ObjStm)` is no object stream,
@@ -11368,6 +11617,37 @@ mod tests {
         assert_eq!(written.beyond(&[&table]), [&info, &built]);
     }
 
+    /// The file's version is its catalog's `/Version` where that's later
+    /// than its header's, the catalog and the `/Version` each read through
+    /// a chain of references, as many as [`HOPS`]; one past them is no
+    /// version.
+    #[test]
+    fn a_catalogs_version_is_read_through_its_chain_of_references() {
+        let most = u32::try_from(HOPS).unwrap();
+        let version = |n: u32| {
+            // The /Version through a chain of `n` references, objects 20
+            // on, the last of them the name.
+            let mut objects = changed(clean(), 1, |catalog| catalog.set("Version", r(20)));
+            for k in 0..n - 1 {
+                objects.push((20 + k, r(21 + k).into()));
+            }
+            objects.push((19 + n, Object::name("2.0").into()));
+            let bytes = written("1.4", &objects, Xref::Table);
+            file_version_of(&bytes::document(&bytes, &bytes::Options::DEFAULT))
+        };
+        assert_eq!(version(1), Version::new(2, 0));
+        assert_eq!(version(most), Version::new(2, 0));
+        assert_eq!(version(most + 1), Version::new(1, 4));
+        // The catalog through a chain: the trailer's /Root to 40, to 1.
+        let mut objects = changed(clean(), 1, |c| c.set("Version", Object::name("2.0")));
+        objects.push((40, r(1).into()));
+        let mut trailer = Dict::new();
+        trailer.set("Root", r(40));
+        let bytes = fixture::file("1.4", &objects, trailer, Xref::Table);
+        let doc = bytes::document(&bytes, &bytes::Options::DEFAULT);
+        assert_eq!(file_version_of(&doc), Version::new(2, 0));
+    }
+
     #[test]
     fn a_file_is_checked_at_the_version_asked() {
         // Before 1.3 a page's /PieceInfo is too new; from 1.3 it asks for
@@ -12307,10 +12587,10 @@ mod tests {
             let Some(names) = catalog.get(b"Names") else {
                 continue;
             };
-            let Ok(Some(names)) = pdf_semantics::follow(objects, names) else {
+            let Ok(Some(names)) = access::follow_non_null(objects, names) else {
                 continue;
             };
-            let Some(names) = names.as_dict() else {
+            let Some(names) = names.object.as_dict() else {
                 continue;
             };
             for (key, root) in names.iter() {
@@ -12321,8 +12601,10 @@ mod tests {
             let objects = &document;
             let trailer = document.trailer().dict();
             let names = document.catalog().and_then(|catalog| catalog.get(b"Names"));
-            let names =
-                names.and_then(|names| pdf_semantics::follow(objects, names).ok().flatten());
+            let names = names.and_then(|names| {
+                let names = access::follow_non_null(objects, names).ok().flatten()?;
+                Some(names.object)
+            });
             for (key, root) in names
                 .and_then(Object::as_dict)
                 .into_iter()

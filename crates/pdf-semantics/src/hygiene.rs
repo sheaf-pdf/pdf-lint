@@ -96,6 +96,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     let unreadable = Unreadable::new(id, Why::Locked, "4 0 R doesn't read");
     let others = [
         Fault::Damaged { id }.to_string(),
+        Fault::ReferenceLoop { id }.to_string(),
         Fault::Unchecked {
             id,
             why: Why::Bounds,

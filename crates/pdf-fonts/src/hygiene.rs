@@ -46,6 +46,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::ProgramMalformed,
         Fault::ProgramCapped,
         Fault::Chained,
+        Fault::ReferenceLoop { id },
         Fault::Damaged { id },
     ];
     let mut said: Vec<String> = faults.iter().map(ToString::to_string).collect();

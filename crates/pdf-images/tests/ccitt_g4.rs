@@ -959,7 +959,8 @@ fn columns_no_u32_or_budget_holds_are_refused_before_anything_is_made() {
 
     // An image that wide, its `/Columns` 0 for its width: its own row is 512 MiB, past the
     // default budget with or without the decoder's working rows, and refused before anything is
-    // allocated; and columns past PDFium's limit under PDFium's rules.
+    // allocated; and under PDFium's rules no image, its width held below 0 in 32 bits as
+    // PDFium's integer getter holds it.
     let wide = restated(
         &white,
         i64::from(u32::MAX),
@@ -975,9 +976,10 @@ fn columns_no_u32_or_budget_holds_are_refused_before_anything_is_made() {
         })
     );
     for bounds in [UNBOUNDED, Bounds::DEFAULT] {
-        assert_pdfium_refused(
+        assert_eq!(
             read_back_or_why(&wide, &DecodeOptions::PDFIUM, &bounds),
-            "/Width u32::MAX",
+            Err(Error::NotAnImage),
+            "/Width u32::MAX"
         );
     }
 }

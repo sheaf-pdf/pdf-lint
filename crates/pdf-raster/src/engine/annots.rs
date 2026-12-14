@@ -229,7 +229,7 @@ where
 
     let group = TransparencyGroup::from_dict(objects, &stream.dict)?;
     if let Some(ref g) = group
-        && approximates_group(objects, g)?
+        && approximates_group(objects, g, opts.rules)?
     {
         sink.fault(Place::new(Some(stream_id), None), Fault::ApproximatedGroup);
         state.approximated = true;

@@ -51,6 +51,9 @@ fn objects() -> Objects {
         7,
         Object::from(dict! { "S" => Object::name("C"), "I" => 2 }),
     );
+    // A reference to the border style dictionary 1, and one to that.
+    put(8, Object::from(ObjectId::new(1, 0)));
+    put(9, Object::from(ObjectId::new(8, 0)));
     objects
 }
 
@@ -61,6 +64,9 @@ struct Case {
     dict: Dict,
     border: Border,
     told: Vec<Fault>,
+    /// The border and what's told by PDFium's rules, where they aren't
+    /// ISO's.
+    pdfium: Option<(Border, Vec<Fault>)>,
 }
 
 fn case(what: &'static str, dict: Dict, border: Border, told: &[Fault]) -> Case {
@@ -69,6 +75,23 @@ fn case(what: &'static str, dict: Dict, border: Border, told: &[Fault]) -> Case 
         dict,
         border,
         told: told.to_vec(),
+        pdfium: None,
+    }
+}
+
+impl Case {
+    /// The case with what PDFium's rules give where they aren't ISO's.
+    fn by_pdfium(mut self, border: Border, told: &[Fault]) -> Self {
+        self.pdfium = Some((border, told.to_vec()));
+        self
+    }
+
+    /// The border and what's told by `rules`.
+    fn by(&self, rules: Rules) -> (&Border, &[Fault]) {
+        match (&self.pdfium, rules) {
+            (Some((border, told)), Rules::Pdfium) => (border, told),
+            _ => (&self.border, &self.told),
+        }
     }
 }
 
@@ -208,6 +231,9 @@ fn cases() -> Vec<Case> {
             border(1.0, BorderStyle::Dashed, &[3.0]),
             &[],
         ),
+        // A dash that's no number is none by ISO's rules and 0 by PDFium's,
+        // as its appearance writer reads each by `GetFloatAt` (`as of
+        // chromium/8152`); either way it's told.
         case(
             "/BS dashed, a dash below 0 and one no number left out",
             square(dict! { "BS" => dict! {
@@ -220,7 +246,11 @@ fn cases() -> Vec<Case> {
                 ],
             } }),
             border(1.0, BorderStyle::Dashed, &[4.0, 2.0]),
-            &[],
+            &[wrong("D")],
+        )
+        .by_pdfium(
+            border(1.0, BorderStyle::Dashed, &[4.0, 0.0, 2.0]),
+            &[wrong("D")],
         ),
         case(
             "/BS of a style no table has",
@@ -239,7 +269,10 @@ fn cases() -> Vec<Case> {
             square(dict! { "BS" => dict! { "W" => Object::text("2") } }),
             border(1.0, BorderStyle::Solid, &[]),
             &[wrong("W")],
-        ),
+        )
+        // PDFium's appearance writer reads a `/W` that's there by
+        // `GetFloatFor`, 0 for what's no number (`as of chromium/8152`).
+        .by_pdfium(border(0.0, BorderStyle::Solid, &[]), &[wrong("W")]),
         case(
             "/BS no dictionary, a /Border beside it",
             square(dict! { "BS" => 5, "Border" => numbers(&[0.0, 0.0, 3.0]) }),
@@ -327,6 +360,22 @@ fn cases() -> Vec<Case> {
             },
             &[],
         ),
+        // Both rules read a dictionary through a reference to a reference,
+        // PDFium's `GetDictFor` among them, and tell nothing of it; through
+        // one more, PDFium's reads none.
+        case(
+            "/BS through a reference to a reference",
+            square(dict! { "BS" => ObjectId::new(8, 0) }),
+            border(3.0, BorderStyle::Inset, &[]),
+            &[],
+        ),
+        case(
+            "/BS through three references",
+            square(dict! { "BS" => ObjectId::new(9, 0) }),
+            border(3.0, BorderStyle::Inset, &[]),
+            &[],
+        )
+        .by_pdfium(Border::default(), &[wrong("BS")]),
         case(
             "/BS's width by reference",
             square(dict! { "BS" => dict! { "W" => ObjectId::new(6, 0) } }),
@@ -359,7 +408,11 @@ fn cases() -> Vec<Case> {
             square(dict! { "BS" => ObjectId::new(4, 0) }),
             Border::default(),
             &[Fault::ReferenceLoop],
-        ),
+        )
+        // PDFium's `GetDictFor` follows two references and goes no further,
+        // so it meets no loop: a reference to a reference where it reads no
+        // more, told as no dictionary.
+        .by_pdfium(Border::default(), &[wrong("BS")]),
         case(
             "/BS a reference to nothing",
             square(dict! { "BS" => ObjectId::new(50, 0) }),
@@ -385,23 +438,20 @@ fn told_by_annot(objects: &Objects, dict: &Dict, id: Option<ObjectId>, rules: Ru
 #[test]
 fn a_border_read_alone_is_the_annotations() {
     let objects = objects();
-    for Case {
-        what,
-        dict,
-        border,
-        told: expected,
-    } in cases()
-    {
+    for case in cases() {
+        let (what, dict) = (case.what, &case.dict);
         for rules in [Rules::Iso, Rules::Pdfium] {
+            let (border, expected) = case.by(rules);
+            let (border, expected) = (border.clone(), expected.to_vec());
             for id in [None, Some(ObjectId::new(99, 0))] {
                 let annot =
-                    Annot::from_dict(&objects, &dict, id, rules, &mut Budget::default()).unwrap();
-                let alone = Border::read(&objects, &dict, id, rules).unwrap();
+                    Annot::from_dict(&objects, dict, id, rules, &mut Budget::default()).unwrap();
+                let alone = Border::read(&objects, dict, id, rules).unwrap();
                 assert_eq!(&alone, annot.border(), "{what}");
                 assert_eq!(alone, border, "{what}");
 
                 let mut told = Vec::new();
-                let with_sink = Border::read_with(&objects, &dict, id, rules, &mut told).unwrap();
+                let with_sink = Border::read_with(&objects, dict, id, rules, &mut told).unwrap();
                 assert_eq!(with_sink, alone, "{what}");
                 let faults: Vec<_> = told.iter().map(|(_, fault)| fault.clone()).collect();
                 assert_eq!(faults, expected, "{what}");
@@ -417,7 +467,7 @@ fn a_border_read_alone_is_the_annotations() {
                     budget: &mut Budget::default(),
                     sink: &mut (),
                 }
-                .dict_entry(&dict, id, "BS")
+                .dict_entry(dict, id, "BS")
                 .unwrap()
                 .is_some();
                 let mut of_border = told;
@@ -425,7 +475,7 @@ fn a_border_read_alone_is_the_annotations() {
                     let legacy = dict! { "Border" => legacy.clone() };
                     Border::read_with(&objects, &legacy, id, rules, &mut of_border).unwrap();
                 }
-                let whole = told_by_annot(&objects, &dict, id, rules);
+                let whole = told_by_annot(&objects, dict, id, rules);
                 assert!(
                     (0..=rest.len())
                         .any(|at| whole == [&rest[..at], &of_border[..], &rest[at..]].concat()),

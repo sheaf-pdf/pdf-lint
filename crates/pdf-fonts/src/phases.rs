@@ -41,7 +41,7 @@ mod tests {
     use std::thread::{self, ThreadId};
 
     use pdf_objects::object::Stream;
-    use pdf_objects::{Dict, Object, ObjectId, Unreadable, Why, WithStreams, dict};
+    use pdf_objects::{Dict, Object, ObjectId, Rules, Unreadable, Why, WithStreams, dict};
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Level, Metadata, Subscriber};
@@ -179,8 +179,8 @@ mod tests {
         });
         let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
         let read = match programs {
-            true => Font::read(objects, font, &mut budget, &mut ()),
-            false => Font::read_for_text(objects, font, &mut budget, &mut ()),
+            true => Font::read(objects, font, Rules::Pdfium, &mut budget, &mut ()),
+            false => Font::read_for_text(objects, font, Rules::Pdfium, &mut budget, &mut ()),
         };
         read.unwrap()
     }

@@ -538,11 +538,15 @@ pub fn document(file: &[u8], options: &Options<'_>) -> Document {
 /// none too for one that doesn't read, as a reading reads its own stream's
 /// (qpdf reads such an object as null); with no `resolve`, a reference is
 /// refused, as a cross-reference stream's dictionary, whose values are
-/// direct (7.5.8.2), is read.
+/// direct (7.5.8.2), is read. Under `rules`, the reading's
+/// ([`Options::rules`]), as a reading follows them: under [`Rules::Iso`]
+/// through its chain of references (7.3.10); under [`Rules::Pdfium`] as
+/// PDFium reads a stream's filters
+/// ([`parse_filter_chain_with`](pdf_objects::streams::parse_filter_chain_with)).
 ///
 /// ```
 /// use pdf_structure::pdf_filters::Filter;
-/// use pdf_structure::pdf_objects::{self, Dict, Object, ObjectId};
+/// use pdf_structure::pdf_objects::{self, Dict, Object, ObjectId, Rules};
 /// use pdf_structure::read::{self, Unfiltered};
 ///
 /// let mut dict = Dict::new();
@@ -551,9 +555,9 @@ pub fn document(file: &[u8], options: &Options<'_>) -> Document {
 /// let resolve = pdf_objects::resolve_fn(|id: ObjectId| {
 ///     (id == ObjectId::new(7, 0)).then_some(&flate)
 /// });
-/// let filters = read::filters(&dict, Some(&resolve)).unwrap();
+/// let filters = read::filters(&dict, Some(&resolve), Rules::Iso).unwrap();
 /// assert!(matches!(filters[..], [Filter::AsciiHex, Filter::Flate { .. }]));
-/// assert_eq!(read::filters(&dict, None), Err(Unfiltered::Reference));
+/// assert_eq!(read::filters(&dict, None, Rules::Iso), Err(Unfiltered::Reference));
 /// ```
 ///
 /// # Errors
@@ -561,14 +565,19 @@ pub fn document(file: &[u8], options: &Options<'_>) -> Document {
 /// What the reader doesn't take of them ([`Unfiltered`]): a `/Filter`
 /// that isn't a name or an array of names, more than 25 of them
 /// ([`FILTERS`]), a filter it doesn't decode, `/DecodeParms` it can't
-/// take, or a reference where no `resolve` follows one.
+/// take, or a reference where no `resolve` follows one; or one reached
+/// through a chain of more references than
+/// [`HOPS`](pdf_objects::limits::HOPS) ([`Unfiltered::Chain`]), the
+/// reader's cap and not the file's damage, which a reading says as
+/// [`Why::Capped`](pdf_objects::Why::Capped).
 pub fn filters<'o>(
     dict: &'o Dict,
     resolve: Option<&dyn Resolve<'o>>,
+    rules: Rules,
 ) -> Result<Vec<Filter>, Unfiltered> {
     match resolve {
-        None => filter::filters(dict, None),
-        Some(resolve) => filter::filters(dict, Some(&|id| quiet(resolve, id))),
+        None => filter::filters(dict, None, rules),
+        Some(resolve) => filter::filters(dict, Some(&|id| quiet(resolve, id)), rules),
     }
 }
 
@@ -597,12 +606,13 @@ pub(crate) fn quiet<'o, R: Resolve<'o> + ?Sized>(resolve: &R, id: ObjectId) -> O
 /// [`FilterChain::tail`].
 ///
 /// Pass `None` for `resolve` when indirect references are forbidden (such as cross-reference
-/// streams or direct inline image dictionaries), or `Some(&resolve)` to follow indirect references;
-/// a reference to an object that doesn't read is none, as [`filters`] reads one.
+/// streams or direct inline image dictionaries), or `Some(&resolve)` to follow indirect references
+/// as `rules` follow them; a reference to an object that doesn't read is none, as [`filters`]
+/// reads one.
 ///
 /// ```
 /// use pdf_structure::pdf_filters::Filter;
-/// use pdf_structure::pdf_objects::{Dict, Object, ObjectId, resolve_fn};
+/// use pdf_structure::pdf_objects::{Dict, Object, ObjectId, Rules, resolve_fn};
 /// use pdf_structure::read;
 ///
 /// let mut dict = Dict::new();
@@ -613,7 +623,7 @@ pub(crate) fn quiet<'o, R: Resolve<'o> + ?Sized>(resolve: &R, id: ObjectId) -> O
 /// dict.set("DecodeParms", vec![Object::null(), Object::reference(5)]);
 ///
 /// let resolve = resolve_fn(|id: ObjectId| (id == ObjectId::new(5, 0)).then_some(&parms_obj));
-/// let chain = read::filter_chain(&dict, Some(&resolve)).unwrap();
+/// let chain = read::filter_chain(&dict, Some(&resolve), Rules::Iso).unwrap();
 /// assert!(matches!(chain.standard[..], [Filter::Flate { .. }]));
 /// let tail = chain.tail.unwrap();
 /// assert_eq!(tail.first.name.as_bytes(), b"DCTDecode");
@@ -628,14 +638,18 @@ pub(crate) fn quiet<'o, R: Resolve<'o> + ?Sized>(resolve: &R, id: ObjectId) -> O
 ///
 /// Returns [`Unfiltered`] if `/Filter` is not a name or array of names, lists more than
 /// [`FILTERS`] entries, pairs with a mismatched `/DecodeParms` array length, supplies invalid
-/// parameters to a leading standard filter, or holds a reference when `resolve` is `None`.
+/// parameters to a leading standard filter, or holds a reference when `resolve` is `None`; or
+/// reaches one through a chain of more references than [`HOPS`](pdf_objects::limits::HOPS)
+/// ([`Unfiltered::Chain`]), the reader's cap and not the file's damage, which a reading says
+/// as [`Why::Capped`](pdf_objects::Why::Capped).
 pub fn filter_chain<'o>(
     dict: &'o Dict,
     resolve: Option<&dyn Resolve<'o>>,
+    rules: Rules,
 ) -> Result<FilterChain, Unfiltered> {
     match resolve {
-        None => filter::filter_chain(dict, None),
-        Some(resolve) => filter::filter_chain(dict, Some(&|id| quiet(resolve, id))),
+        None => filter::filter_chain(dict, None, rules),
+        Some(resolve) => filter::filter_chain(dict, Some(&|id| quiet(resolve, id)), rules),
     }
 }
 
@@ -1003,10 +1017,10 @@ impl Assembly {
         }
         let get = |id| Ok(objects.get(&id).and_then(|o| Some(&o.as_ref().ok()?.0)));
         let trailer = known.trailer;
-        let metadata = metadata(file, &trailer, &get, !known.plain_metadata)?;
+        let metadata = metadata(file, &trailer, &get, !known.plain_metadata, known.rules)?;
         let metadata = metadata.map(Cow::into_owned);
         let metadata_of = match metadata {
-            Some(_) => crypt::metadata_stream(trailer.dict(), &get)?,
+            Some(_) => crypt::metadata_stream(trailer.dict(), &get, known.rules)?,
             None => None,
         };
         let mut document = Document::read(objects, trailer, known.listed);
@@ -1161,12 +1175,15 @@ fn metadata<'f, 'o, F: Bytes<'f>>(
     trailer: &'o Trailer,
     get: Get<'_, 'o, F::Error>,
     encrypted: bool,
+    rules: Rules,
 ) -> Result<Option<Cow<'f, [u8]>>, F::Error> {
     let dict = |o| -> Result<_, F::Error> {
-        Ok(match follow(get, o)?.map(Object::value) {
-            Some(Value::Dict(d)) => Some(d),
-            _ => None,
-        })
+        Ok(
+            match follow(get, o, rules)?.map(|reached| reached.object.value()) {
+                Some(Value::Dict(d)) => Some(d),
+                _ => None,
+            },
+        )
     };
     let trailer = trailer.dict();
     if encrypted {
@@ -1178,7 +1195,8 @@ fn metadata<'f, 'o, F: Bytes<'f>>(
     let Some(metadata) = catalog.get(b"Metadata") else {
         return Ok(None);
     };
-    let Some(Value::Stream(stream)) = follow(get, metadata)?.map(Object::value) else {
+    let Some(Value::Stream(stream)) = follow(get, metadata, rules)?.map(|r| r.object.value())
+    else {
         return Ok(None);
     };
     let at = (stream.data.at()).filter(|at| at.stream().is_none() && !stream.dict.has(b"Filter"));
@@ -2218,7 +2236,11 @@ impl Reader {
                     None
                 }
             };
-            let _ = filters(&s.dict, Some(&pdf_objects::resolve_fn(&resolve)));
+            let _ = filters(
+                &s.dict,
+                Some(&pdf_objects::resolve_fn(&resolve)),
+                self.rules,
+            );
             let _ = filter::crypt_filter(&s.dict, Some(&resolve));
             if let Some(error) = failed.into_inner() {
                 return Err(error);
@@ -2687,8 +2709,12 @@ impl Reader {
         // What its filters' values refer to is read and kept before its
         // decode, which reads nothing.
         let resolve = |id| self.kept(id)?.ok();
-        let filters = filters(&stream.dict, Some(&pdf_objects::resolve_fn(&resolve)))
-            .map_err(Undecoded::Filters)?;
+        let filters = filters(
+            &stream.dict,
+            Some(&pdf_objects::resolve_fn(&resolve)),
+            self.rules,
+        )
+        .map_err(Undecoded::Filters)?;
         // In an encrypted file, decrypted first: by its own crypt filter
         // when it names one, else as the file's streams are. In one no
         // password opened whose streams aren't encrypted, its own crypt
@@ -2786,7 +2812,7 @@ impl Reader {
         };
         let metadata = || {
             let get = |id| Ok(self.get(file, id)?.ok());
-            crypt::metadata_stream(self.trailer.dict(), &get)
+            crypt::metadata_stream(self.trailer.dict(), &get, self.rules)
         };
         let stream = self.list.stream(id, dict, own, metadata)?;
         Ok(match (stream, &self.handler) {
@@ -3767,7 +3793,7 @@ impl Reader {
             // 32000-2, 7.5.8.2). What runs past its rows, which aren't
             // read, isn't decoded.
             true => {
-                let filters = filters(dict, None).map_err(Unwritten::Filters)?;
+                let filters = filters(dict, None, self.rules).map_err(Unwritten::Filters)?;
                 match filters.is_empty() {
                     true => written,
                     false => {

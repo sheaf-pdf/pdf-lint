@@ -25,10 +25,13 @@
 //!   and strings aren't ([`bares_strings`], 7.5.7, 7.6.2), which the writer
 //!   doesn't pack in ([`packs`]), and the reader records ([`List::bares`]).
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use pdf_crypt::{Handler, Method, Refused};
+use pdf_objects::access::{self, Reached};
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
+use pdf_objects::{Resolve, Rules, Unreadable, Why};
 
 /// What a file leaves in the clear, as its encryption dictionary says: kept
 /// by the reader, which makes it as it opens the file, and settles it once
@@ -264,63 +267,94 @@ pub(crate) fn is_xref(dict: &Dict) -> bool {
 /// doesn't read.
 pub(crate) type Get<'g, 'o, E> = &'g dyn Fn(ObjectId) -> Result<Option<&'o Object>, E>;
 
-/// How many references [`follow`] and [`metadata_stream`] follow, at the
-/// most, on the way from the trailer to the catalog and from the catalog
-/// to its metadata stream: a number of ours, past which a chain reads as
-/// none (a limit of kind 4, [`pdf_objects::limits`]).
-const REFERENCES: usize = 8;
+/// A [`Get`] as a [`Resolve`], for [`access`]' following: what it gives;
+/// and where it fails, its error kept to give back, and in its place
+/// [`Why::Source`], which the read triage carries out of the following
+/// whole.
+struct ByGet<'g, 'o, E> {
+    get: Get<'g, 'o, E>,
+    failed: Cell<Option<E>>,
+}
 
-/// `o` with its references followed, at most [`REFERENCES`]; none for a
-/// reference to no object, or a longer chain.
+impl<'o, E> Resolve<'o> for &ByGet<'_, 'o, E> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (self.get)(id).map_err(|error| {
+            self.failed.set(Some(error));
+            Unreadable::new(id, Why::Source, "the file doesn't read")
+        })
+    }
+}
+
+/// `o` with what it refers to followed as `rules` follow a reference on the
+/// way to the catalog and its metadata: under [`Rules::Iso`] its chain of
+/// references, as ISO 32000-2 reads a value (7.3.10), through
+/// [`HOPS`](pdf_objects::limits::HOPS) of them at most
+/// ([`access::follow_with`]); under [`Rules::Pdfium`] the one reference
+/// PDFium takes the catalog by, and its metadata by, to leave it in the
+/// clear (`CPDF_Parser`'s `metadata_objnum_`, `as of chromium/8152`), one
+/// that names another none ([`access::direct_with`]). What it comes to, a
+/// `null` kept, and the number of the last; none for a reference to no
+/// object that reads, or a loop of them. A chain past
+/// [`HOPS`](pdf_objects::limits::HOPS) is none too: what an open gives has
+/// no word for the reader's own cap ([`Why::Capped`]), and where the way to
+/// the catalog or its metadata isn't followed, no stream is the metadata
+/// stream, and each is read, and written, as any other is.
 pub(crate) fn follow<'o, E>(
     get: Get<'_, 'o, E>,
-    mut o: &'o Object,
-) -> Result<Option<&'o Object>, E> {
-    for _ in 0..REFERENCES {
-        match o.value() {
-            Value::Ref(id) => match get(*id)? {
-                Some(to) => o = to,
-                None => return Ok(None),
-            },
-            _ => return Ok(Some(o)),
-        }
+    o: &'o Object,
+    rules: Rules,
+) -> Result<Option<Reached<'o>>, E> {
+    let by = ByGet {
+        get,
+        failed: Cell::new(None),
+    };
+    let reached = match rules {
+        Rules::Iso => access::follow_with(&by, o, None, &mut ()),
+        _ => access::direct_with(&by, o, None, &mut ()),
+    };
+    match by.failed.take() {
+        Some(error) => Err(error),
+        // Past the cap, none: see above.
+        None => Ok(reached.ok().flatten()),
     }
-    Ok(None)
 }
 
 /// Which object the catalog's metadata stream is (ISO 32000-2, 14.3.2), of
-/// the file whose trailer is `trailer`: the last the references from the
-/// catalog's `/Metadata` lead to, followed as [`follow`] follows them, when
-/// it's a stream. `get` gives the object a reference refers to.
+/// the file whose trailer is `trailer`, as `rules` find it: the last the
+/// references from the catalog's `/Metadata` lead to, followed as
+/// [`follow`] follows them, when it's a stream; under [`Rules::Pdfium`]
+/// the one its reference names, as PDFium leaves only that object in the
+/// clear under `/EncryptMetadata false`, and decrypts a stream behind more.
+/// `get` gives the object a reference refers to.
 pub(crate) fn metadata_stream<'o, E>(
     trailer: &'o Dict,
     get: Get<'_, 'o, E>,
+    rules: Rules,
 ) -> Result<Option<ObjectId>, E> {
     let Some(root) = trailer.get(b"Root") else {
         return Ok(None);
     };
-    let Some(Value::Dict(catalog)) = follow(get, root)?.map(Object::value) else {
+    let Some(Value::Dict(catalog)) = follow(get, root, rules)?.map(|r| r.object.value()) else {
         return Ok(None);
     };
-    let Some(mut o) = catalog.get(b"Metadata") else {
+    let Some(metadata) = catalog.get(b"Metadata") else {
         return Ok(None);
     };
-    let mut last = None;
-    for _ in 0..REFERENCES {
-        match o.value() {
-            Value::Ref(id) => match get(*id)? {
-                Some(to) => (o, last) = (to, Some(*id)),
-                None => return Ok(None),
-            },
-            Value::Stream(_) => return Ok(last),
-            _ => return Ok(None),
-        }
-    }
-    Ok(None)
+    Ok(match follow(get, metadata, rules)? {
+        Some(Reached {
+            object,
+            owner,
+            hops,
+            ..
+        }) if hops > 0 && matches!(object.value(), Value::Stream(_)) => owner,
+        _ => None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use pdf_objects::limits::HOPS;
+
     use super::*;
 
     /// Every method a crypt filter can have, and one that isn't one.
@@ -415,10 +449,12 @@ mod tests {
     }
 
     /// The catalog, and its metadata stream from it, are followed through a
-    /// chain of fewer references than [`REFERENCES`]; a chain of as many
-    /// reads as none.
+    /// chain of as many references as [`HOPS`](pdf_objects::limits::HOPS)
+    /// by ISO's rules; a chain of one more, and a loop of them, read as
+    /// none. By PDFium's, each through the one reference PDFium takes it
+    /// by, a chain of two none. The reader's failure is its own.
     #[test]
-    fn the_catalog_and_its_metadata_are_followed_through_fewer_references_than_references() {
+    fn the_catalog_and_its_metadata_are_followed_through_a_chain_of_hops_references() {
         use std::collections::BTreeMap;
 
         use pdf_objects::{Stream, dict};
@@ -434,26 +470,57 @@ mod tests {
             objects
         };
         let stream = || Object::from(Stream::new(dict! {}, Vec::new()));
-        let found = |objects: &BTreeMap<ObjectId, Object>, root: Object| {
+        let found_by = |objects: &BTreeMap<ObjectId, Object>, root: Object, rules| {
             let trailer = dict! { "Root" => root };
             let get = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
-            metadata_stream(&trailer, &get).unwrap()
+            metadata_stream(&trailer, &get, rules).unwrap()
         };
-        let most = u32::try_from(REFERENCES).unwrap();
+        let found =
+            |objects: &BTreeMap<ObjectId, Object>, root| found_by(objects, root, Rules::Iso);
+        let most = u32::try_from(HOPS).unwrap();
+        // By PDFium's rules, one reference to each.
+        for references in [1, 2] {
+            let catalog = Object::from(dict! { "Metadata" => Object::reference(2) });
+            let mut objects = chain(references, catalog);
+            objects.insert(ObjectId::new(2, 0), stream());
+            let by = found_by(&objects, Object::reference(101), Rules::Pdfium);
+            assert_eq!(by, (references == 1).then_some(ObjectId::new(2, 0)));
+            let mut objects = chain(references, stream());
+            let catalog = Object::from(dict! { "Metadata" => Object::reference(101) });
+            objects.insert(ObjectId::new(1, 0), catalog);
+            let by = found_by(&objects, Object::reference(1), Rules::Pdfium);
+            assert_eq!(by, (references == 1).then_some(ObjectId::new(101, 0)));
+            assert_eq!(
+                found(&objects, Object::reference(1)),
+                Some(ObjectId::new(100 + references, 0))
+            );
+        }
         // The catalog through the chain, its metadata stream object 2.
-        for (references, stream_found) in [(most - 1, Some(ObjectId::new(2, 0))), (most, None)] {
+        for (references, stream_found) in [(most, Some(ObjectId::new(2, 0))), (most + 1, None)] {
             let catalog = Object::from(dict! { "Metadata" => Object::reference(2) });
             let mut objects = chain(references, catalog);
             objects.insert(ObjectId::new(2, 0), stream());
             assert_eq!(found(&objects, Object::reference(101)), stream_found);
         }
         // The catalog object 1, its metadata stream through the chain.
-        let last = ObjectId::new(100 + most - 1, 0);
-        for (references, stream_found) in [(most - 1, Some(last)), (most, None)] {
+        let last = ObjectId::new(100 + most, 0);
+        for (references, stream_found) in [(most, Some(last)), (most + 1, None)] {
             let mut objects = chain(references, stream());
             let catalog = Object::from(dict! { "Metadata" => Object::reference(101) });
             objects.insert(ObjectId::new(1, 0), catalog);
             assert_eq!(found(&objects, Object::reference(1)), stream_found);
         }
+        // A loop of references names no stream.
+        let mut objects = chain(3, Object::reference(101));
+        let catalog = Object::from(dict! { "Metadata" => Object::reference(101) });
+        objects.insert(ObjectId::new(1, 0), catalog);
+        assert_eq!(found(&objects, Object::reference(1)), None);
+        // The reader's own failure is its own, not none.
+        let failing = |_: ObjectId| Err::<Option<&Object>, _>("short");
+        let trailer = dict! { "Root" => Object::reference(1) };
+        assert_eq!(
+            metadata_stream(&trailer, &failing, Rules::Iso),
+            Err("short")
+        );
     }
 }

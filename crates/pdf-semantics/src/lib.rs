@@ -5,8 +5,8 @@
 //!
 //! `pdf-semantics` operates over any [`Resolve`] implementation (`&Reading`, `&Document`,
 //! `&BTreeMap`, or [`resolve_fn`](pdf_objects::resolve_fn)) without performing file I/O directly.
-//! [`catalog`] locates the document catalog from a trailer dictionary, and [`follow`] resolves
-//! indirect reference chains.
+//! [`catalog`] locates the document catalog from a trailer dictionary; each entry is read through
+//! [`pdf_objects::access`], as ISO 32000-2's rules or PDFium's read it.
 //!
 //! # Core Concepts
 //!
@@ -117,9 +117,13 @@ pub use limits::{
     ACTION_CHAIN, OC_DEPTH, OUTLINE_DEPTH, PAGE_DEPTH, PAGES, TREE_DEPTH, XMP_BINDINGS, XMP_DEPTH,
 };
 
-use pdf_objects::fault::{Place, Sink};
+use std::borrow::Cow;
+
+use pdf_objects::access;
+use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::limits::HOPS;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Triage, Unreadable, Value, Why};
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Why, text};
 
 pub mod action;
 pub mod date;
@@ -215,93 +219,287 @@ impl<'o, R: Resolve<'o>> Resolve<'o> for ByRef<'_, R> {
     }
 }
 
-/// `value` with its references followed: none for null, or for a reference
-/// to an object the file hasn't, which is null (ISO 32000-2, 7.3.10).
-///
-/// # Errors
-///
-/// The resolver's [`Unreadable`] for an object that doesn't read, and one of
-/// [`Why::Capped`] for a chain of [`HOPS`], 32,
-/// references or more, which a loop of them is: a value goes through 31 at
-/// most to its object, as the chain's last is followed only to see where it
-/// leads.
-pub fn follow<'o, R: Resolve<'o>>(
-    objects: R,
-    value: &'o Object,
-) -> Result<Option<&'o Object>, Unreadable> {
-    followed(&objects, value)
+/// What a fault of `pdf_objects::access` is told as here, where a read of an
+/// entry, or of an element of one, meets it: a damaged object as
+/// [`Fault::Damaged`], a chain of references that loops as
+/// [`Fault::ReferenceLoop`], and a value that is no value of the type read
+/// (another type; a reference to a reference, where the rules follow one; an
+/// integer past 32 bits; a stream where a dictionary is read) as `wrong`, the
+/// reader's own kind of fault for the entry, or nothing where `wrong` is none,
+/// the reader telling its own. Every read of the crate tells `access`' faults
+/// through it.
+pub(crate) fn told(fault: access::Fault, wrong: Option<&Fault>) -> Option<Fault> {
+    match fault {
+        access::Fault::Damaged { id } => Some(Fault::Damaged { id }),
+        access::Fault::Loop { id } => Some(Fault::ReferenceLoop { id }),
+        access::Fault::Chained { .. }
+        | access::Fault::WrongType
+        | access::Fault::OutOfRange
+        | access::Fault::StreamAsDict => wrong.copied(),
+        // A kind `access` gains is told nowhere until it's placed above,
+        // which the test over every kind asks for.
+        _ => None,
+    }
 }
 
-/// [`follow`], through a resolver a walk holds.
-fn followed<'o, R: Resolve<'o>>(
-    objects: &R,
-    value: &'o Object,
-) -> Result<Option<&'o Object>, Unreadable> {
-    let (mut at, mut last) = (value, ObjectId::new(0, 0));
-    for _ in 0..HOPS {
-        match at.value() {
-            Value::Ref(id) => {
-                last = *id;
-                match objects.resolve(*id)? {
-                    Some(object) => at = object,
-                    None => return Ok(None),
-                }
-            }
-            Value::Null => return Ok(None),
-            _ => return Ok(Some(at)),
+/// `sink`, told `access`' faults as this crate's ([`told`]), each at the
+/// place `access` gives it.
+pub(crate) fn telling<S: Sink<Fault> + ?Sized>(
+    sink: &mut S,
+    wrong: Option<Fault>,
+) -> impl Sink<access::Fault> + '_ {
+    map_sink(sink, move |at, fault| {
+        told(fault, wrong.as_ref()).map(|fault| (at, fault))
+    })
+}
+
+/// A sink as `access` tells it, its faults the crate's ([`told`]), that
+/// keeps whether an object on the way was lost: damaged, or on a loop of
+/// references. It wants every fault, to know that, whatever its own sink
+/// wants, and gives it those its own sink wants.
+pub(crate) struct Lost<'s, S: ?Sized> {
+    sink: &'s mut S,
+    /// Whether an object on the way was lost.
+    pub(crate) lost: bool,
+}
+
+impl<'s, S: ?Sized> Lost<'s, S> {
+    pub(crate) fn new(sink: &'s mut S) -> Self {
+        Lost { sink, lost: false }
+    }
+}
+
+impl<S: Sink<Fault> + ?Sized> Sink<access::Fault> for Lost<'_, S> {
+    fn fault(&mut self, at: Place, fault: access::Fault) {
+        if matches!(
+            fault,
+            access::Fault::Damaged { .. } | access::Fault::Loop { .. }
+        ) {
+            self.lost = true;
+        }
+        if self.sink.wants()
+            && let Some(fault) = told(fault, None)
+        {
+            self.sink.fault(at, fault);
         }
     }
-    Err(too_long(last))
 }
 
-/// `value`, written in object `within`, followed: what it comes to, and the
-/// numbered object that is, `within` where it's written in place; none for
-/// null, a reference to nothing, or an object that doesn't read for the
-/// file's damage ([`Triage::Damaged`]), which is told to `sink` as
-/// [`Fault::Damaged`], at `value` in `within`.
+/// The error of a chain of references past [`HOPS`], at `id`, the first not
+/// followed: `access`' own for its chains, for a walk that follows a
+/// reference at a time.
+pub(crate) fn past(id: ObjectId) -> Unreadable {
+    let message = format!("{id} R is past a chain of {HOPS} references");
+    Unreadable::new(id, Why::Capped, message)
+}
+
+/// `value`, written in object `within`, followed through its references
+/// ([`access::follow_non_null_with`], [`HOPS`] of them): what it comes to,
+/// and the numbered object that is, `within` where it's written in place;
+/// none for null, a reference to nothing, an object that doesn't read for the
+/// file's damage ([`Triage::Damaged`](pdf_objects::Triage::Damaged)), told as
+/// [`Fault::Damaged`], or a chain that comes back to a reference it has
+/// passed, told as [`Fault::ReferenceLoop`].
 ///
 /// # Errors
 ///
 /// The resolver's [`Unreadable`] for an object that doesn't read for
 /// another reason, never read as none, and one of [`Why::Capped`] for a
-/// chain of [`HOPS`] references or more, as [`follow`] has them.
+/// chain of more than [`HOPS`] references.
 pub(crate) fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: &R,
     value: &'o Object,
     within: Option<ObjectId>,
     sink: &mut S,
 ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-    let (mut at, mut last) = (value, None);
-    for _ in 0..HOPS {
-        match at.value() {
-            Value::Ref(id) => {
-                last = Some(*id);
-                match objects.resolve(*id).map_err(Unreadable::triage) {
-                    Ok(Some(object)) => at = object,
-                    Ok(None) => return Ok(None),
-                    Err(Triage::Damaged(_)) => {
-                        if sink.wants() {
-                            let place = Place::new(within, value.at());
-                            sink.fault(place, Fault::Damaged { id: *id });
-                        }
-                        return Ok(None);
-                    }
-                    Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
-                        return Err(unreadable);
-                    }
-                }
-            }
-            Value::Null => return Ok(None),
-            _ => return Ok(Some((at, last.or(within)))),
-        }
-    }
-    Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
+    let reached =
+        access::follow_non_null_with(ByRef(objects), value, within, &mut telling(sink, None))?;
+    Ok(reached.map(|reached| (reached.object, reached.owner)))
 }
 
-/// The error of a chain of references that ends at `last` after too many.
-fn too_long(last: ObjectId) -> Unreadable {
-    let message = format!("{last} R is past {HOPS} references, or in a loop of them");
-    Unreadable::new(last, Why::Capped, message)
+/// The entries of a dictionary in object `within`, each read through
+/// `access`' accessor for its type under `rules`, through [`HOPS`]
+/// references: by ISO's rules its chain, by PDFium's as PDFium's getter for
+/// the type reads it. A value that is no value of the type is none, told as
+/// `wrong`, the reader's own fault for the key.
+pub(crate) struct Entries<'s, R, S: ?Sized> {
+    pub(crate) objects: R,
+    pub(crate) rules: Rules,
+    pub(crate) sink: &'s mut S,
+}
+
+impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Entries<'_, R, S> {
+    /// `key` as a name (`access::name_for_with`; `GetNameFor`, in place).
+    pub(crate) fn name(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        wrong: Fault,
+    ) -> Result<Option<&'o [u8]>, Unreadable> {
+        self.name_by(dict, within, key, self.rules, wrong)
+    }
+
+    /// `key` as a name by `rules`, whatever the entries are read by: ISO's
+    /// for a key PDFium has no getter for, which nothing of PDFium's reads.
+    pub(crate) fn name_by(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        rules: Rules,
+        wrong: Fault,
+    ) -> Result<Option<&'o [u8]>, Unreadable> {
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        access::name_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
+    }
+
+    /// `key` as a byte string, or a name's bytes
+    /// (`access::byte_string_for_with`; `GetByteStringFor`, one reference,
+    /// a number's or a boolean's text too).
+    pub(crate) fn byte_string(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        wrong: Fault,
+    ) -> Result<Option<Cow<'o, [u8]>>, Unreadable> {
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        let rules = self.rules;
+        access::byte_string_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
+    }
+
+    /// `key` as a text string, decoded (`access::string_for_with`;
+    /// `GetUnicodeTextFor`, a name's bytes too).
+    pub(crate) fn text(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        wrong: Fault,
+    ) -> Result<Option<String>, Unreadable> {
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        let rules = self.rules;
+        let read =
+            access::string_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)?;
+        Ok(read.map(|bytes| text::decode_str(bytes, rules)))
+    }
+
+    /// `key` as a boolean (`access::bool_for_with`; `GetBooleanFor`, in
+    /// place).
+    pub(crate) fn bool(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        wrong: Fault,
+    ) -> Result<Option<bool>, Unreadable> {
+        self.bool_by(dict, within, key, self.rules, wrong)
+    }
+
+    /// `key` as a boolean by `rules`, whatever the entries are read by: ISO's
+    /// for a key PDFium has no getter for, which nothing of PDFium's reads.
+    pub(crate) fn bool_by(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        rules: Rules,
+        wrong: Fault,
+    ) -> Result<Option<bool>, Unreadable> {
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        access::bool_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
+    }
+
+    /// `value`, written in `within`, as an integer (`access::integer_of_with`;
+    /// `GetIntegerFor`: by PDFium's rules always one, 0 where it reads as
+    /// none).
+    pub(crate) fn integer_of(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+        wrong: Fault,
+    ) -> Result<Option<i32>, Unreadable> {
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        access::integer_of_with(objects, value, within, self.rules, &mut sink)
+    }
+
+    /// `key` as an integer ([`integer_of`](Self::integer_of)), none where
+    /// it's missing.
+    pub(crate) fn integer(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        wrong: Fault,
+    ) -> Result<Option<i32>, Unreadable> {
+        match dict.get(key.as_bytes()) {
+            Some(value) => self.integer_of(value, within, wrong),
+            None => Ok(None),
+        }
+    }
+
+    /// `key` as a dictionary (`access::dict_for_with`; `GetDictFor`, two
+    /// references and a stream's dictionary), and the object it's in; a
+    /// third reference told as `wrong`.
+    pub(crate) fn dict(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        wrong: Fault,
+    ) -> Result<Option<access::DictAt<'o>>, Unreadable> {
+        let rules = self.rules;
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        access::dict_for_with(objects, dict, within, key.as_bytes(), rules, &mut sink)
+    }
+
+    /// `value`, written in `within`, as a dictionary
+    /// ([`dict`](Self::dict)'s reading of a value).
+    pub(crate) fn dict_of(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+        wrong: Fault,
+    ) -> Result<Option<access::DictAt<'o>>, Unreadable> {
+        let rules = self.rules;
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        access::dict_of_with(ByRef(&self.objects), value, within, rules, &mut sink)
+    }
+
+    /// `key` as an array (`access::array_for_with`; `GetArrayFor`, one
+    /// reference).
+    pub(crate) fn array(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+        wrong: Fault,
+    ) -> Result<Option<access::ArrayAt<'o>>, Unreadable> {
+        let mut sink = telling(&mut *self.sink, Some(wrong));
+        let objects = ByRef(&self.objects);
+        access::array_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)
+    }
+
+    /// `key` as written and as it reads (`access::entry_for_with`; PDFium's
+    /// `GetDirectObjectFor`, one reference), null kept: for a key of more
+    /// than one type, which the reader matches.
+    pub(crate) fn entry(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &str,
+    ) -> Result<Option<access::Reached<'o>>, Unreadable> {
+        let mut sink = telling(&mut *self.sink, None);
+        let objects = ByRef(&self.objects);
+        access::entry_for_with(objects, dict, within, key.as_bytes(), self.rules, &mut sink)
+    }
 }
 
 /// The catalog a trailer's `/Root` leads to (ISO 32000-2, 7.5.5, 7.7.2):
@@ -339,7 +537,10 @@ fn too_long(last: ObjectId) -> Unreadable {
 ///
 /// # Errors
 ///
-/// As [`follow`] fails for `/Root`.
+/// As [`access::follow_non_null`] fails for `/Root`: the resolver's
+/// [`Unreadable`] for an object on the way that doesn't read but for the
+/// file's damage, and one of [`Why::Capped`] for a chain of more than
+/// [`HOPS`] references. A chain that loops is none.
 pub fn catalog<'o, R: Resolve<'o>>(
     objects: R,
     trailer: &'o Dict,
@@ -347,14 +548,50 @@ pub fn catalog<'o, R: Resolve<'o>>(
     let Some(root) = trailer.get(b"Root") else {
         return Ok(None);
     };
-    Ok(follow(objects, root)?.and_then(Object::as_dict))
+    let root = access::follow_non_null(objects, root)?;
+    Ok(root.and_then(|root| root.object.as_dict()))
 }
 
 #[cfg(test)]
 mod tests {
     use pdf_objects::{ObjectId, Unreadable, Why, chain};
 
-    use super::{Error, action, dest, outlines, pages, xmp};
+    use super::{Error, Fault, action, dest, outlines, pages, xmp};
+
+    /// Each kind of `pdf_objects::access`' faults is told as this crate's, as
+    /// the crate's one mapping of them has it: a damaged object and a loop
+    /// as themselves, and every other kind as the reader's own fault for
+    /// what it reads, or not at all where it has none. A kind `access`
+    /// gains fails this until it's placed.
+    #[test]
+    fn every_kind_of_access_fault_is_told_as_the_crates() {
+        use pdf_objects::access::{self, FaultKind};
+
+        let id = ObjectId::new(7, 0);
+        let wrong = Fault::ViewerPrefWrongType { key: "Duplex" };
+        for &kind in FaultKind::ALL {
+            let fault = match kind {
+                FaultKind::Damaged => access::Fault::Damaged { id },
+                FaultKind::Chained => access::Fault::Chained { id },
+                FaultKind::Loop => access::Fault::Loop { id },
+                FaultKind::WrongType => access::Fault::WrongType,
+                FaultKind::OutOfRange => access::Fault::OutOfRange,
+                FaultKind::StreamAsDict => access::Fault::StreamAsDict,
+                _ => panic!("{kind:?}: a kind of access' faults placed nowhere"),
+            };
+            assert_eq!(fault.kind(), kind);
+            let (with, alone) = match kind {
+                FaultKind::Damaged => (Fault::Damaged { id }, Some(Fault::Damaged { id })),
+                FaultKind::Loop => (
+                    Fault::ReferenceLoop { id },
+                    Some(Fault::ReferenceLoop { id }),
+                ),
+                _ => (wrong, None),
+            };
+            assert_eq!(super::told(fault, Some(&wrong)), Some(with), "{kind:?}");
+            assert_eq!(super::told(fault, None), alone, "{kind:?}");
+        }
+    }
 
     /// An error that holds a failed read is that read, its words and its
     /// `source()`, so the chain of them says it once; and the crate's error

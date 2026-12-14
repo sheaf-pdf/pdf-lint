@@ -810,7 +810,7 @@ pub(crate) fn read_metadata_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fau
         at: 0,
         why,
     };
-    let found = stream_of(&objects, catalog);
+    let found = stream_of(&objects, catalog, sink);
     let Some(id) = found.map_err(|u| unread(XmpWhy::Unreadable(u)))? else {
         return Ok(None);
     };

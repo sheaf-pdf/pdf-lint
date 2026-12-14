@@ -11,6 +11,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve};
 use crate::annot::{Annot, page_annots};
 use crate::ap::{AppearanceMode, stream_placement_matrix};
 use crate::error::Error;
+use crate::fault::Fault;
 use crate::phases::phase;
 use crate::resolve::Reader;
 use crate::subtypes::{AnnotSubtype, TypedAnnot};
@@ -252,22 +253,17 @@ where
         return Ok(FlattenPlan::default());
     }
 
-    // The array `page_annots` read, followed as it was, so each annotation's
+    // The array `page_annots` read, read as it was, so each annotation's
     // index is a slot of it.
-    let raw_items: Option<&[Object]> = match page_dict.get(b"Annots") {
-        Some(raw) => {
-            let mut reader = Reader {
-                objects,
-                rules,
-                budget: &mut *budget,
-                sink: &mut (),
-            };
-            reader
-                .reached(raw, page_id)?
-                .and_then(|(obj, _)| obj.as_array())
-        }
-        None => None,
+    let mut reader = Reader {
+        objects,
+        rules,
+        budget: &mut *budget,
+        sink: &mut (),
     };
+    let raw_items: Option<&[Object]> = reader
+        .array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
+        .map(|(items, ..)| items);
 
     let mut canvas = Canvas::new();
     let mut kept_slots = vec![true; raw_items.map_or(0, <[Object]>::len)];
