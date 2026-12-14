@@ -507,6 +507,15 @@ impl Font<'_> {
     /// top names, by its integer part. Everything else is read, told and
     /// refused as [`Font::glyph`] does it.
     ///
+    /// That is the drawing of a font read by the note
+    /// ([`Reading::Strict`]). A font read as PDFium reads one
+    /// ([`Reading::Pdfium`], [`Font::reading`]) is drawn as PDFium, as of
+    /// chromium/8152, draws a charstring, by the rules that reading gives:
+    /// what the note's drawing refuses and PDFium draws past is read past
+    /// as PDFium reads it, told once as a fault ([`Fault::ReadPast`]), and
+    /// what PDFium fails a glyph at is an error of its own
+    /// ([`Error::Undrawn`]), a glyph PDFium draws nothing of.
+    ///
     /// It charges what [`Font::glyph`] charges, a unit of work for the
     /// glyph, one for each byte its programs read, one for each call and
     /// one for each fault, but that it runs every call of a subroutine and
@@ -523,8 +532,11 @@ impl Font<'_> {
     /// What [`Font::glyph`] gives, but [`Refusal::ComputedSubr`] and
     /// [`Refusal::FractionalSubr`]; a component's refusal, which names the
     /// component as its glyph; and [`Refusal::SeacNested`], at the glyph's
-    /// `endchar`. On an error `path` has been told what was drawn before
-    /// it, a subpath perhaps left without its close.
+    /// `endchar`. A font read as PDFium reads one gives
+    /// [`Error::Undrawn`] in place of [`Error::Charstring`], with the same
+    /// fields, for what PDFium fails the glyph at, and no error for what
+    /// that reading reads past. On an error `path` has been told what was
+    /// drawn before it, a subpath perhaps left without its close.
     pub fn outline<P: Path + ?Sized>(
         &self,
         gid: u16,
@@ -555,16 +567,21 @@ impl Font<'_> {
     /// and none where it isn't written with six numbers
     /// ([`Fault::Operands`]).
     ///
-    /// A renderer may place a glyph otherwise. PDFium, as of chromium/8152,
-    /// applies a name-keyed font's `FontMatrix` whole, as this matrix does,
-    /// its scale, its shear and its offset, and the last of two; but one
-    /// that maps every point onto a line or onto one point it draws by the
-    /// identity, and one written with seven numbers by its first six. A
-    /// CIDFont's glyphs it draws by this product where one of the two
-    /// matrices alone is written, and where the Top DICT's is `0.001 0 0
-    /// 0.001 0 0` and the Font DICT's the identity; where the Top DICT's is
-    /// the identity and the Font DICT's `0.001 0 0 0.001 0 0`, it draws
-    /// them larger than the product does.
+    /// The matrix is the note's whichever reading the font was read by
+    /// ([`Font::reading`]), and a renderer may place a glyph otherwise.
+    /// PDFium, as of chromium/8152, applies a name-keyed font's
+    /// `FontMatrix` whole, as this matrix does, its scale, its shear and
+    /// its offset, and the last of two (the probes
+    /// `program-cff-draw-matrix-real`, `-sheared`, `-moved` and `-twice`,
+    /// whose recorded boxes a test of pdf-fonts holds this matrix to); but
+    /// one that maps every point onto a line it draws by the identity
+    /// (`-flat`), and one written with seven numbers by its first six
+    /// (`-seven`). A CIDFont's glyphs it draws by this product where one of
+    /// the two matrices alone is written (`program-cid-keyed-matrix-top`,
+    /// `-font`), and where the Top DICT's is `0.001 0 0 0.001 0 0` and the
+    /// Font DICT's the identity (`-both-one`); where the Top DICT's is the
+    /// identity and the Font DICT's `0.001 0 0 0.001 0 0`, it draws them
+    /// larger than the product does (`-one-both`).
     #[must_use]
     pub fn matrix(&self, gid: u16) -> Option<[f64; 6]> {
         let fd = self.fd_index(gid)?;

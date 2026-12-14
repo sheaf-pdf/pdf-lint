@@ -531,6 +531,9 @@ mod open;
 #[cfg(feature = "programs")]
 mod takes;
 
+#[cfg(feature = "programs")]
+mod matrix;
+
 /// Each probe read by this crate as a font's program, as PDFium reads it (the recorded
 /// cases `program-cff-keys-*`), a glyph found by its CID or as an accented character's
 /// component in a table read at open, and a CFF program's keys read within the budget:

@@ -146,7 +146,7 @@ impl<'d> Programs<'d> {
     pub(crate) fn fd(&self, gid: u16) -> u8 {
         match self.tables {
             Tables::Font(font) => font.fd_index(gid).unwrap_or(0),
-            Tables::Kept(kept, _) => kept.fd(gid).unwrap_or(0),
+            Tables::Kept(kept, _) => kept.fd_index(gid).unwrap_or(0),
         }
     }
 

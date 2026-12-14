@@ -686,7 +686,7 @@ fn glyphs(
     let outlines = font.outlines(&mut held);
     let outlines = outlines.expect("the default limits hold a handle");
     assert_eq!(held.working_used(), outlines.held());
-    assert_eq!(outlines.glyphs(), font.glyph_count());
+    assert_eq!(outlines.glyph_count(), font.glyph_count());
     assert_eq!(outlines.reading(), font.reading());
     assert_eq!(outlines.is_cid(), font.is_cid());
     let pass = Pass {
@@ -697,7 +697,7 @@ fn glyphs(
     };
     let mut left = OUTLINES_WORK;
     for gid in gids.clone() {
-        assert_eq!(outlines.fd(gid), font.fd_index(gid));
+        assert_eq!(outlines.fd_index(gid), font.fd_index(gid));
         match glyph(font, gid, pass, left, drawn, drew) {
             // Within what was left, as the budget holds it.
             Some(work) => left -= work,

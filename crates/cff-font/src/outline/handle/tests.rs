@@ -96,14 +96,14 @@ fn a_handle_draws_each_seed_as_its_font_does() {
                 };
                 let outlines = font.outlines(&mut budget).unwrap();
                 let count = font.glyph_count();
-                assert_eq!(outlines.glyphs(), count);
+                assert_eq!(outlines.glyph_count(), count);
                 assert_eq!(outlines.reading(), reading);
                 assert_eq!(outlines.is_cid(), font.is_cid());
                 let past = u16::try_from(count).unwrap_or(u16::MAX);
                 let gids = || (0..past).chain([past, u16::MAX]);
                 let mut own = Vec::new();
                 for gid in gids() {
-                    assert_eq!(outlines.fd(gid), font.fd_index(gid), "{}", seed.name);
+                    assert_eq!(outlines.fd_index(gid), font.fd_index(gid), "{}", seed.name);
                     own.push(by_font(&font, gid, limits));
                 }
                 font.release(&mut budget);
@@ -186,7 +186,7 @@ fn a_handles_debug_gives_its_glyphs_table_by_its_length() {
     let text = |glyphs: usize| {
         let built = cs::cid_font(vec![vec![14]; glyphs], vec![], vec![]).build();
         let outlines = kept(&built.data, Reading::Strict);
-        assert_eq!(outlines.fd(1), Some(1));
+        assert_eq!(outlines.fd_index(1), Some(1));
         let text = format!("{outlines:?}");
         assert!(text.contains(&format!("fds: {glyphs} rows")), "{text}");
         assert!(text.starts_with("Outlines { len: "), "{text}");

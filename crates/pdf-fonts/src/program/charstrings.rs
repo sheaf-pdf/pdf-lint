@@ -114,7 +114,7 @@ impl Charstrings {
 
     /// How many glyphs the program has.
     pub(crate) fn glyphs(&self) -> u32 {
-        u32::try_from(self.outlines.glyphs()).unwrap_or(u32::MAX)
+        u32::try_from(self.outlines.glyph_count()).unwrap_or(u32::MAX)
     }
 
     /// The Top DICT's `FontBBox`: left, bottom, right and top.
@@ -156,7 +156,7 @@ impl Charstrings {
         let Ok(gid) = u16::try_from(gid) else {
             return PsRun::Missing;
         };
-        let Some(fd) = self.outlines.fd(gid) else {
+        let Some(fd) = self.outlines.fd_index(gid) else {
             return PsRun::Missing;
         };
         let Some(numbers) = (self.numbers.get(usize::from(fd))).filter(|numbers| numbers.reads)

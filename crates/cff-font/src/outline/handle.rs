@@ -186,7 +186,9 @@ impl Outlines {
     /// Draws glyph `gid`'s outline to `path`, from `data`, the data the
     /// font it was made of was read from: what [`Font::outline`] draws of
     /// that font, the same path, glyph, faults and work, by the same code,
-    /// and its errors.
+    /// and its errors, by the reading the font was read by
+    /// ([`Outlines::reading`]): the note's drawing, or PDFium's, whose
+    /// error for a glyph PDFium draws nothing of is [`Error::Undrawn`].
     ///
     /// `data` must be those bytes. Data of another length is refused,
     /// before anything is charged or told ([`Error::OtherData`]): a guard
@@ -236,7 +238,7 @@ impl Outlines {
 
     /// How many glyphs the font has ([`Font::glyph_count`]).
     #[must_use]
-    pub const fn glyphs(&self) -> usize {
+    pub const fn glyph_count(&self) -> usize {
         self.charstrings.len()
     }
 
@@ -255,9 +257,9 @@ impl Outlines {
     /// The index of the Font DICT glyph `gid` takes ([`Font::fd_index`]): 0
     /// for each glyph of a name-keyed font. `None` for a GID past the last.
     #[must_use]
-    pub fn fd(&self, gid: u16) -> Option<u8> {
+    pub fn fd_index(&self, gid: u16) -> Option<u8> {
         let gid = usize::from(gid);
-        (gid < self.glyphs()).then(|| self.fds.0.get(gid).copied().unwrap_or(0))
+        (gid < self.glyph_count()).then(|| self.fds.0.get(gid).copied().unwrap_or(0))
     }
 
     /// The glyph a `seac`'s component of `code` names (Technical Note
