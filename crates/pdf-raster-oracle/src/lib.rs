@@ -197,7 +197,7 @@ impl RenderOptions {
 
 /// Discovers and binds [`PdfiumBackend`] for workspace tests, checking:
 /// 1. `$PDF_RASTER_PDFIUM` (explicit library file path; `just test-pdfium` names
-///    the one `pdfium-oracle fetch` prints)
+///    the one `pdfium-oracle fetch` prints, or `$PDFIUM_ORACLE_LIB`'s)
 /// 2. `$PDFIUM_LIB_DIR` (directory containing platform `libpdfium`)
 /// 3. `<workspace_root>/target/pdfium-N/lib/<libpdfium>`, N being
 ///    [`PINNED_CHROMIUM_BUILD`] (where `pdfium-oracle fetch`, `just _pdfium`,

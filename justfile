@@ -41,11 +41,12 @@ fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 api_toolchain := env("API_TOOLCHAIN", "nightly-2026-10-16")
 
 # The pdfium-oracle the PDFium recipes run (`_pdfium`, `test-pdfium`,
-# `pdfium-answers`): the one PDFIUM_ORACLE names, or the one on PATH, at the
-# version pdfium-oracle.lock's `tool` names, which CI installs through the
-# tool's action. The build it asks is the lock's.
+# `pdfium-answers`): the one PDFIUM_ORACLE names, or the one on PATH, which
+# `_pdfium` holds to the version pdfium-oracle.lock's `tool` names (read as
+# the tool's action reads it, which CI installs it through). The build it
+# asks is the lock's.
 pdfium_oracle := env("PDFIUM_ORACLE", "pdfium-oracle")
-pdfium_oracle_version := `grep -m1 '^tool = ' pdfium-oracle.lock | cut -d'"' -f2`
+pdfium_oracle_version := `sed -n 's/^tool[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' pdfium-oracle.lock | head -n 1`
 
 # The crates that read no file (AGENTS.md's zero-io class, which the
 # layering test, crates/pdf-fixtures/tests/layers.rs, holds this list to),
@@ -327,20 +328,45 @@ test-qpdf: _qpdf
 # pdfium-oracle.lock pins (pdfium-binaries' Linux x86_64 build of
 # chromium/N), fetched by pdfium-oracle into target/pdfium-N/, held to the
 # lock's SHA-256s and, where gh can, its build provenance attested; its
-# library's path printed. To bump it: `pdfium-oracle check --build N` lists
-# each answer that moves at build N; read each against PDFium's changes,
-# then lock the build (`pdfium-oracle fetch --build N` gives its SHA-256s),
-# name it wherever a crate says which build it reads as (`pdfium-oracle
-# pins` names each that says another), and run `just pdfium-answers`.
+# library's path printed. The tool must be the version the lock's `tool`
+# names. PDFIUM_ORACLE_LIB names a library in the build's place, which the
+# tool's `check` and `cmyk-lut` bind too, and refuse unless it's a build the
+# tool fetched and verified: so after `pdfium-oracle fetch --build N`,
+# `PDFIUM_ORACLE_LIB=target/pdfium-N/lib/libpdfium.so just test-pdfium` asks
+# build N every case, the CMYK grid and the live suites, each answer held to
+# the record. To bump it: `pdfium-oracle check --build N` lists each answer
+# that moves at build N; read each against PDFium's changes, then lock the
+# build (`pdfium-oracle fetch --build N` gives its SHA-256s), name it
+# wherever a crate says which build it reads as (`pdfium-oracle pins` names
+# each that says another), and run `just pdfium-answers`.
 _pdfium:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! command -v "{{ pdfium_oracle }}" >/dev/null; then
-        echo "no pdfium-oracle: install it with \`cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag v{{ pdfium_oracle_version }}\`, or name one in PDFIUM_ORACLE" >&2
+    version="{{ pdfium_oracle_version }}"
+    if [ -z "$version" ]; then
+        echo "pdfium-oracle.lock names no pdfium-oracle version (tool = \"X.Y.Z\")" >&2
         exit 2
     fi
-    echo "pdfium-oracle: $(command -v "{{ pdfium_oracle }}"), $("{{ pdfium_oracle }}" --version)" >&2
-    "{{ pdfium_oracle }}" fetch
+    install="cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag v$version"
+    if ! command -v "{{ pdfium_oracle }}" >/dev/null; then
+        echo "no pdfium-oracle: install it with \`$install\`, or name one in PDFIUM_ORACLE" >&2
+        exit 2
+    fi
+    have=$("{{ pdfium_oracle }}" --version)
+    echo "pdfium-oracle: $(command -v "{{ pdfium_oracle }}"), $have" >&2
+    if [ "$have" != "pdfium-oracle $version" ]; then
+        echo "pdfium-oracle.lock names pdfium-oracle $version: install it with \`$install\`, or name one in PDFIUM_ORACLE" >&2
+        exit 2
+    fi
+    if [ -n "${PDF_LINT_PDFIUM:-}" ]; then
+        echo "PDF_LINT_PDFIUM is no longer read: name a build's library in PDFIUM_ORACLE_LIB (\`pdfium-oracle fetch --build N\` fetches one)" >&2
+        exit 2
+    fi
+    if [ -n "${PDFIUM_ORACLE_LIB:-}" ]; then
+        realpath -e -- "$PDFIUM_ORACLE_LIB"
+    else
+        "{{ pdfium_oracle }}" fetch
+    fi
 
 # The crates' PDFium cases, each set pdfium-oracle.toml names: each
 # generator writing the cases committed beside it and every pin naming the
