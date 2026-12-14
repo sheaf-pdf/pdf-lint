@@ -1,4 +1,4 @@
-# PDFium's answer for each case, as chromium/8152 gives it (oracle/pdfium.py record)
+# PDFium's answer for each case, as chromium/8152 gives it (pdfium-oracle record)
 geom-letter-default	size 612 792 rot 0 dev 0 792 50 712 120 612 220 462
 geom-rotate-90	size 300 200 rot 1 dev 0 0 80 50 180 120 330 220
 geom-rotate-180	size 200 300 rot 2 dev 200 0 150 80 80 180 -20 330

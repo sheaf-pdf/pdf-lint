@@ -46,15 +46,38 @@ jobs:
       # pinned version.
       - name: Test against qpdf
         run: just test-qpdf
-      # The readers that follow PDFium's rules, each case asked of the
-      # PDFium the recipe fetches at its pinned build, its build provenance
-      # verified by gh, which the token lets read it.
-      - name: Test against PDFium
-        run: just test-pdfium
-        env:
-          GH_TOKEN: ${{ github.token }}
       - name: Build documentation
         run: just doc
+
+  # The readers that follow PDFium's rules, held to PDFium itself, in a job
+  # of its own: the job that downloads a native library and binds it is
+  # apart from the rest, with the action's token in the action's steps
+  # alone.
+  pdfium:
+    name: PDFium's answers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: extractions/setup-just@v4
+      # pdfium-oracle at the version pdfium-oracle.lock names, from its
+      # release, its SHA-256 and attestation verified; then the build the
+      # lock pins, into target/, held to the lock's SHA-256s and its own
+      # attestation verified. The action's token reaches the download and the
+      # fetch alone: no later step, and no process that binds PDFium, has it.
+      # The action's tag is the lock's version.
+      - uses: sheaf-pdf/pdfium-oracle@v0.2.1
+      # Each set's cases as its generator writes them and every pin the
+      # locked build, every recorded answer, pdf-color's CMYK grid, and
+      # pdf-raster-oracle's live suites, against the build the action
+      # fetched.
+      - name: Check the cases, the pins and every answer
+        run: just test-pdfium
 
   # Cross-target, no_std, core-only, and static Linux release-archive builds:
   # - `dist`: the release archive for Linux x86_64 (x86_64-unknown-linux-musl),
