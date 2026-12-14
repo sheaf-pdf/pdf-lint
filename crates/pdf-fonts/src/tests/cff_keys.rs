@@ -504,7 +504,7 @@ mod strict {
             .filter(|n| {
                 let cff = n.starts_with("cff") || n.starts_with("cid-cff");
                 let otto = n.starts_with("otto") || n.starts_with("cid-otto");
-                let probe = ["cff-keys-", "cff-draw-", "cff-open-"];
+                let probe = ["cff-keys-", "cff-draw-", "cff-open-", "cff-takes-"];
                 (cff || otto) && !probe.iter().any(|family| n.starts_with(family))
             })
             .collect();
@@ -527,6 +527,9 @@ mod draw;
 
 #[cfg(feature = "programs")]
 mod open;
+
+#[cfg(feature = "programs")]
+mod takes;
 
 /// Each probe read by this crate as a font's program, as PDFium reads it (the recorded
 /// cases `program-cff-keys-*`), a glyph found by its CID or as an accented character's

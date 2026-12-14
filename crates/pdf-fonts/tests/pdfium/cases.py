@@ -1656,6 +1656,29 @@ def cff_open():
             case("program-cff-open-" + name, font, objects, s, "fonts-boxes")
 
 
+def cff_takes():
+    # Probes of how many operands a DICT's operator is read with, each built by hand
+    # (`takes_probes`) and found by its name among the programs: a name-keyed font
+    # whose Top DICT or Private DICT has the entries first, as a symbolic font with
+    # no /Encoding showing its three glyphs; or a CIDFont whose one Font DICT has
+    # them (`-font-`), as a CIDFontType0 under Identity-H showing its six. Each is
+    # asked whether the font draws in its embedded program.
+    widths = b"/FirstChar 0 /LastChar 255 /Widths [" + b" ".join([b"500"] * 256) + b"] "
+    box = b"/FontBBox [0 -200 700 800] /Ascent 800 /Descent -200 "
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "programs")
+    for name in sorted(n for n in os.listdir(folder) if n.startswith("cff-takes-")):
+        objects = {20: stream(b"", program(name)),
+                   21: b"<< /Type /FontDescriptor /Flags 4 " + box + b"/FontFile3 20 0 R >>"}
+        if name.startswith("cff-takes-font-"):
+            objects[22] = b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Fix /FontDescriptor 21 0 R /DW 500 >>"
+            font = b"<< /Type /Font /Subtype /Type0 /BaseFont /Fix /Encoding /Identity-H /DescendantFonts [22 0 R] >>"
+            s = b"<" + b"".join(b"%04x" % c for c in range(6)) + b">"
+        else:
+            font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Fix " + widths + b"/FontDescriptor 21 0 R >>"
+            s = b"(ABC)"
+        case("program-" + name, font, objects, s, "fonts-embedded")
+
+
 def written():
     # Each file of a font the crate embeds, as written/ has it: a Type 0 font over
     # Identity-H at object 10, its descendant a CIDFontType2 over a /FontFile2 or, where
@@ -1680,5 +1703,6 @@ def cases():
     cff_keys()
     cff_draw()
     cff_open()
+    cff_takes()
     written()
     return list(ROWS)

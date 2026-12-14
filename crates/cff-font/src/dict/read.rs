@@ -496,6 +496,11 @@ type Entries = (
 /// Private DICT, `XUID`, `BaseFontName` and `BaseFontBlend`, an operator of
 /// the other kind of DICT, and a code no table gives.
 ///
+/// The answers are the probes `program-cff-takes-*`: for each kind of DICT,
+/// a font whose entry is an operand short of each count here, of which
+/// PDFium loads no program, and one whose DICT has every operator at its
+/// count, none where it's 0, which it loads (`-all`).
+///
 /// In a Top DICT or a Font DICT: `FontBBox` four, `FontMatrix` six,
 /// `Private` two, `ROS` three, and one for each other operator of Tables 9
 /// and 10 but those named above. In a Private DICT: one for each operator
@@ -1646,7 +1651,8 @@ mod tests {
     /// counts; and by none other, nor by the strict reading whatever it has.
     #[test]
     fn an_entry_short_of_the_operands_pdfium_reads_it_with_is_refused_by_its_reading() {
-        // The operators it read with one operand at the least, as recorded.
+        // The operators it read with one operand at the least, typed again:
+        // the probes `program-cff-takes-*` hold each count to PDFium's answer.
         let top_one = [
             0, 1, 2, 3, 4, 13, 15, 16, 17, 0x0c00, 0x0c01, 0x0c02, 0x0c03, 0x0c04, 0x0c05, 0x0c06,
             0x0c08, 0x0c14, 0x0c15, 0x0c1f, 0x0c20, 0x0c21, 0x0c22, 0x0c23, 0x0c24, 0x0c25, 0x0c26,

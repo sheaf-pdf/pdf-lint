@@ -1435,6 +1435,84 @@ program-cff-open-escape-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
 program-cff-open-offsize-5-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
 program-cff-open-no-fdselect-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
 program-cff-open-subrs-operands-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-font-0000-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0001-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0002-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0003-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0004-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0005-3	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-000d-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-000f-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0010-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0011-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0012-1	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c00-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c01-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c02-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c03-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c04-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c05-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c06-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c07-5	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c08-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c14-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c15-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c1e-2	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c1f-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c20-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c21-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c22-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c23-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c24-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c25-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-0c26-0	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-takes-font-all	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-takes-private-000a-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-000b-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0014-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0015-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c09-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c0a-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c0b-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c0e-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c0f-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c10-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c11-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c12-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-0c13-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-private-all	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
+program-cff-takes-top-0000-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0001-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0002-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0003-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0004-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0005-3	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-000d-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-000f-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0010-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0011-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0012-1	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c00-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c01-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c02-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c03-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c04-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c05-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c06-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c07-5	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c08-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c14-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c15-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c1e-2	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c1f-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c20-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c21-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c22-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c23-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c24-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c25-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-0c26-0	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-takes-top-all	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
 program-embed-arabic	0645 1580 0 box 40 -399 480 304 loose 0 -399 520 800 ; 0627 1340 0 box 70 0 170 771 loose 0 -200 240 800 ; 0644 860 0 box 40 -249 440 771 loose 0 -249 480 800 ; 0633 0 0 box 30 -249 830 304 loose 0 -249 860 800
 program-embed-cff-arabic	0645 1580 0 box 40 -399 480 304 loose 0 -399 520 800 ; 0627 1340 0 box 70 0 170 771 loose 0 -200 240 800 ; 0644 860 0 box 40 -249 440 771 loose 0 -249 480 800 ; 0633 0 0 box 30 -249 830 304 loose 0 -249 860 800
 program-embed-cff-cid-2048	0041 0 0 box 10 0 590 710 loose 0 -200 600 800 ; 0067 600 0 box 30 -199 470 487 loose 0 -200 500 800 ; 0020 1100 0 box 0 0 250 1 loose 0 -200 250 800 ; 0048 1350 0 box 60 0 640 710 loose 0 -200 700 800 ; 00c4 2050 0 box 10 0 590 873 loose 0 -200 600 873 ; 01de 2650 0 box 10 0 590 975 loose 0 -200 600 975

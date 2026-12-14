@@ -2595,6 +2595,186 @@ pub fn open_programs() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// Which DICT of its program an operand-count probe's entries are first in.
+#[cfg(all(test, feature = "programs"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakesDict {
+    /// A name-keyed font's Top DICT.
+    Top,
+    /// A CIDFont's one Font DICT.
+    Font,
+    /// A name-keyed font's Private DICT.
+    Private,
+}
+
+#[cfg(all(test, feature = "programs"))]
+impl TakesDict {
+    /// Each kind.
+    pub const ALL: [TakesDict; 3] = [TakesDict::Top, TakesDict::Font, TakesDict::Private];
+
+    /// Its word in a probe's name.
+    pub fn word(self) -> &'static str {
+        match self {
+            TakesDict::Top => "top",
+            TakesDict::Font => "font",
+            TakesDict::Private => "private",
+        }
+    }
+}
+
+/// A probe of how many operands PDFium reads a DICT's operators with: a sound font
+/// but for the entries its DICT has first, each a count of operands, every one the
+/// number 1, and an operator.
+#[cfg(all(test, feature = "programs"))]
+#[derive(Debug, Clone)]
+pub struct TakesProbe {
+    /// Its file's name among the PDFium oracle's programs, `cff-takes-<dict>-...`.
+    pub name: String,
+    /// The DICT its entries are first in.
+    pub dict: TakesDict,
+    /// Each entry: its operator's code, the second byte's after 0x0c for one of two
+    /// bytes, and how many operands it has.
+    pub entries: Vec<(u16, usize)>,
+    /// Whether PDFium is said to load a program of it: where it doesn't, its one
+    /// entry is an operand short of what [`takes`] says.
+    pub loads: bool,
+    /// The bare CFF.
+    pub program: Vec<u8>,
+}
+
+/// Every operator a DICT's entry may be probed with: each of one byte but the
+/// escape, and each of two bytes to 12 38, the last Technical Note #5176 gives
+/// (Tables 9, 10 and 23).
+#[cfg(all(test, feature = "programs"))]
+pub fn takes_operators() -> impl Iterator<Item = u16> {
+    (0..=21).filter(|&code| code != 12).chain(0x0c00..=0x0c26)
+}
+
+/// The fewest operands PDFium, as of chromium/8152, is said to read the operator
+/// `code` with in a DICT of `dict`, which the probes' recorded answers are held to
+/// (`each_operand_count_is_pdfium_s`): a font whose DICT has an entry of fewer has no
+/// program loaded. 0 where it reads the operator with none. None where no count of
+/// operands says: `Subrs` in a Private DICT, read for its Local Subr INDEX, and the
+/// operator 12 24, of which PDFium loads no program whatever its operands.
+#[cfg(all(test, feature = "programs"))]
+pub fn takes(dict: TakesDict, code: u16) -> Option<usize> {
+    Some(match (dict, code) {
+        (TakesDict::Private, 19) | (TakesDict::Top | TakesDict::Font, 0x0c18) => return None,
+        (TakesDict::Private, 10 | 11 | 20 | 21 | 0x0c09..=0x0c0b | 0x0c0e..=0x0c13) => 1,
+        (TakesDict::Private, _) => 0,
+        // FontBBox, FontMatrix, Private and ROS.
+        (_, 5) => 4,
+        (_, 0x0c07) => 6,
+        (_, 18) => 2,
+        (_, 0x0c1e) => 3,
+        (_, 0..=4 | 13 | 15..=17) => 1,
+        (_, 0x0c00..=0x0c06 | 0x0c08 | 0x0c14 | 0x0c15 | 0x0c1f..=0x0c26) => 1,
+        _ => 0,
+    })
+}
+
+/// The operand-count probes. For each kind of DICT, one for each operator PDFium
+/// reads with an operand at the least, its entry an operand short
+/// (`cff-takes-<dict>-<code>-<operands>`, the code four hex digits), which PDFium
+/// loads no program of; and one whose DICT has an entry of every operator, each of
+/// just the operands [`takes`] says, none where it says 0 (`cff-takes-<dict>-all`),
+/// which it loads. So an operator's count is neither less nor more than PDFium's.
+///
+/// The one of every operator leaves out those no count says of, and in a Top DICT
+/// `ROS`, which makes a CIDFont of a font that has no Font DICT.
+///
+/// A name-keyed probe has `.notdef` and three glyphs, `A`, `B` and `C`, each a
+/// rectangle of its own size; a CIDFont six glyphs, each a rectangle its Font
+/// DICT's first Local Subr draws.
+#[cfg(all(test, feature = "programs"))]
+pub fn takes_probes() -> Vec<TakesProbe> {
+    let entry = |code: u16, operands: usize| {
+        let operator = match code.to_be_bytes() {
+            [0, byte] => vec![byte],
+            bytes => bytes.to_vec(),
+        };
+        [vec![140; operands], operator].concat()
+    };
+    let rect = |w: i32, h: i32| {
+        let back = -w;
+        t2(&format!(
+            "0 0 rmoveto {w} 0 rlineto 0 {h} rlineto {back} 0 rlineto endchar"
+        ))
+    };
+    let program = |dict: TakesDict, entries: &[(u16, usize)]| {
+        let first: Vec<u8> = (entries.iter())
+            .flat_map(|&(code, operands)| entry(code, operands))
+            .collect();
+        match dict {
+            TakesDict::Top => keyed_cff(&KeyedCff {
+                top_first: first,
+                ..KeyedCff::named(&[34, 35, 36])
+            }),
+            // Then its nominalWidthX of 0.
+            TakesDict::Private => draw_cff(&DrawCff {
+                glyphs: vec![
+                    t2("endchar"),
+                    rect(120, 510),
+                    rect(140, 520),
+                    rect(160, 530),
+                ],
+                names: vec![34, 35, 36],
+                private: Some(DrawPrivate {
+                    entries: [&first[..], &[139, 21]].concat(),
+                    subrs: Vec::new(),
+                }),
+                ..DrawCff::default()
+            }),
+            TakesDict::Font => {
+                let private = DrawPrivate {
+                    entries: vec![139, 21],
+                    subrs: vec![t2(
+                        "0 0 rmoveto 100 0 rlineto 0 400 rlineto -100 0 rlineto return",
+                    )],
+                };
+                draw_cff(&DrawCff {
+                    glyphs: vec![t2("-107 callsubr endchar"); 6],
+                    names: (1..6).collect(),
+                    ros: true,
+                    fonts: vec![(first, private)],
+                    select: vec![0; 6],
+                    ..DrawCff::default()
+                })
+            }
+        }
+    };
+    let mut probes = Vec::new();
+    for dict in TakesDict::ALL {
+        let mut all = Vec::new();
+        for code in takes_operators() {
+            let Some(takes) = takes(dict, code) else {
+                continue;
+            };
+            if takes > 0 {
+                let entries = vec![(code, takes - 1)];
+                probes.push(TakesProbe {
+                    name: format!("cff-takes-{}-{code:04x}-{}", dict.word(), takes - 1),
+                    dict,
+                    program: program(dict, &entries),
+                    entries,
+                    loads: false,
+                });
+            }
+            if (dict, code) != (TakesDict::Top, 0x0c1e) {
+                all.push((code, takes));
+            }
+        }
+        probes.push(TakesProbe {
+            name: format!("cff-takes-{}-all", dict.word()),
+            dict,
+            program: program(dict, &all),
+            entries: all,
+            loads: true,
+        });
+    }
+    probes
+}
+
 /// The draw probes of one program for the glyphs of one question.
 fn draw_families() -> Vec<DrawFamily> {
     vec![
