@@ -4,11 +4,12 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pdf_structure::{Options, Reading};
+use pdf_structure::Reading;
+use pdf_structure::fuzz::options;
 
 fuzz_target!(|data: &[u8]| {
     pdf_images::fuzz::images(data);
-    if let Ok(reading) = Reading::open(data, &Options::default()) {
+    if let Ok(reading) = Reading::open(data, &options()) {
         pdf_images::fuzz::over(&reading, reading.trailer().dict());
     }
 });

@@ -675,32 +675,57 @@ fn run(mut args: Args) -> Result<ExitCode> {
     })
 }
 
-/// Each file checked, by `--jobs` threads, and handed to `report` in the
-/// order the files were given, each as soon as those before it are, until
-/// `report` says to stop.
-fn checked_in_order(setup: &Setup, mut report: impl FnMut(Checked) -> bool) {
-    let files = &setup.args.files;
+/// Each file checked, on `--jobs` threads (by default, as many as there are
+/// CPUs, or one where that can't be told), and handed to `report` in the
+/// order the files were given, as [`in_order`] says.
+fn checked_in_order(setup: &Setup, report: impl FnMut(Checked) -> bool) {
     let jobs = (setup.args.jobs)
         .or_else(|| thread::available_parallelism().ok())
-        .map_or(1, NonZero::get)
-        .min(files.len());
+        .map_or(1, NonZero::get);
+    in_order(&setup.args.files, jobs, |path| checked(path, setup), report);
+}
+
+/// The file at `path` checked. A panic is a bug, but it's one file's: it's
+/// said which, and the rest are checked.
+fn checked(path: &Path, setup: &Setup) -> Checked {
+    panic::catch_unwind(AssertUnwindSafe(|| check_file(path, setup))).unwrap_or_else(|_| {
+        let why = "pdf-lint panicked checking it";
+        unread(path, why, setup.args.json, &setup.model)
+    })
+}
+
+/// Each of `files` checked by `check`, on as many as `jobs` threads, and
+/// handed to `report` in the order of `files`, each as soon as those before
+/// it are, until `report` says to stop. With one job, or one file, they're
+/// checked in turn on the calling thread, none spawned, each handed to
+/// `report` before the next is checked: so a target without threads (WASI's
+/// wasip1, whose one job is the default) checks them, and a stop checks no
+/// more.
+fn in_order<T: Send>(
+    files: &[PathBuf],
+    jobs: usize,
+    check: impl Fn(&Path) -> T + Sync,
+    mut report: impl FnMut(T) -> bool,
+) {
+    let jobs = jobs.min(files.len());
+    if jobs <= 1 {
+        for path in files {
+            if !report(check(path)) {
+                break;
+            }
+        }
+        return;
+    }
     let next = AtomicUsize::new(0);
     let (send, receive) = mpsc::channel();
     thread::scope(|scope| {
         for _ in 0..jobs {
-            let (send, next) = (send.clone(), &next);
+            let (send, next, check) = (send.clone(), &next, &check);
             scope.spawn(move || {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(path) = files.get(i) else { break };
-                    // A panic is a bug, but it's one file's: say which, and
-                    // check the rest.
-                    let checked = panic::catch_unwind(AssertUnwindSafe(|| check_file(path, setup)))
-                        .unwrap_or_else(|_| {
-                            let why = "pdf-lint panicked checking it";
-                            unread(path, why, setup.args.json, &setup.model)
-                        });
-                    if send.send((i, checked)).is_err() {
+                    if send.send((i, check(path))).is_err() {
                         break;
                     }
                 }
@@ -1256,5 +1281,68 @@ impl Formatter for Reports {
             CharEscape::FormFeed => writer.write_all(b"\\u000c"),
             escape => CompactFormatter.write_char_escape(writer, escape),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::thread::{self, ThreadId};
+
+    use super::in_order;
+
+    /// Files named `0` to `n - 1`.
+    fn files(n: usize) -> Vec<PathBuf> {
+        (0..n).map(|i| PathBuf::from(i.to_string())).collect()
+    }
+
+    /// `n` files through [`in_order`] with `jobs`, `report` saying to stop
+    /// once it's been handed `stop` of them: each file checked, with the
+    /// thread it was checked on, and those handed to `report`.
+    fn run(n: usize, jobs: usize, stop: usize) -> (Vec<(PathBuf, ThreadId)>, Vec<PathBuf>) {
+        let checked = Mutex::new(Vec::new());
+        let mut reported = Vec::new();
+        let check = |path: &Path| {
+            let on = thread::current().id();
+            checked.lock().unwrap().push((path.to_owned(), on));
+            path.to_owned()
+        };
+        in_order(&files(n), jobs, check, |path| {
+            reported.push(path);
+            reported.len() < stop
+        });
+        (checked.into_inner().unwrap(), reported)
+    }
+
+    /// One job checks each file on the calling thread and spawns none, so
+    /// a target without threads checks them: each is handed on before the
+    /// next is checked, so a stop checks no more.
+    #[test]
+    fn one_job_checks_on_the_calling_thread() {
+        let caller = thread::current().id();
+        let on_caller = |n| {
+            files(n)
+                .into_iter()
+                .map(|f| (f, caller))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(5, 1, usize::MAX), (on_caller(5), files(5)));
+        assert_eq!(run(5, 1, 2), (on_caller(2), files(2)));
+        // One file is one job, whatever the jobs asked.
+        assert_eq!(run(1, 8, usize::MAX), (on_caller(1), files(1)));
+    }
+
+    /// More jobs than one check on threads of their own, and the files are
+    /// handed on in their order all the same, until a stop.
+    #[test]
+    fn jobs_check_on_threads_in_the_files_order() {
+        let caller = thread::current().id();
+        let (checked, reported) = run(64, 4, usize::MAX);
+        assert_eq!(reported, files(64));
+        assert_eq!(checked.len(), 64);
+        assert!(checked.iter().all(|(_, on)| *on != caller));
+        let (_, reported) = run(64, 4, 3);
+        assert_eq!(reported, files(3));
     }
 }

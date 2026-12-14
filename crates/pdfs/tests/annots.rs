@@ -18,8 +18,11 @@ use std::path::Path;
 
 use pdf_fixtures::qpdf::Qpdf;
 use pdfs::forms::appearance::FieldFont;
+#[cfg(feature = "embed")]
 use pdfs::pdf_content_streams::ResBody;
-use pdfs::pdf_fonts::{FontKind, Fonts};
+#[cfg(feature = "embed")]
+use pdfs::pdf_fonts::FontKind;
+use pdfs::pdf_fonts::Fonts;
 use pdfs::pdf_objects::limits::Budget;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Resolve as _, dict};
@@ -64,6 +67,7 @@ impl Held {
     ];
 
     /// The name an annotation whose `/DA` names `Helv` is given.
+    #[cfg(feature = "embed")]
     fn helv(self) -> &'static str {
         match self {
             Held::None => "Helv",
