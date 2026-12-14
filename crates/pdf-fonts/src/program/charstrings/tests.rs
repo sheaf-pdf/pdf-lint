@@ -7,12 +7,10 @@ use pdf_objects::limits::{Bounds, Budget};
 use skrifa::raw::ps::charstring::CommandSink;
 
 use super::super::keys::Keys;
-use super::super::{
-    Drawn, Face, MAX_OUTLINE_COMMANDS, OutlineOutcome, Points, PsRun, mul_fix, unit,
-};
+use super::super::{Drawn, Face, OutlineOutcome, Points, PsRun, mul_fix, unit};
 use super::*;
 use crate::fixture::{cff_program, cff_with, cid_cff_with, cs, heavy_cff_program};
-use crate::limits::Caps;
+use crate::limits::{Caps, OUTLINE_COMMANDS};
 use crate::type1::Refusal;
 
 /// A sink that keeps what it's told, a line each.
@@ -253,14 +251,14 @@ fn a_path_is_told_to_its_most_commands() {
 #[test]
 fn a_glyph_is_told_to_a_sink() {
     let (program, keys) = read(&[]);
-    let drawn = told(&keys, &program, 2, 1 << 14, MAX_OUTLINE_COMMANDS);
+    let drawn = told(&keys, &program, 2, 1 << 14, OUTLINE_COMMANDS);
     let lines = ["move 10 20", "line 40 20", "line 40 60", "close"];
     assert_eq!(drawn.unwrap(), lines);
-    let empty = told(&keys, &program, 1, 1 << 14, MAX_OUTLINE_COMMANDS);
+    let empty = told(&keys, &program, 1, 1 << 14, OUTLINE_COMMANDS);
     assert_eq!(empty, Ok(Vec::new()));
     assert_eq!(keys.charstrings().glyphs(), 4);
     for past in [4, 1 << 16, u32::MAX] {
-        let drawn = told(&keys, &program, past, 1 << 14, MAX_OUTLINE_COMMANDS);
+        let drawn = told(&keys, &program, past, 1 << 14, OUTLINE_COMMANDS);
         assert_eq!(drawn, Err("missing"), "{past}");
     }
     // The fixture every other test draws: its `A`.
@@ -272,26 +270,31 @@ fn a_glyph_is_told_to_a_sink() {
 
 /// An outline keeps no more than its most commands: a glyph of four is drawn within
 /// four and is over its budget within three, whatever its fuel; and a face's outline
-/// of it is past its budget so, where its box, which keeps none, is drawn.
+/// of it is past its budget so, where its box, which keeps none, is drawn. A face's
+/// most is its constants' ([`Caps`]), the crate's own unless they're set small.
 #[test]
 fn an_outline_past_its_most_commands_is_over_its_budget() {
     let (program, keys) = read(&[]);
     let within = told(&keys, &program, 2, usize::MAX, 4);
     assert_eq!(within.map(|told| told.len()), Ok(4));
     assert_eq!(told(&keys, &program, 2, usize::MAX, 3), Err("over budget"));
-    assert_eq!(MAX_OUTLINE_COMMANDS, 1 << 20);
-    let open = || {
+    assert_eq!(OUTLINE_COMMANDS, 1 << 20);
+    assert_eq!(Caps::DEFAULT.outline_commands, OUTLINE_COMMANDS);
+    let open = |caps: &Caps| {
         let mut budget = Budget::default();
-        let face = Face::open(program.clone(), b"Fix", &Caps::DEFAULT, &mut budget);
+        let face = Face::open(program.clone(), b"Fix", caps, &mut budget);
         face.expect("the program opens")
     };
-    let face = open();
-    assert_eq!(face.commands, MAX_OUTLINE_COMMANDS);
+    let face = open(&Caps::DEFAULT);
+    assert_eq!(face.commands, OUTLINE_COMMANDS);
     let mut verbs = Vec::new();
     let (outcome, _) = face.outline_gid_cached(2, None, &mut verbs);
     assert_eq!((outcome, verbs.len()), (OutlineOutcome::Drawn, 4));
-    let mut face = open();
-    face.commands = 3;
+    let face = open(&Caps {
+        outline_commands: 3,
+        ..Caps::DEFAULT
+    });
+    assert_eq!(face.commands, 3);
     let mut verbs = Vec::new();
     let (outcome, _) = face.outline_gid_cached(2, None, &mut verbs);
     assert_eq!(outcome, OutlineOutcome::BudgetExceeded);

@@ -38,7 +38,8 @@
 //! Spec departures emit [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped when `()` is
 //! passed). Reads spend the caller's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
 //! [`Bounds`](pdf_objects::limits::Bounds), and stop at the crate's constants ([`CMAPS`],
-//! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`]) without panicking: a
+//! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`], [`OUTLINE_COMMANDS`])
+//! without panicking: a
 //! font's streams, what drawing its glyphs costs and what a CFF program's charset and encoding
 //! keep are charged to its memory, a Type 1 program's scan, a CFF program's reading and its CMaps'
 //! and CharProcs' lexing to its work. They fail only when the budget's memory
@@ -136,7 +137,9 @@ pub use font::{
     FontStyle, GlyphBox, OutlineOutcome, OutlineVerb, Type3Glyph, VerticalMetrics,
 };
 pub use fonts::{FontId, FontScope, Fonts};
-pub use limits::{CMAPS, COMPOSITE_DEPTH, COMPOSITE_GLYPHS, FONT_FUEL, GLYPH_FUEL};
+pub use limits::{
+    CMAPS, COMPOSITE_DEPTH, COMPOSITE_GLYPHS, FONT_FUEL, GLYPH_FUEL, OUTLINE_COMMANDS,
+};
 pub use shown::{Shown, ShownString, Unread, shown};
 pub use std14::{Std14, Unencodable};
 

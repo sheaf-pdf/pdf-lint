@@ -24,7 +24,8 @@
 //! [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep, PDFium's; what a
 //! glyph's charstring may evaluate, its share of [`FONT_FUEL`] and no less than
 //! [`GLYPH_FUEL`], is fixed by its program, so its box is the program's own, the
-//! same whichever call draws it first.
+//! same whichever call draws it first; and what an outline of a CFF glyph keeps,
+//! [`OUTLINE_COMMANDS`].
 
 use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::{ObjectId, Unreadable, Why};
@@ -47,8 +48,8 @@ pub const CMAPS: usize = 512;
 /// A CFF glyph's is counted in cff-font's work: a unit a byte of charstring run,
 /// each time it's run, one a subroutine call, one the glyph and each component of
 /// an accented character, and one a fault. Its fuel is its only bound on what it
-/// runs; apart from it, an outline keeps no more than 2^20 path commands, past
-/// which it's over its budget ([`OutlineOutcome::BudgetExceeded`](crate::OutlineOutcome)).
+/// runs; apart from it, an outline keeps no more than [`OUTLINE_COMMANDS`] path
+/// commands.
 /// A Type 1 glyph's is counted in bytes of charstring, and read-fonts' evaluator,
 /// which runs it, has a bound of its own that no fuel raises: a glyph past a
 /// million operations, each number and operator one, is unknown.
@@ -58,6 +59,14 @@ pub const FONT_FUEL: usize = 1 << 24;
 /// [`FONT_FUEL`], in that fuel's units: a number of ours (kind 4). It doesn't raise
 /// read-fonts' million operations, a Type 1 glyph's.
 pub const GLYPH_FUEL: usize = 1 << 14;
+
+/// The most path commands an outline of a CFF glyph may keep (its moves, lines,
+/// curves and closes, a verb each at the most): past it the outline is past its
+/// budget ([`OutlineOutcome::BudgetExceeded`](crate::OutlineOutcome)), whatever its
+/// fuel, so what one outline holds is bounded by a number of its own. A number of
+/// ours (kind 4): PDFium has none, and a glyph's box, which keeps no verb, isn't
+/// held to it.
+pub const OUTLINE_COMMANDS: usize = 1 << 20;
 
 /// The most glyphs a TrueType glyph's composites may draw, itself and empty ones
 /// counted, past which its box is none, and nothing's told: itself and 2,048
@@ -85,6 +94,8 @@ pub(crate) struct Caps {
     pub(crate) composite_glyphs: u64,
     /// [`COMPOSITE_DEPTH`].
     pub(crate) composite_depth: u8,
+    /// [`OUTLINE_COMMANDS`].
+    pub(crate) outline_commands: usize,
 }
 
 impl Caps {
@@ -95,6 +106,7 @@ impl Caps {
         glyph_fuel: GLYPH_FUEL,
         composite_glyphs: COMPOSITE_GLYPHS,
         composite_depth: COMPOSITE_DEPTH,
+        outline_commands: OUTLINE_COMMANDS,
     };
 }
 

@@ -39,7 +39,7 @@
 //! DICTs' numbers that place a glyph, are read once, as it's opened, within the
 //! budget's work and memory ([`keys`], [`charstrings`]). A glyph or a font past
 //! its bound has its boxes unknown, and an outline of a CFF glyph keeps no more
-//! than [`MAX_OUTLINE_COMMANDS`] path commands.
+//! than [`OUTLINE_COMMANDS`](crate::limits::OUTLINE_COMMANDS) path commands.
 //! What a program decompresses to is charged to the budget its font is
 //! read within, and so is what drawing its glyphs costs ([`Face::draw`]).
 
@@ -108,20 +108,14 @@ pub(crate) struct Face {
     /// glyphs are drawn by. None for a program of another format.
     keys: Option<Keys>,
     /// The most path commands an outline of a CFF glyph may keep
-    /// ([`MAX_OUTLINE_COMMANDS`]).
+    /// ([`OUTLINE_COMMANDS`](crate::limits::OUTLINE_COMMANDS), as the face's
+    /// constants have it).
     commands: usize,
     /// Cached `(gid, ppem_quarter)` contours and active `(ppem_quarter, HintingInstance)`.
     outline_cache: Mutex<FaceOutlineCache>,
 }
 
 const MAX_CACHED_OUTLINES: usize = 4_096;
-
-/// The most path commands an outline of a CFF glyph may keep (its moves, lines,
-/// curves and closes, a verb each at the most): past it the outline is past its
-/// budget ([`OutlineOutcome::BudgetExceeded`]), whatever its fuel, so what one
-/// outline holds is bounded by a number of its own. A number of ours: PDFium has
-/// none, and a glyph's box, which keeps no verb, isn't held to it.
-pub(crate) const MAX_OUTLINE_COMMANDS: usize = 1 << 20;
 
 type CachedOutlineEntry = (OutlineOutcome, Arc<[OutlineVerb]>, Option<f32>);
 
@@ -209,7 +203,7 @@ impl Face {
             composites: (caps.composite_glyphs, caps.composite_depth),
             type1: None,
             keys: None,
-            commands: MAX_OUTLINE_COMMANDS,
+            commands: caps.outline_commands,
             outline_cache: Mutex::new(FaceOutlineCache::default()),
         };
         if let Some(font) = sfnt(&data) {
@@ -400,15 +394,6 @@ impl Face {
             return None;
         };
         Some((self.keys.as_ref()?, self.data.get(at..at + len)?))
-    }
-
-    /// The face keeping at most `most` path commands of an outline of a CFF glyph,
-    /// in place of [`MAX_OUTLINE_COMMANDS`]: what the fuzz body sets small, to reach
-    /// it.
-    #[cfg(any(test, fuzzing))]
-    pub(crate) fn keeping(mut self, most: usize) -> Face {
-        self.commands = most;
-        self
     }
 
     /// The box PDFium gives a simple font's code drawing glyph `gid` of it,

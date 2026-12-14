@@ -27,13 +27,15 @@ use crate::fixture::{
     type1_lookups_program, type1_program,
 };
 use crate::limits::Caps;
+#[cfg(feature = "programs")]
+use crate::limits::OUTLINE_COMMANDS;
 use crate::predefined::{Collection, scheme};
+#[cfg(feature = "programs")]
+use crate::program::CidGlyphs;
 #[cfg(feature = "programs")]
 use crate::program::Face;
 #[cfg(feature = "programs")]
 use crate::program::keys::{Name, Seen};
-#[cfg(feature = "programs")]
-use crate::program::{CidGlyphs, MAX_OUTLINE_COMMANDS};
 use crate::type1::{Refusal, scan};
 use crate::{
     Encoding, Error, Fault, FaultKind, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text,
@@ -2016,11 +2018,11 @@ const DRAW_FUELS: [usize; 4] = [1 << 10, 1 << 6, 1 << 4, 1];
 
 /// The most path commands an outline of a glyph drawn within a small fuel keeps, as
 /// an input's last byte picks ([`draw_caps`]): the crate's own
-/// ([`MAX_OUTLINE_COMMANDS`]); 64, which keeps all but a few outlines of the programs
+/// ([`OUTLINE_COMMANDS`]); 64, which keeps all but a few outlines of the programs
 /// built by hand; 4, one fewer than a rectangle's five, which keeps some; and none,
 /// which keeps only an outline of no command.
 #[cfg(feature = "programs")]
-const DRAW_COMMANDS: [usize; 4] = [MAX_OUTLINE_COMMANDS, 1 << 6, 1 << 2, 0];
+const DRAW_COMMANDS: [usize; 4] = [OUTLINE_COMMANDS, 1 << 6, 1 << 2, 0];
 
 /// The small fuel a CFF program's glyphs are drawn within ([`cff_keys`]) and the most
 /// path commands an outline of one then keeps, as `mode`, an input's last byte, picks:
@@ -2192,12 +2194,13 @@ fn drawn_alike(
         (caps.glyph_fuel).max(caps.font_fuel / glyphs as usize)
     };
     let fuel = fuel_within(&face, &Caps::DEFAULT);
-    let whole = drew(face, fuel, MAX_OUTLINE_COMMANDS);
-    assert_eq!(drew(again, fuel, MAX_OUTLINE_COMMANDS), whole);
+    let whole = drew(face, fuel, OUTLINE_COMMANDS);
+    assert_eq!(drew(again, fuel, OUTLINE_COMMANDS), whole);
     for &(small, commands) in caps {
         let caps = Caps {
             font_fuel: small,
             glyph_fuel: small,
+            outline_commands: commands,
             ..Caps::DEFAULT
         };
         let (under, _) = opened_under(program, KEYS_MOST, &caps);
@@ -2233,7 +2236,8 @@ fn drawn_alike(
 type Drew = (Option<GlyphBox>, usize, OutlineOutcome, Vec<OutlineVerb>);
 
 /// The first glyphs ([`DRAWN_GLYPHS`]) of `face`, a CFF program whose glyphs have `fuel` and
-/// whose outlines keep at most `commands` path commands, each drawn by its box and by
+/// whose outlines keep at most `commands` path commands, as the constants it was
+/// opened under have them ([`Caps`]), each drawn by its box and by
 /// its unhinted outline. A box costs no more than the fuel. An outline that's drawn
 /// has no more verbs than the commands it may keep, and its glyph has a box wherever
 /// the face's boxes are PDFium's; one that isn't has none; and one past its budget is
@@ -2243,7 +2247,7 @@ type Drew = (Option<GlyphBox>, usize, OutlineOutcome, Vec<OutlineVerb>);
 #[cfg(feature = "programs")]
 fn drew(face: Face, fuel: usize, commands: usize) -> Vec<Drew> {
     let exact = face.exact();
-    let glyphs = CidGlyphs::new(face.keeping(commands), None);
+    let glyphs = CidGlyphs::new(face, None);
     let draw = |cid: u32| -> Drew {
         let (_, found, cost) = glyphs.drawn(cid);
         assert_eq!(glyphs.char_box(cid), found);
