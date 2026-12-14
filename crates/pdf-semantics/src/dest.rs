@@ -82,7 +82,10 @@ pub enum DestFit {
     /// and PDFium's `FPDFDest_GetView` gives them in that order, so a
     /// rectangle written with its left past its right, or its bottom past
     /// its top, is held so. A caller that wants the corners ordered orders
-    /// them.
+    /// them. An array short of its four is told ([`Fault::DestInvalid`]):
+    /// by ISO's rules it's no destination; by PDFium's it's read on, each
+    /// number missing held as 0, where `FPDFDest_GetView` gives only the
+    /// numbers written.
     FitR {
         /// The array's third entry, `left`, as written.
         left: f32,
@@ -779,7 +782,9 @@ pub(crate) fn parse_explicit_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         },
         b"FitR" => {
             // In the array's order, as 12.3.2.2 names them by position and
-            // `FPDFDest_GetView` gives them: never ordered here.
+            // `FPDFDest_GetView` gives them: never ordered here. A number
+            // missing is 0 by PDFium's rules, there being four to hold, where
+            // `FPDFDest_GetView` gives those written alone.
             let left = opt_param(w, 2)?.unwrap_or(0.0);
             let bottom = opt_param(w, 3)?.unwrap_or(0.0);
             let right = opt_param(w, 4)?.unwrap_or(0.0);
@@ -951,8 +956,10 @@ mod tests {
     /// by either rules, a rectangle written inverted too (12.3.2.2 names them
     /// by position; `FPDFDest_GetView` gives them in that order), and
     /// `Dest::to_object` writes them back in their places. A short array is
-    /// a fault by either rules, none by ISO's and its missing numbers 0 by
-    /// PDFium's.
+    /// a fault by either rules: no destination by ISO's, and by PDFium's
+    /// read on with its missing number 0. That 0 is this reading's, as
+    /// `DestFit::FitR` holds four: `FPDFDest_GetView` gives the three
+    /// written alone.
     #[test]
     fn a_fit_r_holds_its_numbers_as_written_and_writes_them_back() {
         let page = ObjectId::new(3, 0);
