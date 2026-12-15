@@ -514,3 +514,12 @@ path = "fuzz_targets/check.rs"
 test = false
 doc = false
 bench = false
+
+# Line tables alone of the debug info, as the workspace's dev profile has
+# it: `just fuzzing` checks these targets into the target dir where it
+# lints the workspace's libraries under `--cfg fuzzing`, and a dependency
+# checked under another debug setting is a second artifact beside the
+# first, checked twice. cargo-fuzz builds the targets in release, which
+# this doesn't touch.
+[profile.dev]
+debug = "line-tables-only"
