@@ -2,6 +2,7 @@
 //! OCG, annotation, and AcroForm widget rasterization engine.
 
 pub(crate) mod annots;
+pub(crate) mod made;
 pub(crate) mod mask;
 pub(crate) mod ops;
 pub(crate) mod sinks;

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::{Why, dict};
+use crate::{Stream, Why, dict, limits};
 
 /// A resolver that holds what a map does, and says why for each object it lists that doesn't
 /// read.
@@ -136,6 +136,135 @@ fn searching_numbers_what_neither_the_base_nor_a_put_holds() {
     assert_eq!(overlay.reserve(), id(6));
     assert_eq!(overlay.reserve(), id(7));
     assert_eq!(base.len(), 2);
+}
+
+/// Numbered by search from above a number given, each new number is the first above it that
+/// nothing put holds and the base has no object at, an object the base holds up there, or one
+/// that doesn't read there, passed over; past the largest number, from 1 again.
+#[test]
+fn searching_from_a_number_numbers_above_it() {
+    let past = limits::NUMBERS;
+    let base = BTreeMap::from([(id(past + 1), Object::from(1)), (id(3), Object::from(3))]);
+    let unreads = Unreads {
+        objects: &base,
+        unread: BTreeMap::from([(id(past + 3), Why::Locked)]),
+    };
+    let mut overlay = Overlay::searching_from(&unreads, past);
+    assert_eq!(overlay.reserve(), id(past + 2));
+    assert_eq!(overlay.reserve(), id(past + 4));
+    overlay.put(ObjectId::new(past + 5, 1), Object::null());
+    assert_eq!(overlay.reserve(), id(past + 6));
+    // From the largest number, round to 1 again, the base's 3 passed over.
+    let mut overlay = Overlay::searching_from(&base, u32::MAX - 1);
+    assert_eq!(overlay.reserve(), id(u32::MAX));
+    assert_eq!(overlay.reserve(), id(1));
+    assert_eq!(overlay.reserve(), id(2));
+    assert_eq!(overlay.reserve(), id(4));
+    // From 0, as searching numbers.
+    let mut from_nothing = Overlay::searching_from(&base, 0);
+    let mut searching = Overlay::searching(&base);
+    for _ in 0..3 {
+        assert_eq!(from_nothing.reserve(), searching.reserve());
+    }
+}
+
+/// A base whose streams are each its data held in memory, and an object it lists as one that
+/// doesn't decode, for why.
+struct Decodes<'m> {
+    objects: &'m BTreeMap<ObjectId, Object>,
+    undecoded: BTreeMap<ObjectId, Why>,
+}
+
+impl<'m> Resolve<'m> for &Decodes<'m> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+        Ok(self.objects.get(&id))
+    }
+}
+
+impl Streams for &Decodes<'_> {
+    fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
+        if let Some(&why) = self.undecoded.get(&id) {
+            return Err(Unreadable::new(id, why, "the base's"));
+        }
+        let data = (self.objects.get(&id))
+            .and_then(Object::as_stream)
+            .and_then(|stream| stream.data.bytes())
+            .ok_or_else(|| Unreadable::new(id, Why::Damaged, "no stream"))?;
+        if data.len() > limit {
+            return Err(Unreadable::new(id, Why::Limit, "past the limit"));
+        }
+        Ok(Cow::Borrowed(data))
+    }
+}
+
+/// An overlay's streams, read through its view: what's put at a number is never the base's,
+/// whatever the base holds there; a stream put with its data in memory and no filter is its
+/// data, within the limit; one that names a filter doesn't decode, one whose data isn't held is
+/// detached, and what's no stream is damaged; and a number nothing's put at is the base's, its
+/// reason why one doesn't decode among it.
+#[test]
+fn an_overlays_streams_are_what_is_put_and_else_the_bases() {
+    let stream = |dict: crate::Dict, data: &[u8]| Object::from(Stream::new(dict, data.to_vec()));
+    let base = BTreeMap::from([
+        (id(1), stream(dict! {}, b"the base's")),
+        (id(2), stream(dict! {}, b"the base's too")),
+        (id(3), stream(dict! {}, b"held")),
+    ]);
+    let decodes = Decodes {
+        objects: &base,
+        undecoded: BTreeMap::from([(id(3), Why::Locked)]),
+    };
+    let mut overlay = Overlay::new(&decodes, 3);
+    overlay.put(id(1), stream(dict! {}, b"put"));
+    let named = |filter: Object| stream(dict! { "Filter" => filter }, b"put");
+    let unfiltered = [
+        overlay.add(named(Object::null())),
+        overlay.add(named(Object::from(Vec::<Object>::new()))),
+    ];
+    let filtered = [
+        overlay.add(named(Object::name("FlateDecode"))),
+        overlay.add(named(Object::from(vec![Object::name("ASCIIHexDecode")]))),
+        overlay.add(named(Object::reference(9))),
+    ];
+    let mut away = Stream::new(dict! {}, Vec::new());
+    away.data = crate::object::Data::At(crate::object::Span::new(None, 0, 4));
+    let detached = overlay.add(Object::from(away));
+    let no_stream = overlay.add(Object::from(7));
+    let streams = Stored::new(&overlay);
+
+    assert_eq!(&*streams.decoded(id(1), 3).unwrap(), b"put");
+    assert_eq!(streams.decoded(id(1), 2).unwrap_err().why, Why::Limit);
+    let standard = streams.decoded_standard(id(1), 3).unwrap();
+    assert_eq!(
+        (&*standard.data, standard.tail.is_none()),
+        (&b"put"[..], true)
+    );
+    for put in unfiltered {
+        assert_eq!(&*streams.decoded(put, 3).unwrap(), b"put");
+    }
+    for put in filtered {
+        assert_eq!(streams.decoded(put, 64).unwrap_err().why, Why::Filter);
+        assert_eq!(
+            streams.decoded_standard(put, 64).unwrap_err().why,
+            Why::Filter
+        );
+    }
+    assert_eq!(
+        streams.decoded(detached, 64).unwrap_err().why,
+        Why::Detached
+    );
+    assert_eq!(
+        streams.decoded(no_stream, 64).unwrap_err().why,
+        Why::Damaged
+    );
+    // Nothing put: the base's, as it gives it.
+    assert_eq!(&*streams.decoded(id(2), 64).unwrap(), b"the base's too");
+    assert_eq!(streams.decoded(id(3), 64).unwrap_err().why, Why::Locked);
+    assert_eq!(
+        streams.decoded_standard(id(3), 64).unwrap_err().why,
+        Why::Locked
+    );
+    assert_eq!(streams.decoded(id(99), 64).unwrap_err().why, Why::Damaged);
 }
 
 /// A store of its own that keeps the trait's word and no more: a reserve gives the number past

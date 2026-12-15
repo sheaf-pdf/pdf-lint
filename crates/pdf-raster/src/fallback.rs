@@ -3,10 +3,12 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pdf_fonts::{FallbackProgram, Font, FontStyle, Fonts, Std14};
 use pdf_objects::limits::Bounds;
+
+use crate::engine::made::Made;
 
 const MAX_CACHED_QUERIES: usize = 1_024;
 const MAX_CACHED_PROGRAMS: usize = 64;
@@ -138,9 +140,18 @@ struct FallbackMemo {
 /// font programs on every page or tile. When a [`FontFallback`] returns the same
 /// `Arc<[u8]>` font buffer for multiple [`FontQuery`] keys, the font program is
 /// parsed once without copying the slice per query.
+///
+/// Its fonts are kept by object number, so it also numbers what a made
+/// appearance draws with (a field's font the form's default resources don't
+/// hold, an annotation's opacity), above the most objects a file may hold:
+/// each such resource at numbers of its own for the cache's life, given the
+/// first time it's drawn and again each time after, so that a made font is
+/// drawn as itself, never as another made appearance's at the same number. It
+/// keeps an entry for each made resource that differs from every other.
 pub struct RenderCache {
     fonts: Fonts,
     fallbacks: Mutex<FallbackMemo>,
+    made: Mutex<Made>,
 }
 
 impl Default for RenderCache {
@@ -148,6 +159,7 @@ impl Default for RenderCache {
         Self {
             fonts: Fonts::for_rendering(),
             fallbacks: Mutex::new(FallbackMemo::default()),
+            made: Mutex::new(Made::default()),
         }
     }
 }
@@ -164,6 +176,7 @@ impl fmt::Debug for RenderCache {
         f.debug_struct("RenderCache")
             .field("cached_queries", &queries)
             .field("cached_programs", &programs)
+            .field("made_resources", &self.made().len())
             .finish_non_exhaustive()
     }
 }
@@ -179,6 +192,12 @@ impl RenderCache {
     #[must_use]
     pub const fn fonts(&self) -> &Fonts {
         &self.fonts
+    }
+
+    /// The numbers made appearances' resources are drawn at, held while
+    /// one's are bound ([`Made::bound`]).
+    pub(crate) fn made(&self) -> MutexGuard<'_, Made> {
+        self.made.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Resolves and caches a [`FallbackProgram`] from `provider` for `query`.

@@ -948,6 +948,152 @@ fn a_page_and_a_made_field_in_one_font_render_alike_whatever_the_sink() {
     assert!(!alike(enough - 1) && alike(enough));
 }
 
+/// A form of text fields with no appearances and no default resources, on as many pages as
+/// `pages` has, each field a `/DA` font name and the field's place on its page, 200 by 100; each
+/// field's value is `iiiiii`, whose glyphs are some three times as wide in Courier as in
+/// Helvetica.
+#[cfg(feature = "text-layout")]
+fn text_fields(pages: &[&[(&str, [i64; 4])]]) -> BTreeMap<ObjectId, Object> {
+    let mut objects = BTreeMap::new();
+    let mut kids = Vec::new();
+    let mut fields = Vec::new();
+    let mut next = 3;
+    for page in pages {
+        let page_id = ObjectId::new(next, 0);
+        next += 1;
+        let mut annots = Vec::new();
+        for &(font, rect) in *page {
+            let id = ObjectId::new(next, 0);
+            next += 1;
+            let widget = dict! {
+                "Type" => Object::name("Annot"),
+                "Subtype" => Object::name("Widget"),
+                "FT" => Object::name("Tx"),
+                "T" => Object::text(&format!("f{}", id.number)),
+                "V" => Object::text("iiiiii"),
+                "Rect" => rect.iter().map(|&n| Object::from(n)).collect::<Vec<_>>(),
+                "DA" => Object::text(&format!("/{font} 12 Tf 0 g")),
+                "P" => Object::from(page_id),
+            };
+            objects.insert(id, Object::from(widget));
+            annots.push(Object::from(id));
+            fields.push(Object::from(id));
+        }
+        let page = dict! {
+            "Type" => Object::name("Page"),
+            "Parent" => Object::reference(2),
+            "Annots" => annots,
+        };
+        objects.insert(page_id, Object::from(page));
+        kids.push(Object::from(page_id));
+    }
+    let count = i64::try_from(kids.len()).unwrap();
+    let catalog = dict! {
+        "Type" => Object::name("Catalog"),
+        "Pages" => Object::reference(2),
+        "AcroForm" => dict! { "Fields" => fields },
+    };
+    let tree = dict! {
+        "Type" => Object::name("Pages"),
+        "Kids" => kids,
+        "Count" => count,
+        "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(200), Object::from(100)],
+    };
+    objects.insert(ObjectId::new(1, 0), Object::from(catalog));
+    objects.insert(ObjectId::new(2, 0), Object::from(tree));
+    objects
+}
+
+/// Page `index` of `objects` drawn over `cache`, by each rules, 200 pixels wide.
+#[cfg(feature = "text-layout")]
+fn drawn_over(
+    objects: &BTreeMap<ObjectId, Object>,
+    index: usize,
+    cache: &RenderCache,
+    rules: Rules,
+) -> Pixmap {
+    let store = Failing {
+        objects,
+        object: None,
+        data: None,
+    };
+    let catalog = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
+    let tbl = pages(store, catalog, rules, &mut ()).unwrap();
+    let mut opts = RenderOpts::page_width(200);
+    opts.rules = rules;
+    let (pix, summary) = render_page(
+        store,
+        Some(catalog),
+        tbl.get(index).unwrap(),
+        cache,
+        None,
+        &opts,
+        &mut Budget::default(),
+    )
+    .expect("drawn");
+    assert!(summary.forms_drawn > 0);
+    pix
+}
+
+/// Whether `a` and `b` are the same within the rows from `top` down to `bottom`.
+#[cfg(feature = "text-layout")]
+fn same_rows(a: &Pixmap, b: &Pixmap, top: u32, bottom: u32) -> bool {
+    let row = a.width() as usize * 4;
+    let (from, to) = (top as usize * row, bottom as usize * row);
+    a.as_bytes()[from..to] == b.as_bytes()[from..to]
+}
+
+/// Two made appearances whose made fonts differ, a field in Courier and one in Helvetica, each
+/// drawn in its own font over one cache: on one page, and on two pages drawn in turn. Each is
+/// held to the same field drawn alone over a cache of its own.
+#[cfg(feature = "text-layout")]
+#[test]
+fn made_appearances_over_one_cache_are_each_drawn_in_their_own_font() {
+    // Courier's field at the top of the page, rows 0 to 50; Helvetica's at the bottom.
+    let (top, bottom) = ([10, 55, 190, 90], [10, 10, 190, 45]);
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        let courier = text_fields(&[&[("Cour", top)]]);
+        let helvetica = text_fields(&[&[("Helv", bottom)]]);
+        let courier = drawn_over(&courier, 0, &RenderCache::new(), rules);
+        let helvetica = drawn_over(&helvetica, 0, &RenderCache::new(), rules);
+        // The two fonts draw the value apart, so a field drawn in the other's font is seen.
+        let courier_below = text_fields(&[&[("Cour", bottom)]]);
+        let courier_below = drawn_over(&courier_below, 0, &RenderCache::new(), rules);
+        assert!(!same_rows(&courier_below, &helvetica, 50, 100), "{rules:?}");
+
+        // Both on one page, in either order.
+        for both in [
+            text_fields(&[&[("Cour", top), ("Helv", bottom)]]),
+            text_fields(&[&[("Helv", bottom), ("Cour", top)]]),
+        ] {
+            let drawn = drawn_over(&both, 0, &RenderCache::new(), rules);
+            assert!(
+                same_rows(&drawn, &courier, 0, 50),
+                "{rules:?}: Courier's field"
+            );
+            assert!(
+                same_rows(&drawn, &helvetica, 50, 100),
+                "{rules:?}: Helvetica's field"
+            );
+        }
+
+        // On two pages drawn in turn over one cache, in either order.
+        let two = text_fields(&[&[("Cour", top)], &[("Helv", bottom)]]);
+        let cache = RenderCache::new();
+        assert!(drawn_over(&two, 0, &cache, rules).as_bytes() == courier.as_bytes());
+        assert!(
+            drawn_over(&two, 1, &cache, rules).as_bytes() == helvetica.as_bytes(),
+            "{rules:?}: Helvetica's page after Courier's"
+        );
+        let cache = RenderCache::new();
+        assert!(drawn_over(&two, 1, &cache, rules).as_bytes() == helvetica.as_bytes());
+        assert!(
+            drawn_over(&two, 0, &cache, rules).as_bytes() == courier.as_bytes(),
+            "{rules:?}: Courier's page after Helvetica's"
+        );
+    }
+}
+
 #[test]
 fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached() {
     // 1. Self-recursive tiling pattern (`P1` paints a rect using `/P1` itself)
@@ -1825,8 +1971,7 @@ fn hidden_oc_applies_clips_and_unwinds_unbalanced_form_save_and_pattern_stencil_
         q 40 0 0 20 10 35 cm /ImMask Do Q\n";
     let pat_rb = b"1 0 0 rg 0 0 20 20 re f 0 0 1 rg 20 0 20 20 re f\n";
 
-    // Also include a high-numbered object `(1, 65535)` to verify `EphemeralOverlay`
-    // collision avoidance never shadows existing objects!
+    // And a square annotation with no `/AP`, whose appearance is made and drawn.
     let sq = BuiltAnnot::shape(
         ShapeKind::Square,
         Rect::from_xywh(42.0, 5.0, 14.0, 14.0),

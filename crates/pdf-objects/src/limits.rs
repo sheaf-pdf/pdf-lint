@@ -1,5 +1,6 @@
 //! Resource limits by what each is for: the caller's [`Bounds`], the live [`Budget`] each call
-//! spends, and the family-wide constants [`HOPS`], [`LOOP_HOPS`] and [`WORK_BYTES`].
+//! spends, and the family-wide constants [`HOPS`], [`LOOP_HOPS`], [`WORK_BYTES`] and
+//! [`NUMBERS`].
 //!
 //! Every limit in the crate family is one of four kinds, and only the first is the caller's to
 //! set:
@@ -73,6 +74,13 @@ pub const LOOP_HOPS: usize = 1024;
 /// How many bytes scanned, rather than kept, count as one unit of [`Bounds::work`]: content
 /// interpreted, re-read, or searched for an inline image's end.
 pub const WORK_BYTES: u64 = 64;
+
+/// The most indirect objects a file may hold, 8,388,607 (ISO 32000-1, Annex C), so the largest
+/// object number a file written to the standard uses: where ISO 32000 stops (kind 3). A writer
+/// numbers what it writes below it, and a reader that numbers objects of its own beside a
+/// file's, which no reference of the file's is meant to name, numbers them above it
+/// ([`Overlay::searching_from`](crate::store::Overlay::searching_from)).
+pub const NUMBERS: u32 = 8_388_607;
 
 /// The caller's bounds on what reading a hostile file may cost: the only limits the family's
 /// readers take from a caller. pdf-objects' parser, which they parse each object with, has its

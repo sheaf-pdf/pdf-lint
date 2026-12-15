@@ -89,8 +89,10 @@ pub(crate) use append::as_written;
 /// from 0, has at most that many rows. It's below 2^24 too: RC4's and
 /// AES-128's key for an object is made from the low three bytes of its
 /// number (ISO 32000-2, 7.6.3, Algorithm 1), so no two numbers below it
-/// share a key.
-pub const NUMBERS: u32 = 8_388_607;
+/// share a key. It's pdf-objects' constant
+/// ([`limits::NUMBERS`](pdf_objects::limits::NUMBERS)), which a reader that
+/// numbers objects of its own beside a file's numbers them above.
+pub const NUMBERS: u32 = pdf_objects::limits::NUMBERS;
 
 /// How the writer deflates what it compresses, a whole file's
 /// cross-reference stream and each object stream: on which of

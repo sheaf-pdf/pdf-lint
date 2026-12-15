@@ -1,25 +1,22 @@
 //! Page `/Annots` and interactive `/AcroForm` `/Subtype /Widget` overlay
 //! rendering (written `/AP /N` streams and stateless synthesized appearances).
 
-use std::collections::BTreeMap;
-
 #[cfg(feature = "text-layout")]
 use pdf_annots::Annot;
 use pdf_annots::{
     AppearanceMode, Appearances as AnnotAppearances, TypedAnnot, page_annots_with,
     placement_matrix, stream_placement_matrix, synth_annot,
 };
-use pdf_content_streams::{Concat, FillRule, ResBody, ResourceNeeds};
+use pdf_content_streams::{Concat, FillRule, ResourceNeeds};
 use pdf_gfx::{BlendState, Matrix, Rect, TransparencyGroup};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::store::Stored;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
 
 use crate::canvas2d::{Canvas2d, segs_to_bez_path};
 #[cfg(feature = "text-layout")]
 use crate::engine::sinks::FormSinkAdapter;
-use crate::engine::sinks::{
-    AnnotSinkAdapter, EPHEMERAL_GEN, EphemeralOverlay, Narrow, alloc_ephemeral_block,
-};
+use crate::engine::sinks::{AnnotSinkAdapter, Narrow};
 use crate::engine::stream::render_stream_into;
 use crate::engine::{
     Decoded, RenderCtx, RenderState, approximates_group, check_cancelled, rect_to_segs,
@@ -451,46 +448,11 @@ where
         return Ok(false);
     }
 
-    let mut extra = BTreeMap::<ObjectId, Object>::new();
-    let mut next_ephemeral: u32 = 1;
-    let mut res_dict = Dict::new();
-    for need in &needs.0 {
-        let entry_obj = match need.res.body() {
-            ResBody::Written(id) => Object::from(*id),
-            ResBody::Objects(objs) => {
-                let Ok(len_u32) = u32::try_from(objs.len()) else {
-                    continue;
-                };
-                let Some(base_num) =
-                    alloc_ephemeral_block(ctx.objects, &extra, &mut next_ephemeral, len_u32)
-                else {
-                    continue;
-                };
-                for (idx, raw_obj) in objs.iter().enumerate() {
-                    let mut cloned = raw_obj.clone();
-                    cloned.renumber(|to| {
-                        (to.generation == 0 && (to.number as usize) < objs.len())
-                            .then(|| ObjectId::new(base_num + to.number, EPHEMERAL_GEN))
-                    });
-                    extra.insert(
-                        ObjectId::new(base_num + (idx as u32), EPHEMERAL_GEN),
-                        cloned,
-                    );
-                }
-                Object::from(ObjectId::new(base_num, EPHEMERAL_GEN))
-            }
-            _ => continue,
-        };
-        let cat_key = need.kind.key();
-        if let Some(cat) = res_dict.get_mut(cat_key).and_then(Object::as_dict_mut) {
-            cat.set(need.name.clone(), entry_obj);
-        } else {
-            let mut cat = Dict::new();
-            cat.set(need.name.clone(), entry_obj);
-            res_dict.set(cat_key.to_vec(), cat);
-        }
-    }
-    let res_obj = Object::from(res_dict);
+    // What it draws with, put in an overlay over the render's objects at the
+    // numbers the render's cache gives each made resource, and bound into a
+    // resources dictionary of its own; the overlay is dropped once it's drawn.
+    let (overlay, resources) = ctx.cache.made().bound(ctx.objects, needs);
+    let res_obj = Object::from(resources);
 
     let clip_segs = rect_to_segs(bbox);
     let (clip_bez, _) = segs_to_bez_path(&clip_segs);
@@ -498,8 +460,7 @@ where
     canvas.push_clip(&clip_bez, FillRule::NonZero, form_to_device, state)?;
 
     let concat = Concat::new(&[content_bytes]);
-    let overlay = EphemeralOverlay::new(ctx.objects, &extra);
-    let overlay_ctx = ctx.with_objects(Narrow::new(overlay));
+    let overlay_ctx = ctx.with_objects(Narrow::new(Stored::new(&overlay)));
     let run_res = render_stream_into(
         &overlay_ctx,
         &concat,

@@ -17,7 +17,10 @@
 //! (`Overlay::new(Stored::new(&store), largest)`, numbered past the largest number the store
 //! holds, or [`Overlay::searching`] where that isn't known) and commits its
 //! [`puts`](Overlay::into_puts) with [`put`](ObjectStore::put), which takes them at their numbers
-//! as it takes any: the store's [`reserve`](ObjectStore::reserve) gives none of them after.
+//! as it takes any: the store's [`reserve`](ObjectStore::reserve) gives none of them after. A
+//! reader draws what's put in one over a file's reading, read as a resolver and its streams
+//! ([`Streams`] for `Stored<Overlay>`), numbered apart from the file's
+//! ([`Overlay::searching_from`]), and drops it.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -43,12 +46,13 @@
 //! assert_eq!(edit.puts().len(), 2);
 //! ```
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use crate::object::{Object, ObjectId};
-use crate::{Resolve, Unreadable};
+use crate::object::{Object, ObjectId, Value};
+use crate::{DecodedStream, Resolve, Streams, Unreadable, Why};
 
 /// Where a writer puts the objects it makes and the ones it changes, read back by number
 /// (the [module](self)'s doc says what it's for).
@@ -179,10 +183,11 @@ impl<S: ?Sized> fmt::Debug for Stored<'_, S> {
 /// holds (`pdf_structure::Document`'s `max_id` says it for a document), as `base` isn't asked:
 /// one past it, then each the next, and past any number put at. So it keeps
 /// [`ObjectStore::reserve`]'s word where the number given is at least the largest `base` holds.
-/// Where that isn't known, they're found by search ([`Overlay::searching`]). Past 4,294,967,295,
-/// the largest number, each is found so too, above the last given, from 1 again after the
-/// largest, so a number reserved and not put since may be given again once every number has
-/// been; and there's one, as no base holds every number.
+/// Where that isn't known, they're found by search ([`Overlay::searching`], or from above a
+/// number given, [`Overlay::searching_from`]). Past 4,294,967,295, the largest number, each is
+/// found so too, above the last given, from 1 again after the largest, so a number reserved and
+/// not put since may be given again once every number has been; and there's one, as no base
+/// holds every number.
 ///
 /// Its `Debug` gives how many objects are put and the next number, never an object or `base`,
 /// by the bounded-output rule.
@@ -250,11 +255,36 @@ impl<'o, O: Resolve<'o>> Overlay<'o, O> {
     /// ```
     #[must_use]
     pub fn searching(base: O) -> Overlay<'o, O> {
+        Overlay::searching_from(base, 0)
+    }
+
+    /// A store over `base` with nothing put, new numbers found by search as
+    /// [`Overlay::searching`] finds them, but from above `after` rather than from 1: for a caller
+    /// that wants its new objects apart from a range of numbers. One above
+    /// [`limits::NUMBERS`](crate::limits::NUMBERS), the most objects a file may hold, numbers
+    /// objects that no reference of a file written to the standard names, and each number tried
+    /// is still asked of `base`, so an object a damaged file holds up there isn't shadowed; past
+    /// the largest number, they're found from 1 again, as [`Overlay::searching`]'s are.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use pdf_objects::limits::NUMBERS;
+    /// use pdf_objects::store::{ObjectStore, Overlay};
+    /// use pdf_objects::{Object, ObjectId};
+    ///
+    /// // A damaged file's object past the most a file may hold.
+    /// let base = BTreeMap::from([(ObjectId::new(NUMBERS + 1, 0), Object::from(1))]);
+    /// let mut overlay = Overlay::searching_from(&base, NUMBERS);
+    /// assert_eq!(overlay.reserve(), ObjectId::new(NUMBERS + 2, 0));
+    /// ```
+    #[must_use]
+    pub fn searching_from(base: O, after: u32) -> Overlay<'o, O> {
         Overlay {
             base,
             puts: BTreeMap::new(),
             next: None,
-            last: 0,
+            last: after,
             read: PhantomData,
         }
     }
@@ -326,6 +356,103 @@ impl<'o, O: Resolve<'o>> ObjectStore for Overlay<'o, O> {
         }
         self.puts.insert(id, object);
     }
+}
+
+/// An overlay's streams, read as a [`Resolve`] over a base that gives its own: so a reader of
+/// streams reads what's put, a made appearance's resources say, beside the file's. A number
+/// the overlay holds nothing at is the base's, as [`Streams`] for it gives that. What's put
+/// there is never passed to the base, whose stream at that number may be another by now:
+///
+/// - A stream whose data is held in memory and whose dictionary names no filter (no `/Filter`,
+///   or a `null` or an empty array) is that data, and past `limit` [`Why::Limit`].
+/// - One that names a filter is [`Why::Filter`], which a reader goes without, telling it
+///   ([`Unreadable::goes_without`]): the overlay decodes no filter, as the crate takes no
+///   filter's backend.
+/// - One whose data isn't held in memory (a stream of a file's copied and put, its data a span
+///   of that file) is [`Why::Detached`], as a document alone says of one.
+/// - What's put and is no stream is [`Why::Damaged`], as a reading says of what isn't a stream.
+///
+/// [`Streams::decoded_standard`] is [`Streams::decoded`]'s, no filter left, for what's put.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_objects::store::{ObjectStore, Overlay, Stored};
+/// use pdf_objects::{Object, ObjectId, Stream, Streams, Unreadable, Why, WithStreams, dict};
+///
+/// // A file whose stream 1 its reader can't decode.
+/// let file = BTreeMap::from([(ObjectId::new(1, 0), Object::from(Stream::new(dict! {}, vec![])))]);
+/// let base = WithStreams::new(&file, |id: ObjectId, _: usize| {
+///     Err(Unreadable::new(id, Why::Locked, "behind a password"))
+/// });
+/// let mut overlay = Overlay::new(base, 1);
+/// let plain = overlay.add(Object::from(Stream::new(dict! {}, b"0 0 m".to_vec())));
+/// let deflated = dict! { "Filter" => Object::name("FlateDecode") };
+/// let filtered = overlay.add(Object::from(Stream::new(deflated, vec![0x78, 0x9c])));
+/// let streams = Stored::new(&overlay);
+/// assert_eq!(&*streams.decoded(plain, 64).unwrap(), b"0 0 m");
+/// assert_eq!(streams.decoded(plain, 4).unwrap_err().why, Why::Limit);
+/// assert_eq!(streams.decoded(filtered, 64).unwrap_err().why, Why::Filter);
+/// assert_eq!(streams.decoded(ObjectId::new(1, 0), 64).unwrap_err().why, Why::Locked);
+/// ```
+impl<'o, O: Resolve<'o> + Streams> Streams for Stored<'_, Overlay<'o, O>> {
+    fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
+        match self.store.puts.get(&id) {
+            Some(object) => put_data(id, object, limit).map(Cow::Borrowed),
+            None => self.store.base.decoded(id, limit),
+        }
+    }
+
+    fn decoded_standard(
+        &self,
+        id: ObjectId,
+        limit: usize,
+    ) -> Result<DecodedStream<'_>, Unreadable> {
+        match self.store.puts.get(&id) {
+            Some(object) => put_data(id, object, limit)
+                .map(|data| DecodedStream::new(Cow::Borrowed(data), None)),
+            None => self.store.base.decoded_standard(id, limit),
+        }
+    }
+}
+
+/// The data of `object`, put at `id`, as [`Streams`] for an overlay gives it: its bytes where
+/// it's a stream that holds them and names no filter, within `limit`.
+fn put_data(id: ObjectId, object: &Object, limit: usize) -> Result<&[u8], Unreadable> {
+    let Some(stream) = object.as_stream() else {
+        return Err(Unreadable::new(
+            id,
+            Why::Damaged,
+            format!("{id} R isn't a stream"),
+        ));
+    };
+    let filtered = match stream.dict.get(b"Filter").map(Object::value) {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(filters)) => !filters.is_empty(),
+        Some(_) => true,
+    };
+    if filtered {
+        return Err(Unreadable::new(
+            id,
+            Why::Filter,
+            format!("{id} R names a filter, and what's put is decoded through none"),
+        ));
+    }
+    let Some(data) = stream.data.bytes() else {
+        return Err(Unreadable::new(
+            id,
+            Why::Detached,
+            format!("{id} R's data isn't held in memory"),
+        ));
+    };
+    if data.len() > limit {
+        return Err(Unreadable::new(
+            id,
+            Why::Limit,
+            format!("{id} R's data is past the limit of {limit} bytes"),
+        ));
+    }
+    Ok(data)
 }
 
 impl<O> fmt::Debug for Overlay<'_, O> {
