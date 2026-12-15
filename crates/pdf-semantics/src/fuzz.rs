@@ -1801,6 +1801,16 @@ pub fn fixtures() -> Vec<Vec<u8>> {
         // Past the depth a tree is read to, by a chain of its own.
         "<< /Root << /PageLabels 2 0 R >> >> << /Kids [3 0 R] >> << /Kids [4 0 R] >> \
          << /Kids [5 0 R] >> << /Limits [0 1] /Nums [0 0 1 1] >>",
+        // A catalog's embedded files, a tree of two leaves under a root by
+        // reference, and its `/AF` by reference, for an embedded file's write.
+        "<< /Root 2 0 R >> \
+         << /Type /Catalog /Names << /EmbeddedFiles 3 0 R >> /AF 6 0 R /Pages 7 0 R >> \
+         << /Kids [4 0 R 5 0 R] >> \
+         << /Limits [(a) (b)] /Names [(a) 8 0 R (b) 8 0 R] >> \
+         << /Limits [(c) (d)] /Names [(c) 8 0 R (d) 8 0 R] >> \
+         [8 0 R] \
+         << /Type /Pages /Kids [] /Count 0 >> \
+         << /Type /Filespec /F (a) >>",
         // A page tree that's well formed, what it inherits at every level.
         "<< /Root 2 0 R >> << /Type /Catalog /Pages 3 0 R >> \
          << /Type /Pages /Kids [4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] /Resources 8 0 R >> \
