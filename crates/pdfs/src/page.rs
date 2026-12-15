@@ -14,7 +14,7 @@ use pdf_content_streams::{Concat, Join, Operations, Pushed, ResCx};
 use pdf_fonts::{Font, Fonts, Shown};
 use pdf_objects::access;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, Resolve, Streams, Unreadable};
 use pdf_semantics::pages::{self, Inheritable};
@@ -208,18 +208,13 @@ where
 
 /// What a join within what's left of `budget` refused with: past what's left of
 /// its memory, where that's no more than its `stream_bytes`, the budget's own
-/// [`Error::Budget`], which [`Error::budget`] finds; past its `stream_bytes`, or a
-/// stream that doesn't read, as the join says ([`Error::Content`]).
+/// [`Error::Budget`] ([`Budget::past_memory`]), which [`Error::budget`] finds;
+/// past its `stream_bytes`, or a stream that doesn't read, as the join says
+/// ([`Error::Content`]).
 pub(crate) fn past(budget: &Budget, pushed: Pushed<Unreadable>) -> Error {
-    match pushed {
-        Pushed::TooLarge(_) if budget.memory_remaining() <= budget.stream_bytes() => {
-            Error::Budget(BudgetExhausted::Memory {
-                used: budget.memory_used(),
-                requested: budget.memory_remaining().saturating_add(1),
-                limit: budget.memory_limit(),
-            })
-        }
-        pushed => Error::Content(pushed),
+    match (pushed, budget.past_memory()) {
+        (Pushed::TooLarge(_), Some(exhausted)) => Error::Budget(exhausted),
+        (pushed, _) => Error::Content(pushed),
     }
 }
 

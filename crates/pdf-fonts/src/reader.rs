@@ -8,11 +8,11 @@ use std::cell::{Cell, RefCell};
 use pdf_content_streams::{ErrorKind, Operation, ResCx, operations};
 use pdf_objects::access::{self, Reached};
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{self, Budget, Refused};
 use pdf_objects::object::{Stream, Value};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 
-use crate::limits::{Caps, past};
+use crate::limits::Caps;
 use crate::{Error, Fault};
 
 /// What a fault of `pdf_objects::access` is told as here, where a read of a font's
@@ -384,17 +384,18 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     }
 
     /// The content of stream `id`, its own number, decompressed within `budget`'s
-    /// stream limit ([`Budget::stream_limit`]) and charged to its memory: every
-    /// stream a font reads goes through here. None where the file broke it, as the use
-    /// rule for stream data has it ([`Unreadable::goes_without`]): its decode fails
-    /// before it gives a byte, or it isn't there ([`Why::Damaged`]), or its filters are
-    /// ones the reader doesn't decode ([`Why::Filter`]), what the font makes of having
-    /// none being what's told. Past the limit ([`Why::Limit`]), whatever gave it, the
-    /// budget's running out where what's left of its memory was the lesser, else the
-    /// stream past its `stream_bytes` alone ([`limits::past`](crate::limits::past)).
-    /// None too where it doesn't read for a reason that's the caller's, past a cap of
-    /// what gives it ([`Why::Bounds`], [`Why::Capped`]) among them, which is the
-    /// reading's failure, as an object's is ([`Reader::failure`]).
+    /// stream limit ([`Budget::stream_limit`]) and charged to its memory
+    /// ([`limits::decoded_charged`]): every stream a font reads goes through here.
+    /// None where the file broke it, as the use rule for stream data has it
+    /// ([`Unreadable::goes_without`]): its decode fails before it gives a byte, or it
+    /// isn't there ([`Why::Damaged`]), or its filters are ones the reader doesn't
+    /// decode ([`Why::Filter`]), what the font makes of having none being what's
+    /// told. Past the limit, whatever gave it, the budget's running out where what's
+    /// left of its memory was the lesser ([`Error::Budget`]), else the stream past its
+    /// `stream_bytes` alone ([`Why::Limit`], [`Error::Unreadable`]). None too where it
+    /// doesn't read for a reason that's the caller's, past a cap of what gives it
+    /// ([`Why::Bounds`], [`Why::Capped`]) among them, which is the reading's failure,
+    /// as an object's is ([`Reader::failure`]).
     pub(crate) fn charged(
         &self,
         id: ObjectId,
@@ -404,19 +405,14 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
         if self.failed.borrow().is_some() {
             return Ok(None);
         }
-        let limit = budget.stream_limit();
-        match self.objects.decoded(id, limit) {
-            // What gave it is distrusted: past the limit is past it.
-            Ok(data) if data.len() > limit => Err(past(budget, id, None)),
-            Ok(data) => {
-                budget.charge_memory(data.len())?;
-                Ok(Some(data.into_owned()))
+        match limits::decoded_charged(&self.objects, id, budget) {
+            Ok(data) => Ok(Some(data.into_owned())),
+            Err(Refused::Budget(exhausted)) => Err(Error::Budget(exhausted)),
+            Err(Refused::Unreadable(unreadable)) if unreadable.why == Why::Limit => {
+                Err(Error::Unreadable(unreadable))
             }
-            Err(unreadable) if unreadable.why == Why::Limit => {
-                Err(past(budget, id, Some(unreadable)))
-            }
-            Err(unreadable) if unreadable.goes_without() => Ok(None),
-            Err(unreadable) => {
+            Err(Refused::Unreadable(unreadable)) if unreadable.goes_without() => Ok(None),
+            Err(Refused::Unreadable(unreadable)) => {
                 self.fail(unreadable);
                 Ok(None)
             }

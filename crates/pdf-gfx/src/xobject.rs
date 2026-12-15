@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::limits::{self, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, access, resolve_fn};
 
@@ -599,42 +599,26 @@ impl<'o> XObject<'o> {
         // memory and its `stream_bytes`: past the one, the budget runs out; past
         // the other, the form alone is refused, as a stream past a cap. What's
         // given is charged by the run that keeps it.
-        let limit = budget.stream_limit();
-        let past = |budget: &Budget, unreadable: Option<Unreadable>| {
-            if budget.memory_remaining() <= budget.stream_bytes() {
-                Error::Budget(BudgetExhausted::Memory {
-                    used: budget.memory_used(),
-                    requested: budget.memory_remaining().saturating_add(1),
-                    limit: budget.memory_limit(),
-                })
-            } else {
-                Error::FormStream {
-                    form: id,
-                    source: unreadable.unwrap_or_else(|| {
-                        Unreadable::new(
-                            id,
-                            Why::Limit,
-                            format!("{id} R decodes past {limit} bytes"),
-                        )
-                    }),
-                }
-            }
-        };
-        let decoded = match reader.objects.decoded(id, limit) {
-            Ok(d) if d.len() > limit => return Err(past(budget, None)),
+        let decoded = match limits::decoded(&reader.objects, id, budget) {
             Ok(d) => d.into_owned(),
-            Err(unreadable) if unreadable.why == Why::Limit => {
-                return Err(past(budget, Some(unreadable)));
-            }
-            // What the file broke, the form goes without (the use rule for
-            // stream data).
-            Err(unreadable) if unreadable.goes_without() => {
+            Err(limits::Refused::Budget(exhausted)) => return Err(Error::Budget(exhausted)),
+            Err(limits::Refused::Unreadable(unreadable)) if unreadable.why == Why::Limit => {
                 return Err(Error::FormStream {
                     form: id,
                     source: unreadable,
                 });
             }
-            Err(unreadable) => return Err(Error::Unreadable(unreadable)),
+            // What the file broke, the form goes without (the use rule for
+            // stream data).
+            Err(limits::Refused::Unreadable(unreadable)) if unreadable.goes_without() => {
+                return Err(Error::FormStream {
+                    form: id,
+                    source: unreadable,
+                });
+            }
+            Err(limits::Refused::Unreadable(unreadable)) => {
+                return Err(Error::Unreadable(unreadable));
+            }
         };
 
         // The interpreter follows PDFium throughout, so the header is read by

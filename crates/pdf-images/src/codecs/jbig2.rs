@@ -6,13 +6,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_jbig2::{DecodeSettings, File, Globals, Page};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Budget;
-use pdf_objects::{Data, Dict, Resolve, Rules, Streams, Why};
+use pdf_objects::limits::{self, Budget};
+use pdf_objects::{Data, Dict, Resolve, Rules, Streams};
 
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::header::{ImageCodec, Reading, check_dimensions};
-use crate::limits::{charge, fits, past_stream};
+use crate::limits::{charge, fits, refused};
 use crate::samples::SampleData;
 
 const JBIG2_FILE_HEADER: [u8; 8] = [0x97, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -65,22 +65,12 @@ where
             if raw.as_reference().is_some() && stream_id.is_none() {
                 None
             } else if let Some(id) = stream_id {
-                // Within what's left of the budget's memory and its `stream_bytes`, past the one
-                // the budget runs out, and past the other the stream doesn't read, as a stream
-                // past a cap.
-                let limit = budget.stream_limit();
-                let globals = match objects.decoded(id, limit) {
-                    Ok(bytes) if bytes.len() > limit => return Err(past_stream(budget)),
-                    Ok(bytes) => bytes,
-                    Err(u)
-                        if u.why == Why::Limit
-                            && budget.memory_remaining() <= budget.stream_bytes() =>
-                    {
-                        return Err(past_stream(budget));
-                    }
-                    Err(u) => return Err(Error::Unreadable(u)),
-                };
-                charge(globals.len() as u64, budget)?;
+                // Within what's left of the budget's memory and its `stream_bytes`: past the one
+                // the budget runs out, and past the other the globals are one of the image's
+                // buffers past what one may come to, the image refused alone, as where its own
+                // stream is.
+                let globals = limits::decoded_charged(&objects, id, budget)
+                    .map_err(|refusal| refused(budget, refusal))?;
                 Some(globals)
             } else if let Some(stream) = raw.as_stream() {
                 match &stream.data {

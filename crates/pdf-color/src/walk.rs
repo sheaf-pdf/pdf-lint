@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, WORK_BYTES};
+use pdf_objects::limits::{self, Budget, Refused, WORK_BYTES};
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Span, Stream, Streams, Unreadable, Why};
 
 use crate::fault::Fault;
@@ -168,20 +168,24 @@ pub(crate) enum StreamDecodeErr {
     Unreadable(Unreadable),
 }
 
-/// Extracts up to `limit` decoded bytes from `stream` (using `streams.decoded` when `id` is
-/// `Some`, or borrowing raw unfiltered bytes when `id` is `None`).
+/// The decoded bytes of `stream`, up to what one stream may come to under `budget`
+/// ([`Budget::stream_limit`]): through `streams` where `id` is `Some`, more than that limit
+/// distrusted ([`limits::decoded`]), or its raw bytes, borrowed, where it's `None` and unfiltered.
+/// Past the budget's `stream_bytes` or what's left of its memory, [`StreamDecodeErr::Limit`].
 pub(crate) fn decode_stream_or_inline<'a, S: Streams + ?Sized>(
     streams: &'a S,
     stream: &'a Stream,
     id: Option<ObjectId>,
-    limit: usize,
+    budget: &Budget,
 ) -> Result<Cow<'a, [u8]>, StreamDecodeErr> {
     if let Some(id) = id {
-        match streams.decoded(id, limit) {
+        match limits::decoded(streams, id, budget) {
             Ok(bytes) => Ok(bytes),
-            Err(e) if e.why == Why::Limit => Err(StreamDecodeErr::Limit),
-            Err(e) if e.goes_without() => Err(StreamDecodeErr::Corrupt),
-            Err(e) => Err(StreamDecodeErr::Unreadable(e)),
+            // pdf-color goes without what any of the budget's limits refuses.
+            Err(Refused::Budget(_)) => Err(StreamDecodeErr::Limit),
+            Err(Refused::Unreadable(e)) if e.why == Why::Limit => Err(StreamDecodeErr::Limit),
+            Err(Refused::Unreadable(e)) if e.goes_without() => Err(StreamDecodeErr::Corrupt),
+            Err(Refused::Unreadable(e)) => Err(StreamDecodeErr::Unreadable(e)),
         }
     } else {
         if stream.dict.has(b"Filter") {
@@ -190,15 +194,14 @@ pub(crate) fn decode_stream_or_inline<'a, S: Streams + ?Sized>(
         let Some(bytes) = stream.data.bytes() else {
             return Err(StreamDecodeErr::Corrupt);
         };
-        if bytes.len() > limit {
+        if bytes.len() > budget.stream_limit() {
             return Err(StreamDecodeErr::Limit);
         }
         Ok(Cow::Borrowed(bytes))
     }
 }
 
-/// [`decode_stream_or_inline`], up to what one stream may come to under `budget`
-/// ([`Budget::stream_limit`]), its bytes charged to the budget's memory while they're held,
+/// [`decode_stream_or_inline`], its bytes charged to the budget's memory while they're held,
 /// and to its work, a unit each [`WORK_BYTES`]. The caller gives the memory back
 /// ([`Budget::release_memory`]) once it has made of them what it keeps (an ICC profile's
 /// transform, a sampled function's values, a PostScript program), which is charged apart: so
@@ -211,7 +214,7 @@ pub(crate) fn decode_held<'a, S: Streams + ?Sized>(
     id: Option<ObjectId>,
     budget: &mut Budget,
 ) -> Result<Cow<'a, [u8]>, StreamDecodeErr> {
-    let bytes = decode_stream_or_inline(streams, stream, id, budget.stream_limit())?;
+    let bytes = decode_stream_or_inline(streams, stream, id, budget)?;
     budget
         .charge_memory(bytes.len())
         .map_err(|_| StreamDecodeErr::Limit)?;
@@ -342,5 +345,34 @@ mod tests {
         let at = Place::new(Some(id(8)), None);
         assert_eq!((damaged.0, damaged.1), (None, true));
         assert_eq!(damaged.2, [(at, Fault::Damaged { id: id(9) })]);
+    }
+
+    /// A stream's data is asked for within the budget's stream limit, more
+    /// than that distrusted: what gives it giving more is past the limit,
+    /// whatever it says, and nothing is charged; within it, its bytes are
+    /// charged to the memory and the work.
+    #[test]
+    fn a_held_decode_distrusts_more_than_it_asked_for() {
+        use pdf_objects::limits::Bounds;
+
+        /// Stream 4's data, 100 bytes; any other's, a byte more than asked.
+        struct Over;
+        impl Streams for Over {
+            fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
+                match id.number {
+                    4 => Ok(Cow::Owned(vec![7; 100])),
+                    _ => Ok(Cow::Owned(vec![0; limit + 1])),
+                }
+            }
+        }
+        let streams = Over;
+        let stream = Stream::new(pdf_objects::Dict::new(), Vec::new());
+        let mut budget = Bounds::DEFAULT.with_stream_bytes(128).budget();
+        let held = decode_held(&streams, &stream, Some(ObjectId::new(4, 0)), &mut budget);
+        assert_eq!(held.ok().as_deref(), Some(&[7; 100][..]));
+        assert_eq!((budget.memory_used(), budget.work_used()), (100, 2));
+        let past = decode_held(&streams, &stream, Some(ObjectId::new(5, 0)), &mut budget);
+        assert!(matches!(past, Err(StreamDecodeErr::Limit)));
+        assert_eq!((budget.memory_used(), budget.work_used()), (100, 2));
     }
 }

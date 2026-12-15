@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 use pdf_content_streams::{Concat, FillRule, Join, Pushed, contents};
 use pdf_gfx::{BlendState, Mark, MarkProps, PageGeom, Point, Rect, Seg, TransparencyGroup};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
+use pdf_objects::limits::{self, Budget, BudgetExhausted, Refused, WORK_BYTES};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 use pdf_semantics::ocg::{OcEvent, OcState, read as read_oc_properties};
 use pdf_semantics::pages::{Inheritable, Page};
@@ -308,48 +308,22 @@ impl RenderState {
     }
 
     /// Content stream `id`, decoded within what the budget allows one stream
-    /// ([`Budget::stream_limit`]), and not charged here: the interpreter charges
+    /// ([`Budget::stream_limit`]), more than that distrusted
+    /// ([`limits::decoded`]), and not charged here: the interpreter charges
     /// the content it's given to the budget's memory while it reads it, and gives
     /// it back as it returns ([`pdf_gfx::interpret_with`]), so a glyph's or a
     /// pattern's content drawn many times is held once at a time; what the
     /// render's caches keep of it they charge. A stream past the budget's
     /// `stream_bytes` is refused alone ([`Why::Limit`], as
-    /// [`Streams::decoded`] says); one past what's left of its memory is
-    /// [`Error::Budget`] ([`RenderState::past`]). Any other refusal is
-    /// `decoded`'s.
+    /// [`Streams::decoded`] says, or the family's words where it gave more);
+    /// one past what's left of its memory is [`Error::Budget`]. Any other
+    /// refusal is `decoded`'s.
     pub(crate) fn decoded_content<'s, O: Streams>(
         &self,
         objects: &'s O,
         id: ObjectId,
     ) -> Result<std::borrow::Cow<'s, [u8]>, Decoded> {
-        let limit = self.budget.stream_limit();
-        match objects.decoded(id, limit) {
-            Ok(bytes) if bytes.len() > limit => Err(self.past(id, None)),
-            Ok(bytes) => Ok(bytes),
-            Err(u) if u.why == Why::Limit => Err(self.past(id, Some(u))),
-            Err(u) => Err(Decoded::Unreadable(u)),
-        }
-    }
-
-    /// Why stream `id`, asked for within what the budget allows one stream
-    /// ([`Budget::stream_limit`]), wasn't given whole: where what's left of the
-    /// budget's memory was the lesser, or as much, its running out, at least a
-    /// byte more than that asked for; else the stream past the budget's
-    /// `stream_bytes` alone ([`Why::Limit`]), as `unreadable` says, or in the
-    /// render's own words where none's given.
-    pub(crate) fn past(&self, id: ObjectId, unreadable: Option<Unreadable>) -> Decoded {
-        let room = self.budget.memory_remaining();
-        if room <= self.budget.stream_bytes() {
-            return Decoded::Budget(Error::Budget(BudgetExhausted::Memory {
-                used: self.budget.memory_used(),
-                requested: room.saturating_add(1),
-                limit: self.budget.memory_limit(),
-            }));
-        }
-        Decoded::Unreadable(unreadable.unwrap_or_else(|| {
-            let limit = self.budget.stream_bytes();
-            Unreadable::new(id, Why::Limit, format!("{id} R decodes past {limit} bytes"))
-        }))
+        limits::decoded(objects, id, &self.budget).map_err(Decoded::from)
     }
 
     /// Stream `id`'s data, decoded as [`RenderState::decoded_content`] decodes
@@ -436,6 +410,15 @@ impl From<Decoded> for Error {
         match decoded {
             Decoded::Budget(err) => err,
             Decoded::Unreadable(u) => Error::Unreadable(u),
+        }
+    }
+}
+
+impl From<Refused> for Decoded {
+    fn from(refused: Refused) -> Decoded {
+        match refused {
+            Refused::Budget(exhausted) => Decoded::Budget(Error::Budget(exhausted)),
+            Refused::Unreadable(u) => Decoded::Unreadable(u),
         }
     }
 }
@@ -1073,7 +1056,7 @@ where
             Err(_) => {
                 let words = format!("{id} R takes the page's content past {cap} bytes");
                 let past = Unreadable::new(id, Why::Limit, words);
-                return Err(state.past(id, Some(past)).into());
+                return Err(Decoded::from(Refused::past(&state.budget, id, Some(past))).into());
             }
         }
     }

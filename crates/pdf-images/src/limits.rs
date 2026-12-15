@@ -8,7 +8,8 @@
 //! which the budget runs out ([`Error::Budget`]). What a codec will make is checked to fit before
 //! it's decoded, and charged as it's made.
 
-use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::Why;
+use pdf_objects::limits::{Budget, BudgetExhausted, Refused};
 
 use crate::error::Error;
 
@@ -26,13 +27,28 @@ pub(crate) fn past(budget: &Budget, bytes: u64) -> Error {
     }
 }
 
-/// What a stream asked for within the budget's [`Budget::stream_limit`] and found longer is
-/// past: what's left of its memory where that's the less, else its `stream_bytes`.
+/// What an item asked for within the budget's [`Budget::stream_limit`] and found longer is past:
+/// what's left of its memory where that's the less, or as much ([`Budget::past_memory`]), else its
+/// `stream_bytes`, a byte more than which it's taken to come to.
 pub(crate) fn past_stream(budget: &Budget) -> Error {
-    if budget.memory_remaining() <= budget.stream_bytes() {
-        past(budget, (budget.memory_remaining() as u64).saturating_add(1))
-    } else {
-        past(budget, (budget.stream_bytes() as u64).saturating_add(1))
+    match budget.past_memory() {
+        Some(exhausted) => Error::Budget(exhausted),
+        None => past(budget, (budget.stream_bytes() as u64).saturating_add(1)),
+    }
+}
+
+/// What a stream of the image's, asked for within the budget's [`Budget::stream_limit`]
+/// ([`limits::decoded`](pdf_objects::limits::decoded)), refused is to the image: past the budget's
+/// `stream_bytes` ([`Why::Limit`]), one of its buffers past what one may come to, the image
+/// refused alone ([`Error::TooLarge`]); past what's left of its memory, the budget's running out;
+/// for any other reason, the reader's, the image's [`Error::Unreadable`].
+pub(crate) fn refused(budget: &Budget, refused: Refused) -> Error {
+    match refused {
+        Refused::Budget(exhausted) => Error::Budget(exhausted),
+        Refused::Unreadable(unreadable) if unreadable.why == Why::Limit => {
+            past(budget, (budget.stream_bytes() as u64).saturating_add(1))
+        }
+        Refused::Unreadable(unreadable) => Error::Unreadable(unreadable),
     }
 }
 

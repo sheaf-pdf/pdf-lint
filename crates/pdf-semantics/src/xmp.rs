@@ -33,7 +33,7 @@ use std::fmt::Write as _;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, quote, quote_max};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{self, Budget, Refused};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, ObjectId, Resolve, Streams, Unreadable, Why};
 use quick_xml::NsReader;
@@ -891,23 +891,22 @@ pub(crate) fn read_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Si
 
 /// The data of the packet in stream `id`, asked of `objects` under
 /// `budget`'s [`stream_limit`](Budget::stream_limit) and charged to its
-/// memory, which the caller gives back once it's read; or why it isn't
-/// given: [`XmpWhy::TooLong`] past the limit, [`XmpWhy::Unreadable`] where
-/// it doesn't read.
+/// memory ([`limits::decoded_charged`]), which the caller gives back once
+/// it's read; or why it isn't given: [`XmpWhy::TooLong`] past the limit,
+/// the budget's `stream_bytes` or what's left of its memory, as that arm
+/// says, [`XmpWhy::Unreadable`] where it doesn't read.
 pub(crate) fn packet<'a, 'o, O: Resolve<'o> + Streams>(
     objects: &'a O,
     id: ObjectId,
     budget: &mut Budget,
 ) -> Result<Cow<'a, [u8]>, XmpWhy> {
-    let limit = budget.stream_limit();
-    match objects.decoded(id, limit) {
-        // What gave it is distrusted: past the cap is past it.
-        Ok(data) if data.len() > limit || budget.charge_memory(data.len()).is_err() => {
+    match limits::decoded_charged(objects, id, budget) {
+        Ok(data) => Ok(data),
+        Err(Refused::Budget(_)) => Err(XmpWhy::TooLong),
+        Err(Refused::Unreadable(unreadable)) if unreadable.why == Why::Limit => {
             Err(XmpWhy::TooLong)
         }
-        Ok(data) => Ok(data),
-        Err(unreadable) if unreadable.why == Why::Limit => Err(XmpWhy::TooLong),
-        Err(unreadable) => Err(XmpWhy::Unreadable(unreadable)),
+        Err(Refused::Unreadable(unreadable)) => Err(XmpWhy::Unreadable(unreadable)),
     }
 }
 

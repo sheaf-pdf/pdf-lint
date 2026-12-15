@@ -916,7 +916,8 @@ impl<'o> Lookup<'o> {
     /// # Errors
     ///
     /// Returns [`LookupError::Locked`] for an un-decrypted string, [`LookupError::Limit`] if the
-    /// byte length exceeds `limit`, or [`LookupError::Unreadable`] for any error from
+    /// byte length exceeds `limit` (what `streams` give past it, whatever they say), or
+    /// [`LookupError::Unreadable`] for any error from
     /// `streams.decoded` but [`Why::Damaged`](pdf_objects::Why::Damaged) and
     /// [`Why::Limit`](pdf_objects::Why::Limit).
     pub fn bytes<'a, S: Streams + ?Sized>(
@@ -937,6 +938,8 @@ impl<'o> Lookup<'o> {
             Lookup::String(Str::Encrypted(_)) => Err(LookupError::Locked),
             Lookup::Stream { id: Some(id), .. } => {
                 match streams.decoded(*id, limit).map_err(Unreadable::triage) {
+                    // What gave it is distrusted: past the limit is past it.
+                    Ok(data) if data.len() > limit => Err(LookupError::Limit),
                     Ok(data) => Ok(Some(data)),
                     Err(Triage::Damaged(_)) => Ok(None),
                     Err(Triage::Limit(_)) => Err(LookupError::Limit),

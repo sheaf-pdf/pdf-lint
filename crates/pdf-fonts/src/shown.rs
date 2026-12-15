@@ -9,12 +9,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_content_streams::{Concat, FORM_DEPTH, Join, Operand, Operator, Pushed, ResCx};
-use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::limits::{Budget, BudgetExhausted, Refused};
 use pdf_objects::object::Stream;
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams, Unreadable};
 
 use crate::fonts::{FontId, FontScope, Fonts};
-use crate::limits::{Caps, past};
+use crate::limits::Caps;
 use crate::phases::phase;
 use crate::reader::{Reader, dict_of};
 use crate::{Error, Font};
@@ -883,7 +883,12 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             Err(Pushed::Decode(unreadable)) => return Err(unreadable.into()),
             // Past the room, which is the budget's stream limit; and any other refusal,
             // which leaves the form unread as that does.
-            Err(_) => return Err(past(self.budget, id, None)),
+            Err(_) => {
+                return Err(match Refused::past(self.budget, id, None) {
+                    Refused::Budget(exhausted) => Error::Budget(exhausted),
+                    Refused::Unreadable(past) => Error::Unreadable(past),
+                });
+            }
         }
         let content = join.finish();
         // Held while the walk lasts, charged once however often it's drawn.
