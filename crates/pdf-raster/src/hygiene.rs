@@ -99,6 +99,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
             height: 1,
         },
         Fault::SkippedStream,
+        Fault::SkippedWidget,
         Fault::DenseDash,
         Fault::UnsupportedBlendMode,
         Fault::ApproximatedGroup,

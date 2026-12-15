@@ -16,6 +16,8 @@ forms-direct-field	forms	forms-direct-field.pdf
 forms-fields-by-reference	forms	forms-fields-by-reference.pdf
 forms-real-flags	forms	forms-real-flags.pdf
 forms-value-not-a-string	forms	forms-value-not-a-string.pdf
+forms-value-stream	forms	forms-value-stream.pdf
+forms-value-stream-not-decoded	forms	forms-value-stream-not-decoded.pdf
 forms-value-dangling	forms	forms-value-dangling.pdf
 forms-value-null	forms	forms-value-null.pdf
 forms-value-null-by-reference	forms	forms-value-null-by-reference.pdf

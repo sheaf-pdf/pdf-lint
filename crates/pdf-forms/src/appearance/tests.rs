@@ -1740,6 +1740,90 @@ fn a_widget_s_bad_default_appearance_is_told_once_with_its_operator_and_offset()
     );
 }
 
+/// A text stream's value whose data doesn't decode is no text, told, where the file broke it
+/// (damaged, or through a filter the reader doesn't take), as an object the file damaged is:
+/// the widget's appearance is made with no value. Any other reason is the caller's
+/// ([`Unmade::Unreadable`]), and so, alone, is one past the budget's `stream_bytes`.
+#[test]
+fn a_value_streams_data_that_doesnt_decode_is_no_text_only_where_the_file_broke_it() {
+    let rect = vec![
+        Object::from(0),
+        Object::from(0),
+        Object::from(100),
+        Object::from(20),
+    ];
+    let mut objects = Objects::new();
+    objects.insert(
+        id(5),
+        Object::from(dict! {
+            "T" => Object::text("f"),
+            "FT" => Object::name("Tx"),
+            "V" => Object::from(id(6)),
+            "DA" => Object::text("/Helv 10 Tf 0 g"),
+            "Subtype" => Object::name("Widget"),
+            "Rect" => rect,
+        }),
+    );
+    objects.insert(
+        id(6),
+        Object::from(Stream::new(
+            dict! { "Filter" => Object::name("NoSuchDecode") },
+            b"v".to_vec(),
+        )),
+    );
+    objects.insert(
+        id(1),
+        Object::from(dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(id(5))] } }),
+    );
+    let catalog = objects[&id(1)].as_dict().unwrap();
+    let whys = [
+        Why::Damaged,
+        Why::Filter,
+        Why::Limit,
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+        Why::Detached,
+    ];
+    for why in whys {
+        let failing = WithStreams::new(&objects, move |id: ObjectId, _: usize| {
+            Err::<Vec<u8>, _>(Unreadable::new(id, why, "probe"))
+        });
+        let form = Form::read(failing, catalog, Rules::Iso, &mut Budget::default())
+            .unwrap()
+            .unwrap();
+        let field = &form.fields()[0];
+        let mut told = Vec::new();
+        let read = widget_text(
+            failing,
+            field,
+            &field.widgets()[0],
+            Rules::Iso,
+            None,
+            &mut Budget::default(),
+            &mut told,
+        );
+        let at = Place::new(Some(id(5)), None);
+        match why {
+            Why::Damaged => {
+                assert_eq!(read.unwrap().field().text, "");
+                assert_eq!(told, [(at, Fault::DamagedObject(id(6)))]);
+            }
+            Why::Filter => {
+                assert_eq!(read.unwrap().field().text, "");
+                assert_eq!(told, [(at, Fault::Undecoded(id(6)))]);
+            }
+            _ => {
+                let Err(Unmade::Unreadable(unreadable)) = read else {
+                    panic!("{why:?}: {read:?}");
+                };
+                assert_eq!((unreadable.id, unreadable.why), (id(6), why));
+            }
+        }
+    }
+}
+
 /// The convenience reads the widget's own `/DA` else the field's, parses it
 /// once and tells its departures once, in the object it was read from; a
 /// text stream's value is its text, any other value none, told; a field

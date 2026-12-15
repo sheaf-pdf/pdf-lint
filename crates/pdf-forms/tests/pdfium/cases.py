@@ -249,6 +249,31 @@ def cases():
             6: merged(b"number", b"/FT /Tx /V 12", 1),
         },
     )
+    # A text stream's /V, through no filter and through one every reader
+    # decodes; and through one no reader takes, and an image's, neither of
+    # which a reader decodes as text.
+    add(
+        "forms-value-stream",
+        b"[5 0 R 6 0 R]",
+        b"[5 0 R 6 0 R]",
+        {
+            5: merged(b"none", b"/FT /Tx /V 50 0 R", 0),
+            6: merged(b"hex", b"/FT /Tx /V 51 0 R", 1),
+            50: stream(b"", b"through none"),
+            51: stream(b"/Filter /ASCIIHexDecode ", b"7468726F756768206865782E>"),
+        },
+    )
+    add(
+        "forms-value-stream-not-decoded",
+        b"[5 0 R 6 0 R]",
+        b"[5 0 R 6 0 R]",
+        {
+            5: merged(b"unknown", b"/FT /Tx /V 50 0 R", 0),
+            6: merged(b"image", b"/FT /Tx /V 51 0 R", 1),
+            50: stream(b"/Filter /NoSuchDecode ", b"through no filter"),
+            51: stream(b"/Filter /DCTDecode ", b"an image's filter"),
+        },
+    )
 
     # A kid's value that reaches nothing: a reference to no object, a null,
     # and a reference to a null, each under a parent with a value; and null

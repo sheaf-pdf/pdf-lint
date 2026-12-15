@@ -179,7 +179,9 @@ impl fmt::Debug for WidgetText<'_> {
 ///   32000-2, §12.7.5.3) decoded within what's left of `budget`, its bytes
 ///   charged to it, and read as a text string under `rules`; any other value is no text, told as
 ///   [`Fault::WrongType`] for `V` (a damaged stream as
-///   [`Fault::DamagedObject`]).
+///   [`Fault::DamagedObject`], and one through a filter the reader doesn't
+///   take as [`Fault::Undecoded`], whose data is gone without by the use
+///   rule, where PDFium reads the data before such a filter as the text).
 ///
 /// # Errors
 ///
@@ -488,8 +490,13 @@ where
             match limits::decoded_charged(&objects, *id, budget) {
                 Ok(data) => return Ok(Cow::Owned(text::decode_str(&data, rules))),
                 Err(Refused::Budget(exhausted)) => return Err(Unmade::Budget(exhausted)),
+                // Gone without where the file broke it, as stream data a
+                // reader uses is: no text, told.
                 Err(Refused::Unreadable(unreadable)) if unreadable.why == Why::Damaged => {
                     Fault::DamagedObject(*id)
+                }
+                Err(Refused::Unreadable(unreadable)) if unreadable.goes_without() => {
+                    Fault::Undecoded(*id)
                 }
                 Err(Refused::Unreadable(unreadable)) => return Err(Unmade::Unreadable(unreadable)),
             }

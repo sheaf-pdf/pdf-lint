@@ -16,6 +16,7 @@ use crate::engine::stream::render_stream_into;
 use crate::engine::{Decoded, RenderCtx, RenderState, check_cancelled, rect_to_segs};
 use crate::error::Error;
 use crate::fault::Fault;
+use crate::read;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum TransferKey {
@@ -212,7 +213,7 @@ where
         state.approximated = true;
         return Ok(None);
     }
-    let Some(group_obj) = objects.resolve(group_id)? else {
+    let Some(group_obj) = read::object(objects, group_id)? else {
         sink.fault(Place::new(Some(group_id), None), Fault::InvalidSoftMask);
         state.approximated = true;
         return Ok(None);

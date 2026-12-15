@@ -5,10 +5,11 @@
 use pdf_annots::Annot;
 use pdf_annots::{
     AppearanceMode, Appearances as AnnotAppearances, TypedAnnot, page_annots_with,
-    placement_matrix, stream_placement_matrix, synth_annot,
+    placement_matrix, synth_annot,
 };
 use pdf_content_streams::{Concat, FillRule, ResourceNeeds};
-use pdf_gfx::{BlendState, Matrix, Rect, TransparencyGroup};
+use pdf_gfx::{BlendState, FormHeader, Matrix, Rect, TransparencyGroup};
+use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::store::Stored;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
@@ -197,15 +198,25 @@ where
     if state.active_streams.contains(&stream_id) {
         return Ok(false);
     }
-    let Some((bbox, form_matrix, place)) =
-        stream_placement_matrix(objects, stream_id, annot_rect, opts.rules)?
-    else {
+    // The stream, read once by the read triage: one the file damaged is gone
+    // without, told as its data would be, and any other reason it doesn't
+    // read is the render's. It's placed by the frame it's drawn by, as
+    // `stream_placement_matrix` places it, from the object read here.
+    let mut damaged = Vec::new();
+    let read = access::resolve_with(&objects, stream_id, None, None, &mut damaged)?;
+    if !damaged.is_empty() {
+        sink.fault(Place::new(Some(stream_id), None), Fault::SkippedStream);
+        state.approximated = true;
+        return Ok(false);
+    }
+    let Some(stream) = read.and_then(Object::as_stream) else {
         return Ok(false);
     };
-    let Some(stream_obj) = objects.resolve(stream_id)? else {
+    let (form_matrix, bbox) = FormHeader::read_frame(objects, &stream.dict, opts.rules)?;
+    let Some(bbox) = bbox else {
         return Ok(false);
     };
-    let Some(stream) = stream_obj.as_stream() else {
+    let Some(place) = placement_matrix(bbox, form_matrix, annot_rect) else {
         return Ok(false);
     };
     let data = match state.decoded_content(&objects, stream_id) {
@@ -283,7 +294,7 @@ where
 {
     use pdf_forms::FieldKind;
     use pdf_forms::appearance::{
-        Unmade, choice_for_widget, push_for_widget, text_for_widget, toggle_for_widget,
+        choice_for_widget, push_for_widget, text_for_widget, toggle_for_widget,
     };
 
     let objects = ctx.objects;
@@ -305,13 +316,6 @@ where
         return Ok(false);
     };
 
-    let map_unmade = |u: Unmade| -> Result<(), Error> {
-        match u {
-            Unmade::Unreadable(unr) => Err(Error::Unreadable(unr)),
-            _ => Ok(()),
-        }
-    };
-
     let chosen_ap: Option<pdf_forms::appearance::Appearance> = match field.kind() {
         Some(FieldKind::Text) => {
             let mut fsink = FormSinkAdapter(sink);
@@ -328,7 +332,7 @@ where
             ) {
                 Ok(made) => Some(made.appearance),
                 Err(u) => {
-                    map_unmade(u)?;
+                    unmade(&u, annot.id(), &mut state.approximated, sink)?;
                     None
                 }
             }
@@ -359,7 +363,7 @@ where
                     }
                 }
                 Err(u) => {
-                    map_unmade(u)?;
+                    unmade(&u, annot.id(), &mut state.approximated, sink)?;
                     None
                 }
             }
@@ -378,7 +382,7 @@ where
             ) {
                 Ok(made) => Some(made.appearances.normal),
                 Err(u) => {
-                    map_unmade(u)?;
+                    unmade(&u, annot.id(), &mut state.approximated, sink)?;
                     None
                 }
             }
@@ -397,7 +401,7 @@ where
             ) {
                 Ok(made) => Some(made.appearance),
                 Err(u) => {
-                    map_unmade(u)?;
+                    unmade(&u, annot.id(), &mut state.approximated, sink)?;
                     None
                 }
             }
@@ -420,6 +424,44 @@ where
         state,
         sink,
     )
+}
+
+/// What the render makes of a widget's appearance that couldn't be made,
+/// the widget having none written to draw: the budget run out fails the
+/// render ([`Error::Budget`]); an object that doesn't read goes by the read
+/// triage, gone without and told where the file damaged it, the render's
+/// error ([`Error::Unreadable`]) for any other reason, as the maker gave it
+/// having gone without the stream data it uses by the use rule already (a
+/// value's text stream, a font's program); a widget with no box to draw in
+/// is nothing to draw, untold; and every other reason, one pdf-forms adds
+/// later among them, is told at the widget ([`Fault::SkippedWidget`]) and
+/// the render marked approximated whatever the sink, as the page shows
+/// nothing where the widget is.
+#[cfg(feature = "text-layout")]
+fn unmade<S: Sink<Fault> + ?Sized>(
+    unmade: &pdf_forms::appearance::Unmade,
+    widget: Option<ObjectId>,
+    approximated: &mut bool,
+    sink: &mut S,
+) -> Result<(), Error> {
+    use pdf_forms::appearance::Unmade;
+
+    if let Some(spent) = unmade.budget() {
+        return Err(Error::Budget(*spent));
+    }
+    if let Some(unreadable) = unmade.unreadable()
+        && unreadable.why != pdf_objects::Why::Damaged
+    {
+        return Err(Error::Unreadable(unreadable.clone()));
+    }
+    match unmade {
+        Unmade::NoBox => Ok(()),
+        _ => {
+            sink.fault(Place::new(widget, None), Fault::SkippedWidget);
+            *approximated = true;
+            Ok(())
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -476,4 +518,107 @@ where
     canvas.pop_clip(state);
     let _ = run_res?;
     Ok(true)
+}
+
+#[cfg(all(test, feature = "text-layout"))]
+mod tests {
+    use pdf_forms::appearance::Unmade;
+    use pdf_objects::limits::Bounds;
+    use pdf_objects::{ObjectId, Unreadable, Why};
+
+    use super::*;
+
+    /// Each reason an appearance isn't made, as the render takes it: the budget's, whichever
+    /// crate's arm holds it, fails the render; an object that doesn't read fails it but where
+    /// the file damaged it, gone without, told and approximated (a filter the reader doesn't
+    /// take, which a maker gives only for an object it read, fails it, as the read triage
+    /// has it); a widget with no box is nothing, untold; and every other reason is told at the
+    /// widget, and approximated whatever the sink.
+    #[test]
+    fn an_unmade_appearance_fails_on_the_budget_and_by_the_read_triage_and_is_told_else() {
+        let widget = Some(ObjectId::new(4, 0));
+        let spent = Bounds::DEFAULT
+            .with_work(8)
+            .budget()
+            .charge_work(9)
+            .unwrap_err();
+        let unreadable = |why| Unreadable::new(ObjectId::new(7, 0), why, "probe");
+        let budgets = [
+            Unmade::Budget(spent),
+            Unmade::Annots(pdf_annots::Error::Budget(spent)),
+            Unmade::Fonts(pdf_fonts::Error::Budget(spent)),
+        ];
+        for made in &budgets {
+            let (mut approximated, mut told) = (false, Vec::new());
+            let routed = unmade(made, widget, &mut approximated, &mut told);
+            assert!(
+                matches!(routed, Err(Error::Budget(s)) if s == spent),
+                "{made:?}"
+            );
+            assert!(!approximated && told.is_empty(), "{made:?}");
+        }
+        let whys = [
+            Why::Damaged,
+            Why::Limit,
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+            Why::Filter,
+            Why::Detached,
+        ];
+        for why in whys {
+            for made in [
+                Unmade::Unreadable(unreadable(why)),
+                Unmade::Annots(pdf_annots::Error::Unreadable(unreadable(why))),
+                Unmade::Fonts(pdf_fonts::Error::Unreadable(unreadable(why))),
+            ] {
+                let (mut approximated, mut told) = (false, Vec::new());
+                let routed = unmade(&made, widget, &mut approximated, &mut told);
+                if why == Why::Damaged {
+                    assert!(routed.is_ok(), "{made:?}");
+                    assert!(approximated, "{made:?}");
+                    assert_eq!(told, [(Place::new(widget, None), Fault::SkippedWidget)]);
+                } else {
+                    assert!(
+                        matches!(&routed, Err(Error::Unreadable(u)) if *u == unreadable(why)),
+                        "{made:?}: {routed:?}"
+                    );
+                    assert!(!approximated && told.is_empty(), "{made:?}");
+                }
+            }
+        }
+        let (mut approximated, mut told) = (false, Vec::<(Place, Fault)>::new());
+        assert!(unmade(&Unmade::NoBox, widget, &mut approximated, &mut told).is_ok());
+        assert!(!approximated && told.is_empty());
+        let told_ones = [
+            Unmade::Unencodable(pdf_gfx::UnencodableChar {
+                at: 0,
+                character: 'x',
+            }),
+            Unmade::NotFinite,
+            Unmade::Limit(pdf_forms::Cap::CombCells),
+            Unmade::NotText,
+            Unmade::FontNotBindable,
+            Unmade::NotButton,
+            Unmade::Icon,
+            Unmade::NotChoice,
+            Unmade::NoCatalog(ObjectId::new(1, 0)),
+            Unmade::Annots(pdf_annots::Error::NoPage(ObjectId::new(3, 0))),
+        ];
+        for made in &told_ones {
+            for quiet in [false, true] {
+                let (mut approximated, mut told) = (false, Vec::new());
+                let routed = match quiet {
+                    true => unmade(made, widget, &mut approximated, &mut ()),
+                    false => unmade(made, widget, &mut approximated, &mut told),
+                };
+                assert!(routed.is_ok(), "{made:?}");
+                assert!(approximated, "{made:?}");
+                if !quiet {
+                    assert_eq!(told, [(Place::new(widget, None), Fault::SkippedWidget)]);
+                }
+            }
+        }
+    }
 }
