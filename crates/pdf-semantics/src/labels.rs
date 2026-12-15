@@ -14,6 +14,7 @@ use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::store::ObjectStore;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, dict};
 
 use crate::info::Len;
@@ -524,6 +525,50 @@ pub fn write(ranges: &[LabelRange]) -> Result<Dict, WriteError> {
         },
         _ => WriteError::DuplicateStartPage { start_page: 0 },
     })
+}
+
+/// Writes `ranges` as the page labels of the document whose catalog is
+/// object `catalog` in `store`: the number tree [`write()`] writes, set as
+/// the catalog's own `/PageLabels`, in place of any it had (ISO 32000-2,
+/// 12.4.2).
+///
+/// The catalog is read whole at its number by the read triage (pdf-objects'
+/// [`store::dict_at`](pdf_objects::store::dict_at)), before anything's put,
+/// and put back whole, changed.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_semantics::labels::{self, LabelRange, LabelStyle};
+/// use pdf_semantics::pdf_objects::store::{ObjectStore, Overlay};
+/// use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
+///
+/// let catalog = ObjectId::new(1, 0);
+/// let file = BTreeMap::from([(catalog, Object::from(dict! { "Type" => Object::name("Catalog") }))]);
+/// let mut store = Overlay::new(&file, 1);
+/// let roman = LabelRange::new(0, Some(LabelStyle::LowerRoman));
+/// labels::set(&mut store, catalog, &[roman]).unwrap();
+/// let written = store.lookup(catalog).unwrap().unwrap().as_dict().unwrap();
+/// assert!(written.get(b"PageLabels").and_then(Object::as_dict).is_some());
+/// ```
+///
+/// # Errors
+///
+/// With nothing put: [`Error::NoCatalog`](crate::Error::NoCatalog) where
+/// object `catalog` holds no dictionary, or one the file damaged;
+/// [`Error::Unreadable`](crate::Error::Unreadable) where it doesn't read for
+/// the caller's reason; and [`Error::LabelsWrite`](crate::Error::LabelsWrite)
+/// where [`write()`] refuses `ranges`.
+pub fn set<S: ObjectStore + ?Sized>(
+    store: &mut S,
+    catalog: ObjectId,
+    ranges: &[LabelRange],
+) -> Result<(), crate::Error> {
+    let mut object = crate::catalog_object(&*store, catalog)?;
+    let tree = write(ranges)?;
+    crate::set_in(&mut object, "PageLabels", tree);
+    store.put(catalog, object);
+    Ok(())
 }
 
 #[cfg(test)]

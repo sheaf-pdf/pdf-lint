@@ -85,7 +85,17 @@ pub enum Error {
     /// - `XmpWrite`, claims that wouldn't read back as they're given weren't
     ///   written as XMP;
     /// - `LabelsWrite` and `TreeWrite`, a `/PageLabels` table or a name
-    ///   or number tree wasn't written.
+    ///   or number tree wasn't written;
+    /// - `Unreadable`, an object a write into the document read doesn't
+    ///   read for the caller's reason: the catalog, its `/Names`, its
+    ///   embedded files' tree, its `/AF`, or the page tree's root, its
+    ///   `/Count` or its `/Kids` ([`Document::add_embedded_file`](crate::Document::add_embedded_file),
+    ///   a page added to a file's document, the catalog's writes); and
+    ///   `Budget`, the embedded files' tree's walk ran out of the call's
+    ///   budget. A catalog or a page tree those writes find none of, and
+    ///   claims refused for a packet there already, are this crate's own
+    ///   ([`Error::NoCatalog`], [`Error::NoPageTree`],
+    ///   [`Error::HasMetadata`]).
     ///
     /// Each module's error has a `From` into this arm.
     #[error(transparent)]
@@ -224,9 +234,10 @@ impl Error {
             | Error::Content(Pushed::Budget(spent))
             | Error::Gfx(pdf_gfx::Error::Budget(spent))
             | Error::Annots(pdf_annots::Error::Budget(spent))
-            | Error::Semantics(pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Budget(
-                spent,
-            )))
+            | Error::Semantics(
+                pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Budget(spent))
+                | pdf_semantics::Error::Budget(spent),
+            )
             | Error::Forms(pdf_forms::Error::Budget(spent))
             | Error::Linearize(pdf_linearize::family::Error::Plan(
                 pdf_linearize::plan::Error::Budget(spent),
@@ -257,8 +268,8 @@ impl Error {
     ///   pdf-images' and pdf-raster's `Unreadable` arms, and through
     ///   pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
     ///   pdf-forms'; pdf-semantics' page tree's, outline's, destinations'
-    ///   and actions' ([`Error::Semantics`]), and its metadata packet's
-    ///   reason where that's one; a page's stream that wasn't joined
+    ///   and actions', and its writes into a store's ([`Error::Semantics`]),
+    ///   and its metadata packet's reason where that's one; a page's stream that wasn't joined
     ///   ([`Error::Content`]); and the page tree's under
     ///   [`Error::Linearize`]. Each such arm is the `Unreadable`, its words
     ///   and its `source()`, so walking `source()` never gives it;
@@ -296,7 +307,8 @@ impl Error {
                 pdf_semantics::Error::Pages(pages::Error::Unreadable(unreadable))
                 | pdf_semantics::Error::Outlines(outlines::Error::Unreadable(unreadable))
                 | pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Unreadable(unreadable))
-                | pdf_semantics::Error::Action(pdf_semantics::action::Error::Unreadable(unreadable)),
+                | pdf_semantics::Error::Action(pdf_semantics::action::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::Unreadable(unreadable),
             )
             | Error::Forms(pdf_forms::Error::Unreadable(unreadable))
             | Error::Linearize(pdf_linearize::family::Error::Pages(pages::Error::Unreadable(
@@ -624,6 +636,10 @@ mod tests {
             ),
             ("xmp", Error::from(packet)),
             (
+                "semantics' writes",
+                Error::from(pdf_semantics::Error::Unreadable(u())),
+            ),
+            (
                 "linearize",
                 Error::from(pdf_linearize::family::Error::Pages(
                     pages::Error::Unreadable(u()),
@@ -673,6 +689,10 @@ mod tests {
             (
                 "dests",
                 Error::from(pdf_semantics::dest::Error::Budget(spent)),
+            ),
+            (
+                "semantics' writes",
+                Error::from(pdf_semantics::Error::Budget(spent)),
             ),
             ("forms", Error::from(pdf_forms::Error::Budget(spent))),
             (

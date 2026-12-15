@@ -32,6 +32,12 @@
 //!   [`ocg`], [`viewer`]):** Format `/PageLabels` ranges, inspect and construct `/EmbeddedFiles`
 //!   and `/AF` associated files, evaluate `/OCProperties` (`/OCG` and `/OCMD`) layer visibility,
 //!   and read or write `/ViewerPreferences` and catalog display properties.
+//! - **Writes into a store ([`files::NewEmbeddedFile::apply`], [`pages::append`],
+//!   [`xmp::claim`], [`xmp::set_metadata`], [`outlines::set`], [`labels::set`],
+//!   [`viewer::set`]):** Add an embedded file, pages, or the catalog's metadata, outline, page
+//!   labels and view to a document held in a `pdf-objects` `ObjectStore`, given its catalog's
+//!   number: what's changed is read by the read triage before anything's put, and put back
+//!   whole, so a write that fails has put nothing ([`Error`]).
 //!
 //! Spec departures are reported as [`Fault`]s to a [`Sink`] (skipped
 //! when `()` is passed). All walks stop at the crate's constants ([`TREE_DEPTH`], [`PAGE_DEPTH`],
@@ -121,8 +127,9 @@ use std::borrow::Cow;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::HOPS;
+use pdf_objects::limits::{BudgetExhausted, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::store::{self, ObjectStore};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Why, text};
 
 pub mod action;
@@ -164,6 +171,22 @@ pub mod xmp;
 /// module, a read's by the module's name and a write's by that and `Write`.
 /// Each module's own calls still return its own error; this is where a
 /// crate that calls several keeps them, under one arm of its own.
+///
+/// The writes into an object store (pdf-objects' `ObjectStore`), each of
+/// which reads the catalog at the number it's given and calls the writers
+/// of a module or two, return it too: an embedded file
+/// ([`files::NewEmbeddedFile::apply`]), pages appended to a page tree
+/// ([`pages::append`]), and the catalog's metadata, outline, page labels
+/// and view ([`xmp::claim`], [`xmp::set_metadata`], [`outlines::set`],
+/// [`labels::set`], [`viewer::set`]). Beside the arms of the writers they
+/// call, they have their own: a catalog that's none
+/// ([`NoCatalog`](Error::NoCatalog)), a metadata stream claims would
+/// replace ([`HasMetadata`](Error::HasMetadata)), a page tree a page can't
+/// be added to ([`NoPageTree`](Error::NoPageTree)), an object read that
+/// doesn't read for the caller's reason
+/// ([`Unreadable`](Error::Unreadable)), and a tree's walk stopped short,
+/// past the budget ([`Budget`](Error::Budget)) or its depth
+/// ([`TreeTooDeep`](Error::TreeTooDeep)).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -201,6 +224,45 @@ pub enum Error {
     /// An action chain didn't read ([`action::Error`]).
     #[error(transparent)]
     Action(#[from] action::Error),
+    /// The object a write into a store was given as the document's catalog
+    /// holds no dictionary, or none that reads: none at that number, another
+    /// kind of object (a reference to the catalog among them, as the target
+    /// is the dictionary's own object), or one the file damaged.
+    #[error("{0} R is no catalog's dictionary")]
+    NoCatalog(ObjectId),
+    /// Claims written into a document whose catalog names a metadata stream
+    /// already, whose packet the claims' alone would replace, and what else
+    /// it says be lost ([`xmp::claim`]).
+    #[error("the catalog names a metadata stream already, which the claims alone would replace")]
+    HasMetadata,
+    /// Pages appended to a page tree whose catalog's `/Pages` names no node
+    /// a page can be added under ([`pages::append`]): none by reference, a
+    /// page, or one whose `/Count` isn't an integer, or can't count the
+    /// pages added within 64 bits, or whose `/Kids` isn't an array.
+    #[error("the catalog's /Pages names no page tree node a page can be added under")]
+    NoPageTree,
+    /// An object a write into a store read doesn't read for the caller's
+    /// reason ([`Unreadable::triage`]): the catalog, what it names that the
+    /// write changes, or a node of the tree it writes anew. Past a limit or
+    /// a cap, behind a password, through a filter not taken, or whose
+    /// source didn't give its bytes, it's never read as none.
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
+    /// The walk of the embedded files' name tree ran out of the call's
+    /// budget, a unit a node ([`files::NewEmbeddedFile::apply`]), so the
+    /// tree isn't written anew from what was read of it.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
+    /// The embedded files' name tree is deeper than a tree is read
+    /// ([`TREE_DEPTH`]), so it isn't written anew from what was read of it,
+    /// which would lose the files below ([`files::NewEmbeddedFile::apply`]).
+    #[error(
+        "the name tree is deeper than {cap} levels, past which it isn't read, so it isn't written again"
+    )]
+    TreeTooDeep {
+        /// The cap.
+        cap: usize,
+    },
 }
 
 impl From<xmp::Error> for Error {
@@ -552,11 +614,154 @@ pub fn catalog<'o, R: Resolve<'o>>(
     Ok(root.and_then(|root| root.object.as_dict()))
 }
 
+/// Object `catalog` of `store`, read whole by the read triage (pdf-objects'
+/// [`store::dict_at`]), a copy for a write into the store to change and put
+/// back: [`Error::NoCatalog`] where it holds no dictionary, or one the file
+/// damaged, and [`Error::Unreadable`] where it doesn't read for the caller's
+/// reason.
+pub(crate) fn catalog_object<S: ObjectStore + ?Sized>(
+    store: &S,
+    catalog: ObjectId,
+) -> Result<Object, Error> {
+    match store::dict_at(store, catalog)? {
+        Some((object, _)) => Ok(object.clone()),
+        None => Err(Error::NoCatalog(catalog)),
+    }
+}
+
+/// `value` set under `key` in `object`'s dictionary, its own or its
+/// stream's, where it holds one.
+pub(crate) fn set_in(object: &mut Object, key: &str, value: impl Into<Object>) {
+    if let Some(dict) = object.as_dict_mut() {
+        dict.set(key, value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use pdf_objects::{ObjectId, Unreadable, Why, chain};
+    use std::collections::BTreeMap;
+
+    use pdf_objects::store::{ObjectStore, Overlay};
+    use pdf_objects::{Object, ObjectId, Resolve, Unreadable, Why, chain, dict};
 
     use super::{Error, Fault, action, dest, outlines, pages, xmp};
+
+    /// A resolver that holds what a map does, and says why for each object
+    /// it lists that doesn't read.
+    pub(crate) struct Unreads {
+        pub(crate) objects: BTreeMap<ObjectId, Object>,
+        pub(crate) unread: BTreeMap<ObjectId, Why>,
+    }
+
+    impl<'m> Resolve<'m> for &'m Unreads {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+            match self.unread.get(&id) {
+                Some(&why) => Err(Unreadable::new(id, why, format!("{id} R doesn't read"))),
+                None => Ok(self.objects.get(&id)),
+            }
+        }
+    }
+
+    pub(crate) fn id(n: u32) -> ObjectId {
+        ObjectId::new(n, 0)
+    }
+
+    /// Each write into a store reads the catalog at the number it's given
+    /// whole, by the read triage, before it puts anything, and puts nothing
+    /// where it fails: one that doesn't read for the caller's reason is its
+    /// `Unreadable`; one the file damaged, none, another kind of object or
+    /// a reference to the catalog is no catalog. Where it reads, each puts
+    /// the catalog back changed at its own number, or for a page, the page
+    /// tree's root.
+    #[test]
+    fn each_store_write_reads_the_catalog_by_the_triage_and_puts_nothing_where_it_fails() {
+        use super::files::NewEmbeddedFile;
+        use super::labels::{self, LabelRange};
+        use super::viewer::{self, CatalogView};
+        use pdf_objects::limits::Budget;
+
+        type Write = fn(&mut dyn ObjectStore, ObjectId) -> Result<(), Error>;
+        let writes: [(&str, Write); 7] = [
+            ("embedded file", |store, catalog| {
+                let spec = NewEmbeddedFile::new("a.txt", 0);
+                let budget = &mut Budget::default();
+                spec.apply(store, catalog, b"a".to_vec(), budget)
+                    .map(|_| ())
+            }),
+            ("append", |store, catalog| {
+                let page = dict! { "Type" => Object::name("Page") };
+                pages::append(store, catalog, vec![page]).map(|_| ())
+            }),
+            ("claim", |store, catalog| {
+                let claims = xmp::Claims {
+                    pdfua_part: Some("1".into()),
+                    ..xmp::Claims::default()
+                };
+                xmp::claim(store, catalog, &claims).map(|_| ())
+            }),
+            ("metadata", |store, catalog| {
+                xmp::set_metadata(store, catalog, &xmp::Metadata::default()).map(|_| ())
+            }),
+            ("outlines", |store, catalog| {
+                let items = [outlines::OutlineNode::new("One")];
+                outlines::set(store, catalog, &items).map(|_| ())
+            }),
+            ("labels", |store, catalog| {
+                labels::set(store, catalog, &[LabelRange::new(0, None)])
+            }),
+            ("view", |store, catalog| {
+                let view = CatalogView {
+                    lang: Some("en".into()),
+                    ..CatalogView::default()
+                };
+                viewer::set(store, catalog, &view)
+            }),
+        ];
+        let tree =
+            dict! { "Type" => Object::name("Pages"), "Kids" => Vec::<Object>::new(), "Count" => 0 };
+        let objects = BTreeMap::from([
+            (
+                id(1),
+                Object::from(dict! { "Type" => Object::name("Catalog"), "Pages" => id(3) }),
+            ),
+            (id(2), Object::from(id(1))),
+            (id(3), Object::from(tree)),
+            (id(4), Object::from(4)),
+        ]);
+        let unread = BTreeMap::from([
+            (id(5), Why::Locked),
+            (id(6), Why::Bounds),
+            (id(7), Why::Damaged),
+        ]);
+        let file = Unreads { objects, unread };
+        for (name, write) in writes {
+            for (at, why) in [(5, Why::Locked), (6, Why::Bounds)] {
+                let mut store = Overlay::new(&file, 9);
+                let refused = write(&mut store, id(at)).unwrap_err();
+                let Error::Unreadable(unreadable) = &refused else {
+                    panic!("{name}, {why:?}: {refused:?}");
+                };
+                assert_eq!((unreadable.id, unreadable.why), (id(at), why), "{name}");
+                assert!(store.into_puts().is_empty(), "{name}, {why:?}: nothing put");
+            }
+            // Damaged, absent, an integer, and a reference to the catalog.
+            for at in [7, 8, 4, 2] {
+                let mut store = Overlay::new(&file, 9);
+                let refused = write(&mut store, id(at));
+                assert_eq!(refused, Err(Error::NoCatalog(id(at))), "{name}, {at}");
+                assert!(store.into_puts().is_empty(), "{name}, {at}: nothing put");
+            }
+            // The catalog put back changed, or for a page, the tree's root.
+            let changed = if name == "append" { id(3) } else { id(1) };
+            let mut store = Overlay::new(&file, 9);
+            write(&mut store, id(1)).unwrap();
+            assert!(
+                store.lookup(changed).unwrap() != file.objects.get(&changed),
+                "{name}"
+            );
+            assert!(store.into_puts().contains_key(&changed), "{name}");
+        }
+    }
 
     /// Each kind of `pdf_objects::access`' faults is told as this crate's, as
     /// the crate's one mapping of them has it: a damaged object and a loop
@@ -638,8 +843,13 @@ mod tests {
         let spaced = xmp::WriteError::Spaced {
             claim: "pdfaid:part",
         };
+        let spent = pdf_objects::limits::Bounds::DEFAULT
+            .with_work(0)
+            .budget()
+            .charge_work(1)
+            .unwrap_err();
         let said = |error: &dyn std::error::Error| chain(error).to_string();
-        let each: [(Error, String, &str); 10] = [
+        let each: [(Error, String, &str); 12] = [
             (
                 pages::Error::NoPages.into(),
                 said(&pages::Error::NoPages),
@@ -682,6 +892,8 @@ mod tests {
                 said(&action::Error::TooLong),
                 "Action",
             ),
+            (unread.clone().into(), said(&unread), "Unreadable"),
+            (spent.into(), said(&spent), "Budget"),
         ];
         for (error, words, arm) in &each {
             let shown = format!("{error:?}");

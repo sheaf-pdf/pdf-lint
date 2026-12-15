@@ -13,6 +13,7 @@ use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::store::ObjectStore;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, dict};
 
 use crate::info::len;
@@ -741,6 +742,49 @@ pub fn apply_catalog(catalog: &mut Dict, view: &CatalogView) {
     } else {
         catalog.remove(b"ViewerPreferences");
     }
+}
+
+/// Writes `view` onto the catalog of the document whose catalog is object
+/// `catalog` in `store`, as [`apply_catalog`] applies it to the dictionary.
+///
+/// The catalog is read whole at its number by the read triage (pdf-objects'
+/// [`store::dict_at`](pdf_objects::store::dict_at)), and put back whole,
+/// changed.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_semantics::pdf_objects::store::{ObjectStore, Overlay};
+/// use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
+/// use pdf_semantics::viewer::{self, CatalogView};
+///
+/// let catalog = ObjectId::new(1, 0);
+/// let file = BTreeMap::from([(catalog, Object::from(dict! { "Lang" => Object::text("fr") }))]);
+/// let mut store = Overlay::new(&file, 1);
+/// let mut view = CatalogView::default();
+/// view.lang = Some("en-GB".into());
+/// viewer::set(&mut store, catalog, &view).unwrap();
+/// let written = store.lookup(catalog).unwrap().unwrap().as_dict().unwrap();
+/// assert_eq!(written.get(b"Lang"), Some(&Object::text("en-GB")));
+/// ```
+///
+/// # Errors
+///
+/// With nothing put: [`Error::NoCatalog`](crate::Error::NoCatalog) where
+/// object `catalog` holds no dictionary, or one the file damaged; and
+/// [`Error::Unreadable`](crate::Error::Unreadable) where it doesn't read for
+/// the caller's reason.
+pub fn set<S: ObjectStore + ?Sized>(
+    store: &mut S,
+    catalog: ObjectId,
+    view: &CatalogView,
+) -> Result<(), crate::Error> {
+    let mut object = crate::catalog_object(&*store, catalog)?;
+    if let Some(dict) = object.as_dict_mut() {
+        apply_catalog(dict, view);
+    }
+    store.put(catalog, object);
+    Ok(())
 }
 
 #[cfg(test)]

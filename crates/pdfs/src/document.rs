@@ -980,7 +980,11 @@ impl<'p> Document<'p> {
     /// document has no page, or more than pdf-semantics' default cap on a
     /// tree; [`Error::NoCatalog`] and [`Error::NoPageTree`] where an edited
     /// one has no page tree to add a page to, or one whose `/Count` can't
-    /// count the pages added; `Error::Embed` (with `embed`) where a font
+    /// count the pages added, and [`Error::Unreadable`] or
+    /// [`Error::Semantics`], pdf-semantics'
+    /// [`Unreadable`](pdf_semantics::Error::Unreadable), where its catalog,
+    /// or its page tree's root, `/Count` or `/Kids`, doesn't read for the
+    /// caller's reason (pdf-semantics' [`pages::append`]); `Error::Embed` (with `embed`) where a font
     /// embedded in it isn't written, its program not cut to the glyphs drawn
     /// in it (pdf-fonts' `embed::write`), which it has no reason to be of a
     /// program `embed_font` took: a CFF program whose cut would hold a
@@ -1245,35 +1249,46 @@ impl<'p> Document<'p> {
 
     /// An edited document's pages written in, each a kid of its page tree's
     /// root after those it has, its `/Count` one more each, and with every
-    /// attribute a page inherits its own. A `/Count` that can't count them
-    /// all is refused before any is written in.
+    /// attribute a page inherits its own: pdf-semantics' [`pages::append`],
+    /// which finds the root and reads it by the read triage. A tree no page
+    /// can be added to, or whose catalog or root doesn't read for the
+    /// caller's reason, is refused before any page is made. A page that
+    /// isn't made leaves those made before it written in, and it and the
+    /// rest waiting; a `/Count` that can't count those made is refused with
+    /// none of them written in, all waiting.
     fn place_edited(&mut self, deflate: Deflate) -> Result<(), Error> {
         if self.added.is_empty() {
             return Ok(());
         }
-        let (root, mut count, kids) = root(&self.doc)?;
-        let added = i64::try_from(self.added.len()).ok();
-        if added.and_then(|added| count.checked_add(added)).is_none() {
-            return Err(Error::NoPageTree);
-        }
-        let node = self.doc.get_dict_mut(root).ok_or(Error::NoPageTree)?;
-        node.set("Kids", kids);
-        while let Some(added) = self.added.front() {
+        let catalog = build::catalog_at(&self.doc)?.ok_or(Error::NoCatalog)?;
+        // Whether the tree takes a page, before one's made.
+        pages::append(&mut self.doc, catalog, Vec::new()).map_err(build::semantics_error)?;
+        let mut made = Vec::new();
+        let mut failed = None;
+        for added in &self.added {
             let (doc, written) = (&mut self.doc, &mut self.written);
-            let mut page = build::page(doc, written, added.media_box, &added.writer, deflate)?;
-            page.set("Parent", root);
-            page.set("CropBox", build::rect(added.media_box));
-            page.set("Rotate", 0);
-            self.added.pop_front();
-            let page = self.doc.add(page);
-            count += 1;
-            let node = self.doc.get_dict_mut(root).ok_or(Error::NoPageTree)?;
-            if let Some(kids) = node.get_mut(b"Kids").and_then(Object::as_array_mut) {
-                kids.push(Object::from(page));
+            match build::page(doc, written, added.media_box, &added.writer, deflate) {
+                Ok(mut page) => {
+                    // Named where the page's `/Parent` is written, before
+                    // what it would inherit; the append sets it.
+                    page.set("Parent", Object::null());
+                    page.set("CropBox", build::rect(added.media_box));
+                    page.set("Rotate", 0);
+                    made.push(page);
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
             }
-            node.set("Count", count);
         }
-        Ok(())
+        let placed = made.len();
+        pages::append(&mut self.doc, catalog, made).map_err(build::semantics_error)?;
+        self.added.drain(..placed);
+        match failed {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1351,35 +1366,4 @@ const fn deflate() -> Deflate {
     deflate.backend = Backend::ZlibRs;
     deflate.level = Level::DEFAULT;
     deflate
-}
-
-/// `doc`'s page tree's root, to add a page to: its number, its `/Count` and
-/// its kids, each read through a reference where it's one. Its catalog's
-/// `/Pages` names it by reference, as a page's `/Parent` must (ISO 32000-2,
-/// 7.7.3.3), a dictionary that isn't a page, whose `/Count` is an integer and
-/// whose `/Kids`, where it has one, an array. Its `/Count` is any integer the
-/// file holds, so the pages added are counted onto it checked.
-fn root(doc: &pdf_structure::Document) -> Result<(ObjectId, i64, Vec<Object>), Error> {
-    let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
-    let named = catalog
-        .get(b"Pages")
-        .and_then(|pages| doc.dereference(pages));
-    let Some((Some(root), node)) = named else {
-        return Err(Error::NoPageTree);
-    };
-    let node = node.as_dict().ok_or(Error::NoPageTree)?;
-    if node.type_name() == Some(b"Page") {
-        return Err(Error::NoPageTree);
-    }
-    let direct = |key: &[u8]| node.get(key).and_then(|value| doc.dereference(value));
-    let count = direct(b"Count").and_then(|(_, count)| count.as_integer());
-    let count = count.ok_or(Error::NoPageTree)?;
-    let kids = match direct(b"Kids") {
-        None if !node.has(b"Kids") => Vec::new(),
-        kids => kids
-            .and_then(|(_, kids)| kids.as_array())
-            .ok_or(Error::NoPageTree)?
-            .to_vec(),
-    };
-    Ok((root, count, kids))
 }

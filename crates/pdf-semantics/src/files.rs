@@ -14,8 +14,9 @@ use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::store::{self, ObjectStore, Stored};
 use pdf_objects::{
-    Dict, Object, ObjectId, Resolve, Span, Str, Streams, Unreadable, Value, Why, dict, text,
+    Dict, Object, ObjectId, Resolve, Span, Str, Stream, Streams, Unreadable, Value, Why, dict, text,
 };
 
 use crate::date::Date;
@@ -717,6 +718,167 @@ impl NewEmbeddedFile {
     }
 }
 
+impl NewEmbeddedFile {
+    /// Writes the file into `store` and lists it in the embedded files of
+    /// the document whose catalog is object `catalog`, and gives its file
+    /// specification's number: `data` as its `/EmbeddedFile` stream and its
+    /// file specification, as [`write_embedded`] makes them (its `size`
+    /// `data`'s), each an object of its own, the stream first; the
+    /// specification under the file's name in the catalog's
+    /// `/Names /EmbeddedFiles` name tree, written anew whole
+    /// ([`write_names`]) with every file the tree listed but one of the same
+    /// name, which it replaces; and, where it has a
+    /// [`relationship`](Self::relationship), after the files the catalog's
+    /// `/AF` lists (ISO 32000-2, 7.11.4, 14.13).
+    ///
+    /// The catalog is read whole at its number, and put back whole: its
+    /// `/Names`, and its `/AF` where it has a relationship, are its own,
+    /// each a copy of the one it had where a reference named it, so a
+    /// dictionary or an array other objects name is never changed, and the
+    /// object it was in is left as it was. The tree's walk ([`names`])
+    /// spends `budget`'s work, a unit a node.
+    ///
+    /// What's read is read by the read triage, all of it before anything's
+    /// put, so a call that fails has put nothing: an object the file
+    /// damaged is none (a `/Names` or an `/AF` then a new one, a node of the
+    /// tree passed over), as is a loop of references, and a chain of
+    /// references is followed 32 deep (pdf-objects'
+    /// [`HOPS`](pdf_objects::limits::HOPS)). A tree read short, past the
+    /// budget or deeper than [`TREE_DEPTH`](crate::TREE_DEPTH), is refused,
+    /// as written again from what was read it would lose the files past
+    /// where its walk stopped. The stream is put as `data` is, uncompressed:
+    /// a store that compresses what's put does so itself.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use pdf_semantics::files::{self, AfRelationship, NewEmbeddedFile};
+    /// use pdf_semantics::pdf_objects::limits::Budget;
+    /// use pdf_semantics::pdf_objects::store::{ObjectStore, Overlay, Stored};
+    /// use pdf_semantics::pdf_objects::{Object, ObjectId, dict, pdf_tokenizer::Rules};
+    ///
+    /// let catalog = ObjectId::new(1, 0);
+    /// let file = BTreeMap::from([(catalog, Object::from(dict! { "Type" => Object::name("Catalog") }))]);
+    /// let mut store = Overlay::new(&file, 1);
+    /// let spec = NewEmbeddedFile::new("data.xml", 0).with_relationship(AfRelationship::Data);
+    /// let budget = &mut Budget::default();
+    /// let filespec = spec.apply(&mut store, catalog, b"<data/>".to_vec(), budget).unwrap();
+    /// // The stream, then its specification, which the catalog's tree and `/AF` list.
+    /// assert_eq!(filespec, ObjectId::new(3, 0));
+    /// let written = store.lookup(catalog).unwrap().unwrap().as_dict().unwrap();
+    /// assert_eq!(written.get(b"AF"), Some(&Object::from(vec![Object::from(filespec)])));
+    /// let read = files::embedded_files(Stored::new(&store), written, Rules::Iso, budget, &mut ());
+    /// assert_eq!(read.unwrap()[0].id, Some(filespec));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// With nothing put: [`Error::NoCatalog`](crate::Error::NoCatalog)
+    /// where object `catalog` holds no dictionary, or one the file damaged;
+    /// [`Error::Unreadable`](crate::Error::Unreadable) where it, or an
+    /// object on the chain of its `/Names`, of the tree or of its `/AF`,
+    /// doesn't read for the caller's reason: past a limit or a cap (a chain
+    /// of more than [`HOPS`](pdf_objects::limits::HOPS) references among
+    /// them), behind a password, through a filter not taken, or whose source
+    /// didn't give its bytes, which is never read as none;
+    /// [`Error::Budget`](crate::Error::Budget) where the tree's walk runs
+    /// out of `budget`'s work, and
+    /// [`Error::TreeTooDeep`](crate::Error::TreeTooDeep) where it's deeper
+    /// than [`TREE_DEPTH`](crate::TREE_DEPTH), so that the files it lists
+    /// past them aren't lost from the tree written; and
+    /// [`Error::TreeWrite`](crate::Error::TreeWrite) where the tree isn't
+    /// written ([`write_names`]).
+    pub fn apply<S: ObjectStore + ?Sized>(
+        &self,
+        store: &mut S,
+        catalog: ObjectId,
+        data: Vec<u8>,
+        budget: &mut Budget,
+    ) -> Result<ObjectId, crate::Error> {
+        let mut object = crate::catalog_object(&*store, catalog)?;
+        let held = |key: &[u8]| object.as_dict().and_then(|dict| dict.get(key));
+        let mut names_dict = store::copied(&*store, held(b"Names"))?.into_dict();
+        let mut entries: Vec<(Vec<u8>, Object)> = Vec::new();
+        if let Some(root) = names_dict.get(b"EmbeddedFiles") {
+            // The walk holds the budget while it reads, and gives back
+            // what's left, however it ends.
+            let mut walk = names(Stored::new(&*store), root, budget.take(), Short::default());
+            let read = walk.by_ref().try_for_each(|entry| {
+                let (key, value) = entry?;
+                entries.push((key.to_vec(), value.clone()));
+                Ok::<(), Unreadable>(())
+            });
+            let (left, short) = walk.into_parts();
+            *budget = left;
+            read?;
+            // Written again from what was read, a tree read short would
+            // lose the files past where it stopped.
+            if short.deep {
+                return Err(crate::Error::TreeTooDeep {
+                    cap: crate::TREE_DEPTH,
+                });
+            }
+            if short.spent {
+                // The walk stopped where no unit was left for a node, which
+                // asking for one says.
+                budget.charge_work(1)?;
+            }
+        }
+        // Read only where it's written, so a file without a relationship is
+        // added to a catalog whose `/AF` doesn't read.
+        let af = match self.relationship {
+            Some(_) => match held(b"AF") {
+                Some(af) => access::follow(Stored::new(&*store), af)?
+                    .and_then(|reached| reached.object.as_array())
+                    .map(<[Object]>::to_vec),
+                None => None,
+            },
+            None => None,
+        };
+
+        let mut spec = self.clone();
+        spec.size = data.len();
+        let stream_id = store.reserve();
+        let filespec = store.reserve();
+        let written = write_embedded(&spec, stream_id);
+        let key = text::encode(&spec.name);
+        entries.retain(|(held, _)| *held != key);
+        entries.push((key, Object::from(filespec)));
+        names_dict.set("EmbeddedFiles", write_names(entries)?);
+
+        let stream = Stream::new(written.stream_dict, data);
+        store.put(stream_id, Object::from(stream));
+        store.put(filespec, Object::from(written.filespec_dict));
+        crate::set_in(&mut object, "Names", names_dict);
+        if self.relationship.is_some() {
+            let mut af = af.unwrap_or_default();
+            af.push(Object::from(filespec));
+            crate::set_in(&mut object, "AF", af);
+        }
+        store.put(catalog, object);
+        Ok(filespec)
+    }
+}
+
+/// A sink that keeps where a tree's walk stopped short, and nothing else:
+/// past its depth ([`Fault::TreeTooDeep`]), or past its work
+/// ([`Fault::TreeTooManyNodes`]).
+#[derive(Default)]
+struct Short {
+    deep: bool,
+    spent: bool,
+}
+
+impl Sink<Fault> for Short {
+    fn fault(&mut self, _: Place, fault: Fault) {
+        match fault {
+            Fault::TreeTooDeep => self.deep = true,
+            Fault::TreeTooManyNodes => self.spent = true,
+            _ => {}
+        }
+    }
+}
+
 /// Constructed `/EmbeddedFile` stream dictionary and `/Filespec` dictionary.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -897,5 +1059,213 @@ mod tests {
             assert!(read.unwrap().unwrap().volatile, "{rules:?}");
             assert!(faults.is_empty(), "{faults:?}");
         }
+    }
+
+    /// An embedded file is listed in a tree written anew, beside every
+    /// file the old one listed but one of its name, and after the files
+    /// `/AF` lists: `/Names` and `/AF` set as the catalog's own, each a copy
+    /// of the one a reference named, which is left as it was. The stream
+    /// and its specification take the next numbers, the stream's put as its
+    /// data is.
+    #[test]
+    fn an_embedded_file_is_written_beside_the_ones_listed_and_the_catalog_holds_its_own() {
+        use pdf_objects::store::{ObjectStore, Overlay};
+
+        use crate::tests::{Unreads, id};
+
+        let listed = |names: Vec<Object>| dict! { "Names" => names };
+        let old = |key: &str, at: u32| [Object::text(key), Object::from(id(at))];
+        let objects = BTreeMap::from([
+            (
+                id(1),
+                Object::from(
+                    dict! { "Type" => Object::name("Catalog"), "Names" => id(3), "AF" => id(4) },
+                ),
+            ),
+            (
+                id(3),
+                Object::from(dict! { "Dests" => id(7), "EmbeddedFiles" => id(5) }),
+            ),
+            (id(4), Object::from(vec![Object::from(id(6))])),
+            (
+                id(5),
+                Object::from(listed([old("a.txt", 6), old("b.txt", 8)].concat())),
+            ),
+        ]);
+        let file = Unreads {
+            objects,
+            unread: BTreeMap::new(),
+        };
+        let mut store = Overlay::new(&file, 9);
+        let spec = NewEmbeddedFile::new("b.txt", 0).with_relationship(AfRelationship::Data);
+        let budget = &mut Budget::default();
+        let filespec = spec
+            .apply(&mut store, id(1), b"data".to_vec(), budget)
+            .unwrap();
+        assert_eq!(filespec, id(11));
+
+        let tree = write_embedded_tree([("a.txt", id(6)), ("b.txt", id(11))]).unwrap();
+        let names = dict! { "Dests" => id(7), "EmbeddedFiles" => tree };
+        let af = vec![Object::from(id(6)), Object::from(id(11))];
+        let catalog = dict! { "Type" => Object::name("Catalog"), "Names" => names, "AF" => af };
+        assert_eq!(store.lookup(id(1)), Ok(Some(&Object::from(catalog))));
+        let written = write_embedded(
+            &NewEmbeddedFile {
+                size: 4,
+                ..spec.clone()
+            },
+            id(10),
+        );
+        let stream = super::Stream::new(written.stream_dict, b"data".to_vec());
+        assert_eq!(store.lookup(id(10)), Ok(Some(&Object::from(stream))));
+        assert_eq!(
+            store.lookup(id(11)),
+            Ok(Some(&Object::from(written.filespec_dict)))
+        );
+        let puts: Vec<ObjectId> = store.into_puts().into_keys().collect();
+        assert_eq!(puts, [id(1), id(10), id(11)]);
+    }
+
+    /// What the write reads is read by the triage, all before anything's
+    /// put: a `/Names`, a node of its tree, or an `/AF` where the file has a
+    /// relationship, that doesn't read for the caller's reason is its
+    /// `Unreadable`, a walk past the budget is `Budget`, and a tree that
+    /// can't be written again is `TreeWrite`, each with nothing put; one
+    /// the file damaged is none, written over.
+    #[test]
+    fn an_embedded_file_reads_by_the_triage_before_it_puts() {
+        use pdf_objects::limits::Bounds;
+        use pdf_objects::store::Overlay;
+
+        use crate::Error;
+        use crate::tests::{Unreads, id};
+
+        let catalog =
+            |names: u32, af: u32| Object::from(dict! { "Names" => id(names), "AF" => id(af) });
+        let tree = |root: u32| Object::from(dict! { "EmbeddedFiles" => id(root) });
+        let kids = |kids: &[u32]| {
+            let kids: Vec<Object> = kids.iter().map(|&kid| Object::from(id(kid))).collect();
+            Object::from(dict! { "Kids" => kids })
+        };
+        let leaf =
+            |key: &str| Object::from(dict! { "Names" => vec![Object::text(key), Object::from(0)] });
+        let objects = BTreeMap::from([
+            (id(1), catalog(3, 4)),
+            (id(2), catalog(6, 9)),
+            (id(3), tree(5)),
+            (id(4), Object::from(Vec::<Object>::new())),
+            (id(5), kids(&[10, 11])),
+            (id(10), leaf("a")),
+            (id(11), leaf("b")),
+            (id(12), kids(&[7])),
+            (id(13), tree(12)),
+            (
+                id(14),
+                Object::from(
+                    dict! { "Names" => vec![Object::text("a"), Object::from(0), Object::text("a"), Object::from(1)] },
+                ),
+            ),
+            (id(15), tree(14)),
+            (id(16), catalog(8, 4)),
+            (id(17), catalog(13, 4)),
+            (id(18), catalog(15, 4)),
+            (id(19), catalog(3, 7)),
+            (id(20), catalog(3, 9)),
+            (id(21), catalog(22, 4)),
+            (id(22), tree(100)),
+            (id(23), catalog(24, 4)),
+            (id(24), tree(101)),
+        ]);
+        // A tree one level deeper than it's read: a chain of nodes from
+        // 100, each the only kid of the one before, down to a leaf.
+        let deepest = 100 + u32::try_from(crate::TREE_DEPTH).unwrap() + 1;
+        let mut objects = objects;
+        for node in 100..deepest {
+            objects.insert(id(node), kids(&[node + 1]));
+        }
+        objects.insert(id(deepest), leaf("deep"));
+        let unread = BTreeMap::from([
+            (id(6), Why::Locked),
+            (id(7), Why::Bounds),
+            (id(8), Why::Damaged),
+            (id(9), Why::Locked),
+        ]);
+        let file = Unreads { objects, unread };
+        let unreadable = |n: u32, why: Why| {
+            Error::Unreadable(Unreadable::new(
+                id(n),
+                why,
+                format!("{} R doesn't read", id(n)),
+            ))
+        };
+        let plain = NewEmbeddedFile::new("new", 0);
+        let related = plain.clone().with_relationship(AfRelationship::Data);
+        // Two nodes read, and a third asked for.
+        let mut two = Bounds::DEFAULT.with_work(2).budget();
+        two.charge_work(2).unwrap();
+        let spent = two.charge_work(1).unwrap_err();
+        let repeated =
+            Error::TreeWrite(super::tree::WriteError::RepeatedName { key: b"a".to_vec() });
+        for (catalog, spec, work, refused) in [
+            // A `/Names` past a password.
+            (2, &plain, None, unreadable(6, Why::Locked)),
+            // A node of the tree past the bounds.
+            (17, &plain, None, unreadable(7, Why::Bounds)),
+            // An `/AF` past a password or the bounds, where it's written.
+            (20, &related, None, unreadable(9, Why::Locked)),
+            (19, &related, None, unreadable(7, Why::Bounds)),
+            // The walk of three nodes past a budget of two.
+            (1, &plain, Some(2), Error::Budget(spent)),
+            // A key the tree holds twice.
+            (18, &plain, None, repeated),
+            // A tree deeper than it's read.
+            (
+                21,
+                &plain,
+                None,
+                Error::TreeTooDeep {
+                    cap: crate::TREE_DEPTH,
+                },
+            ),
+        ] {
+            let mut budget = work.map_or_else(Budget::default, |work| {
+                Bounds::DEFAULT.with_work(work).budget()
+            });
+            let mut store = Overlay::new(&file, 200);
+            let written = spec.apply(&mut store, id(catalog), Vec::new(), &mut budget);
+            assert_eq!(written, Err(refused.clone()), "{catalog}");
+            assert!(store.into_puts().is_empty(), "{refused:?}: nothing put");
+        }
+        // A tree as deep as it's read, from 101.
+        let mut store = Overlay::new(&file, 200);
+        assert!(
+            plain
+                .apply(&mut store, id(23), Vec::new(), &mut Budget::default())
+                .is_ok()
+        );
+        // A walk the budget holds, and an `/AF` past the bounds where the
+        // file has no relationship, which isn't read.
+        let mut budget = Bounds::DEFAULT.with_work(3).budget();
+        let mut store = Overlay::new(&file, 200);
+        assert!(
+            plain
+                .apply(&mut store, id(19), Vec::new(), &mut budget)
+                .is_ok()
+        );
+        // A `/Names` the file damaged is written over.
+        let mut store = Overlay::new(&file, 200);
+        let filespec = related
+            .apply(&mut store, id(16), Vec::new(), &mut Budget::default())
+            .unwrap();
+        let written = store.into_puts().remove(&id(16)).unwrap();
+        let names = written
+            .as_dict()
+            .unwrap()
+            .get(b"Names")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let tree = write_embedded_tree([("new", filespec)]).unwrap();
+        assert_eq!(names, &dict! { "EmbeddedFiles" => tree });
     }
 }

@@ -26,14 +26,13 @@ use pdf_objects::limits::Budget;
 use pdf_objects::object::{Data, Stream};
 use pdf_objects::store::{self, ObjectStore};
 use pdf_objects::{
-    DecodedStream, Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, dict, text,
+    DecodedStream, Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, dict,
 };
-use pdf_semantics::files::{NewEmbeddedFile, write_embedded};
+use pdf_semantics::files::NewEmbeddedFile;
 use pdf_semantics::info::{self, Info};
 use pdf_semantics::labels::{self, LabelRange};
 use pdf_semantics::outlines::{self, OutlineNode};
 use pdf_semantics::pages::{self, Inheritable, PdfBox};
-use pdf_semantics::tree::{names, write_names};
 use pdf_semantics::viewer::{self, CatalogView};
 use pdf_semantics::xmp::{self, Claims, Metadata};
 use pdf_structure::Document;
@@ -265,7 +264,8 @@ pub fn page(
 /// `/Metadata`: its number. The packet holds the claims alone, so a catalog
 /// that names a `/Metadata` already, whose packet would be replaced by it
 /// and the rest of what it says lost, is refused; a caller that means to
-/// replace it sets `/Metadata` itself.
+/// replace it calls [`set_metadata`]. pdf-semantics' [`xmp::claim`] writes
+/// it, into `doc` as it's given, so the stream isn't deflated.
 ///
 /// ```
 /// use pdfs::pdf_objects::{Object, ObjectId, dict, version::Version};
@@ -290,22 +290,13 @@ pub fn page(
 /// `/Root` names no dictionary; [`Error::HasMetadata`] where the catalog
 /// names a `/Metadata`; [`Error::Semantics`], pdf-semantics'
 /// [`XmpWrite`](pdf_semantics::Error::XmpWrite), where a claim wouldn't read
-/// back as it's given.
+/// back as it's given, and its
+/// [`Unreadable`](pdf_semantics::Error::Unreadable) where the catalog, or
+/// an object on the chain of references from `/Root`, doesn't read for the
+/// caller's reason.
 pub fn claim(doc: &mut Document, claims: &Claims) -> Result<ObjectId, Error> {
-    let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
-    if catalog.has(b"Metadata") {
-        return Err(Error::HasMetadata);
-    }
-    let packet = xmp::write(claims)?;
-    let metadata = Stream::new(
-        dict! { "Type" => Object::name("Metadata"), "Subtype" => Object::name("XML") },
-        packet.into_bytes(),
-    );
-    let id = doc.add(Object::from(metadata));
-    if let Some(catalog) = doc.catalog_mut() {
-        catalog.set("Metadata", id);
-    }
-    Ok(id)
+    let catalog = catalog_at(doc)?.ok_or(Error::NoCatalog)?;
+    xmp::claim(doc, catalog, claims).map_err(semantics_error)
 }
 
 /// Writes `info` as an indirect `/Info` dictionary in `doc` and sets `doc`'s
@@ -317,7 +308,9 @@ pub fn set_info(doc: &mut Document, info: &Info) -> ObjectId {
 }
 
 /// Writes `meta` as an unfiltered `/Type /Metadata /Subtype /XML` XMP packet
-/// stream in `doc` and sets its catalog's `/Metadata` reference to it.
+/// stream in `doc` and sets its catalog's `/Metadata` reference to it:
+/// pdf-semantics' [`xmp::set_metadata`], into `doc` as it's given, so the
+/// stream isn't deflated.
 ///
 /// Unlike [`claim`] (which writes conformance claims alone and refuses when
 /// `/Metadata` is already set), [`set_metadata`] writes the complete [`Metadata`]
@@ -325,76 +318,66 @@ pub fn set_info(doc: &mut Document, info: &Info) -> ObjectId {
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
-/// (pdf-semantics' [`XmpWrite`](pdf_semantics::Error::XmpWrite)) if a metadata
-/// value cannot be represented identically in XML 1.0.
+/// With nothing changed: [`Error::NoCatalog`] if `/Root` names no catalog,
+/// or [`Error::Semantics`] (pdf-semantics'
+/// [`XmpWrite`](pdf_semantics::Error::XmpWrite)) if a metadata value cannot
+/// be represented identically in XML 1.0, and its
+/// [`Unreadable`](pdf_semantics::Error::Unreadable) where the catalog, or an
+/// object on the chain of references from `/Root`, doesn't read for the
+/// caller's reason.
 pub fn set_metadata(doc: &mut Document, meta: &Metadata) -> Result<ObjectId, Error> {
-    if doc.catalog().is_none() {
-        return Err(Error::NoCatalog);
-    }
-    let packet = xmp::write_metadata(meta)?;
-    let stream = Stream::new(
-        dict! { "Type" => Object::name("Metadata"), "Subtype" => Object::name("XML") },
-        packet.into_bytes(),
-    );
-    let id = doc.add(Object::from(stream));
-    if let Some(catalog) = doc.catalog_mut() {
-        catalog.set("Metadata", id);
-    }
-    Ok(id)
+    let catalog = catalog_at(doc)?.ok_or(Error::NoCatalog)?;
+    xmp::set_metadata(doc, catalog, meta).map_err(semantics_error)
 }
 
 /// Writes `items` into `doc` as a doubly-linked `/Outlines` hierarchy and sets
-/// its catalog's `/Outlines` reference to the new root.
+/// its catalog's `/Outlines` reference to the new root: pdf-semantics'
+/// [`outlines::set`].
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
-/// (pdf-semantics' [`OutlinesWrite`](pdf_semantics::Error::OutlinesWrite))
-/// if `items` nest past pdf-semantics' `OUTLINE_DEPTH` or contain an invalid
-/// RGB color.
+/// With nothing changed: [`Error::NoCatalog`] if `/Root` names no catalog,
+/// or [`Error::Semantics`] (pdf-semantics'
+/// [`OutlinesWrite`](pdf_semantics::Error::OutlinesWrite)) if `items` nest
+/// past pdf-semantics' `OUTLINE_DEPTH` or contain an invalid RGB color, and
+/// its [`Unreadable`](pdf_semantics::Error::Unreadable) where the catalog,
+/// or an object on the chain of references from `/Root`, doesn't read for
+/// the caller's reason.
 pub fn set_outlines(doc: &mut Document, items: &[OutlineNode]) -> Result<ObjectId, Error> {
-    if doc.catalog().is_none() {
-        return Err(Error::NoCatalog);
-    }
-    let written = outlines::write(items, || doc.new_id())?;
-    for (id, node) in written.nodes {
-        doc.set(id, node);
-    }
-    if let Some(catalog) = doc.catalog_mut() {
-        catalog.set("Outlines", written.root);
-    }
-    Ok(written.root)
+    let catalog = catalog_at(doc)?.ok_or(Error::NoCatalog)?;
+    outlines::set(doc, catalog, items).map_err(semantics_error)
 }
 
-/// Writes `ranges` as `doc`'s catalog `/PageLabels` number tree.
+/// Writes `ranges` as `doc`'s catalog `/PageLabels` number tree:
+/// pdf-semantics' [`labels::set`].
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
-/// (pdf-semantics' [`LabelsWrite`](pdf_semantics::Error::LabelsWrite))
-/// if any range is invalid or duplicated.
+/// With nothing changed: [`Error::NoCatalog`] if `/Root` names no catalog,
+/// or [`Error::Semantics`] (pdf-semantics'
+/// [`LabelsWrite`](pdf_semantics::Error::LabelsWrite)) if any range is
+/// invalid or duplicated, and its
+/// [`Unreadable`](pdf_semantics::Error::Unreadable) where the catalog, or an
+/// object on the chain of references from `/Root`, doesn't read for the
+/// caller's reason.
 pub fn set_page_labels(doc: &mut Document, ranges: &[LabelRange]) -> Result<(), Error> {
-    if doc.catalog().is_none() {
-        return Err(Error::NoCatalog);
-    }
-    let tree = labels::write(ranges)?;
-    if let Some(catalog) = doc.catalog_mut() {
-        catalog.set("PageLabels", tree);
-    }
-    Ok(())
+    let catalog = catalog_at(doc)?.ok_or(Error::NoCatalog)?;
+    labels::set(doc, catalog, ranges).map_err(semantics_error)
 }
 
 /// Applies `view` (`/PageLayout`, `/PageMode`, `/Lang`, and `/ViewerPreferences`)
-/// onto `doc`'s catalog dictionary.
+/// onto `doc`'s catalog dictionary: pdf-semantics' [`viewer::set`].
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog.
+/// With nothing changed: [`Error::NoCatalog`] if `/Root` names no catalog,
+/// and [`Error::Semantics`], pdf-semantics'
+/// [`Unreadable`](pdf_semantics::Error::Unreadable), where the catalog, or
+/// an object on the chain of references from `/Root`, doesn't read for the
+/// caller's reason.
 pub fn set_catalog_view(doc: &mut Document, view: &CatalogView) -> Result<(), Error> {
-    let catalog = doc.catalog_mut().ok_or(Error::NoCatalog)?;
-    viewer::apply_catalog(catalog, view);
-    Ok(())
+    let catalog = catalog_at(doc)?.ok_or(Error::NoCatalog)?;
+    viewer::set(doc, catalog, view).map_err(semantics_error)
 }
 
 /// Embeds `data` into `doc` according to `spec` (deflating the `/EmbeddedFile`
@@ -402,14 +385,30 @@ pub fn set_catalog_view(doc: &mut Document, view: &CatalogView) -> Result<(), Er
 /// `/Names /EmbeddedFiles` name tree (preserving any existing entries), and—when
 /// `spec.relationship.is_some()`—appends the `/Filespec` reference to the
 /// catalog's `/AF` array. Returns the `/Filespec` [`ObjectId`]. The name
-/// tree's walk spends `budget`'s work, a unit a node.
+/// tree's walk spends `budget`'s work, a unit a node. pdf-semantics'
+/// [`NewEmbeddedFile::apply`] writes it, through a store over `doc` that
+/// deflates the stream it puts.
+///
+/// What's read of `doc` is read by the read triage
+/// ([`Unreadable::triage`]), all of it before anything's put: an object the
+/// file damaged is none, and is written over, as is a loop of references,
+/// and a chain of references is followed 32 deep (pdf-objects'
+/// [`HOPS`](pdf_objects::limits::HOPS)), a longer one an error.
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Write`] if
-/// deflating `data` fails, or [`Error::Unreadable`] / [`Error::Semantics`]
-/// (pdf-semantics' [`TreeWrite`](pdf_semantics::Error::TreeWrite)) if
-/// reading or rewriting `/Names /EmbeddedFiles` fails.
+/// With nothing changed: [`Error::NoCatalog`] if `/Root` names no catalog;
+/// [`Error::Unreadable`] where the catalog, or an object on the chain of
+/// references from `/Root`, doesn't read for the caller's reason; and
+/// [`Error::Semantics`] where pdf-semantics' write fails: its
+/// [`Unreadable`](pdf_semantics::Error::Unreadable) where the catalog's
+/// `/Names`, a node of its embedded files' tree, or its `/AF` where `spec`
+/// has a relationship, doesn't read for the caller's reason, its
+/// [`Budget`](pdf_semantics::Error::Budget) where the tree's walk runs out
+/// of `budget`, and its [`TreeWrite`](pdf_semantics::Error::TreeWrite) where
+/// the tree isn't written again. [`Error::Write`] if deflating `data` fails,
+/// with the stream's and the file specification's numbers taken and nothing
+/// at them.
 pub fn add_embedded_file(
     doc: &mut Document,
     spec: &NewEmbeddedFile,
@@ -417,64 +416,12 @@ pub fn add_embedded_file(
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<ObjectId, Error> {
-    let mut existing_entries: Vec<(Vec<u8>, Object)> = Vec::new();
-    let (mut names_dict, mut existing_af) = {
-        let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
-        let names_d = store::copied(&*doc, catalog.get(b"Names"))?.into_dict();
-        if let Some(ef_root) = names_d.get(b"EmbeddedFiles") {
-            // The walk holds the budget while it reads, and gives back
-            // what's left, however it ends.
-            let mut walk = names(&*doc, ef_root, budget.take(), ());
-            let read = walk.by_ref().try_for_each(|item| {
-                let (k, v) = item?;
-                existing_entries.push((k.to_vec(), v.clone()));
-                Ok::<(), Error>(())
-            });
-            *budget = walk.into_budget();
-            read?;
-        }
-        // Read only where it's written, so a file whose `/AF` doesn't read
-        // takes a file it doesn't list.
-        let af = match spec.relationship {
-            Some(_) => catalog.get(b"AF"),
-            None => None,
-        };
-        let af_vec = match af {
-            Some(af) => access::follow(&*doc, af)?
-                .and_then(|reached| reached.object.as_array())
-                .map(<[Object]>::to_vec),
-            None => None,
-        };
-        let af_vec = af_vec.unwrap_or_default();
-        (names_d, af_vec)
-    };
-
-    let mut actual_spec = spec.clone();
-    actual_spec.size = data.len();
-    let stream_id = doc.new_id();
-    let written = write_embedded(&actual_spec, stream_id);
-    let mut ef_stream = Stream::new(written.stream_dict, data);
-    deflated(&mut ef_stream, deflate)?;
-    doc.set(stream_id, Object::from(ef_stream));
-    let filespec_id = doc.add(written.filespec_dict);
-
-    let new_key = text::encode(&actual_spec.name);
-    existing_entries.retain(|(k, _)| *k != new_key);
-    existing_entries.push((new_key, Object::from(filespec_id)));
-    let ef_tree = write_names(existing_entries)?;
-    names_dict.set("EmbeddedFiles", ef_tree);
-
-    if actual_spec.relationship.is_some() {
-        existing_af.push(Object::from(filespec_id));
-    }
-
-    if let Some(catalog) = doc.catalog_mut() {
-        catalog.set("Names", names_dict);
-        if actual_spec.relationship.is_some() {
-            catalog.set("AF", existing_af);
-        }
-    }
-    Ok(filespec_id)
+    let catalog = catalog_at(doc)?.ok_or(Error::NoCatalog)?;
+    let mut store = Deflating::new(doc, deflate);
+    let filespec = spec.apply(&mut store, catalog, data, budget);
+    let filespec = filespec.map_err(semantics_error)?;
+    store.finish(&mut HashMap::new())?;
+    Ok(filespec)
 }
 
 /// Writes `built` into `doc` on the page whose dictionary `page_id` is, or
@@ -1180,7 +1127,7 @@ fn dict_at(doc: &Document, id: ObjectId) -> Result<Option<(ObjectId, Dict)>, Unr
 /// # Errors
 ///
 /// [`Unreadable`] where the catalog doesn't read for the caller's reason.
-fn catalog_at(doc: &Document) -> Result<Option<ObjectId>, Unreadable> {
+pub(crate) fn catalog_at(doc: &Document) -> Result<Option<ObjectId>, Unreadable> {
     let Some(root) = doc
         .trailer()
         .dict()
@@ -1207,6 +1154,19 @@ fn forms_error(error: pdf_forms::Error) -> Error {
     match error {
         pdf_forms::Error::NoCatalog(_) => Error::NoCatalog,
         error => Error::Forms(error),
+    }
+}
+
+/// pdf-semantics' error as this crate says it: a catalog that holds no
+/// dictionary is [`Error::NoCatalog`], claims that would replace a packet
+/// [`Error::HasMetadata`], a page tree a page can't be added to
+/// [`Error::NoPageTree`], and anything else [`Error::Semantics`].
+pub(crate) fn semantics_error(error: pdf_semantics::Error) -> Error {
+    match error {
+        pdf_semantics::Error::NoCatalog(_) => Error::NoCatalog,
+        pdf_semantics::Error::HasMetadata => Error::HasMetadata,
+        pdf_semantics::Error::NoPageTree => Error::NoPageTree,
+        error => Error::Semantics(error),
     }
 }
 
