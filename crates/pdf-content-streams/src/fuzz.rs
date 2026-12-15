@@ -305,8 +305,9 @@ impl<'o> Resolve<'o> for &'o File {
 impl Streams for File {
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
         match self.data.get(&id) {
+            // As a decoder that wrote up to the limit before it stopped.
             Some(Ok(data)) if data.len() > limit => {
-                Err(Unreadable::new(id, Why::Limit, "past the limit"))
+                Err(Unreadable::new(id, Why::Limit, "past the limit").with_spent(limit))
             }
             Some(Ok(data)) => Ok(Cow::Borrowed(data)),
             Some(Err(why)) => Err(Unreadable::new(id, *why, "its data doesn't read")),
@@ -501,9 +502,16 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
             stream_bytes: cap,
             ..LIMITS
         };
-        let mut join = Join::new(&limits.bounds());
-        let pushed = join.push_contents(&file, &contents, rules);
+        let (mut join, mut budget) = (Join::new(&limits.bounds()), limits.budget());
+        let pushed = join.push_contents(&file, &contents, rules, &mut budget);
         let page = join.finish();
+        // The one failure charged is the stream past the room, which ends
+        // the join: what it wrote, up to the cap, is the work spent.
+        let spent = budget.work_used();
+        match pushed {
+            Err(Pushed::TooLarge(_)) => assert!(spent <= cap.div_ceil(64) as u64, "{spent}"),
+            _ => assert_eq!(spent, 0),
+        }
         let read = match pushed {
             Ok(()) => {
                 let streams = (0..page.stream_count()).map(|i| page.stream(i).to_vec());
@@ -514,6 +522,9 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
             Err(Pushed::TooLarge(too_large)) => {
                 assert_eq!(too_large.cap, cap);
                 Contents::Capped
+            }
+            Err(Pushed::Budget(exhausted)) => {
+                unreachable!("{exhausted}: no stream fails past the limits' work")
             }
         };
         assert_eq!(

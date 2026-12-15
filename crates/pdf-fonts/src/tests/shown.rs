@@ -659,7 +659,8 @@ fn a_stream_that_does_not_decode_shows_nothing_and_is_said() {
         let page = file.add(Stream::new(dict! {}, b"/F1 9 Tf (GH) Tj".to_vec()));
         let mut join = Join::new(&Bounds::DEFAULT);
         for stream in [page, form, page] {
-            join.push_or_empty(&&file, stream).unwrap();
+            join.push_or_empty(&&file, stream, &mut Budget::default())
+                .unwrap();
         }
         let content = join.finish();
         let read = shown(

@@ -2218,17 +2218,16 @@ impl Document {
         let cap = crate::read::Bounds::DEFAULT.stream_bytes;
         let within = limit.min(cap);
         let capped = cap < limit;
+        let mut spent = 0;
         let decoded = match crate::read::filters(dict, Some(&resolve), self.rules) {
             Err(why) => Err(Error::Filters(why)),
             Ok(filters) => {
                 let flate = crate::read::Options::DEFAULT.flate;
-                match pdf_filters::decode_as(
-                    data,
-                    &filters,
-                    within,
-                    flate,
-                    filter_reading(self.rules),
-                ) {
+                let reading = filter_reading(self.rules);
+                let (given, decoded) =
+                    crate::read::decode_counted(data, &filters, within, flate, reading);
+                spent = given;
+                match decoded {
                     // Only a stream with no filters comes back longer than
                     // its limit: cut there, as a reading cuts one.
                     Ok(mut data) if data.len() > within => {
@@ -2242,7 +2241,8 @@ impl Document {
                 }
             }
         };
-        crate::read::viewed(id, decoded, capped).map_err(constant_cap)
+        let viewed = crate::read::viewed(id, decoded, capped);
+        viewed.map_err(|failed| constant_cap(failed).with_spent(spent))
     }
 
     /// Stream `id`'s in-memory `data` decoded through all leading standard filters up to the
@@ -2258,6 +2258,7 @@ impl Document {
         let cap = crate::read::Bounds::DEFAULT.stream_bytes;
         let within = limit.min(cap);
         let capped = cap < limit;
+        let mut spent = 0;
         let (decoded, tail) = match crate::read::filter_chain(dict, Some(&resolve), self.rules) {
             Err(why) => (Err(Error::Filters(why)), None),
             Ok(chain) => {
@@ -2272,19 +2273,17 @@ impl Document {
                         Ok(data.to_vec())
                     }
                 } else {
-                    pdf_filters::decode_as(
-                        data,
-                        &chain.standard,
-                        within,
-                        flate,
-                        filter_reading(self.rules),
-                    )
-                    .map_err(Error::Decode)
+                    let reading = filter_reading(self.rules);
+                    let (given, decoded) =
+                        crate::read::decode_counted(data, &chain.standard, within, flate, reading);
+                    spent = given;
+                    decoded.map_err(Error::Decode)
                 };
                 (decoded, chain.tail)
             }
         };
-        crate::read::viewed_standard(id, decoded, tail, capped).map_err(constant_cap)
+        let viewed = crate::read::viewed_standard(id, decoded, tail, capped);
+        viewed.map_err(|failed| constant_cap(failed).with_spent(spent))
     }
 }
 

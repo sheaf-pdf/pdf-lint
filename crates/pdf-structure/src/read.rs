@@ -653,6 +653,28 @@ pub fn filter_chain<'o>(
     }
 }
 
+/// `data` decoded by `filters` as pdf-filters' `decode_as` decodes it, and
+/// how many bytes the filters wrote in all
+/// ([`pdf_filters::decode_into_counted`]), which a failure says it spent
+/// ([`Unreadable::with_spent`](pdf_objects::Unreadable::with_spent)).
+pub(crate) fn decode_counted(
+    data: &[u8],
+    filters: &[Filter],
+    limit: usize,
+    backend: Backend,
+    reading: pdf_filters::Reading,
+) -> (usize, Result<Vec<u8>, pdf_filters::Error>) {
+    let mut out = Vec::new();
+    let (spent, decoded) =
+        pdf_filters::decode_into_counted(data, filters, limit, backend, reading, &mut out);
+    out.shrink_to_fit();
+    let decoded = match decoded {
+        Ok(()) => Ok(out),
+        Err(pdf_filters::Faults(faults)) => Err(pdf_filters::Error { data: out, faults }),
+    };
+    (spent, decoded)
+}
+
 /// The values of encryption dictionary `dict` that pdf-crypt's security
 /// handler opens a file by ([`pdf_crypt::Dictionary`]), as the reader
 /// reads them to open the file, so that a reader of its own opens one as

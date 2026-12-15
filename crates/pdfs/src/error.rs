@@ -182,8 +182,13 @@ impl From<Unreadable> for Error {
 }
 
 impl From<Pushed<Unreadable>> for Error {
+    /// The join's refusal, but for the budget run out, which is the
+    /// budget's own ([`Error::Budget`]).
     fn from(pushed: Pushed<Unreadable>) -> Error {
-        Error::Content(pushed)
+        match pushed {
+            Pushed::Budget(exhausted) => Error::Budget(exhausted),
+            pushed => Error::Content(pushed),
+        }
     }
 }
 
@@ -216,6 +221,7 @@ impl Error {
     pub fn budget(&self) -> Option<&BudgetExhausted> {
         match self {
             Error::Budget(spent)
+            | Error::Content(Pushed::Budget(spent))
             | Error::Gfx(pdf_gfx::Error::Budget(spent))
             | Error::Annots(pdf_annots::Error::Budget(spent))
             | Error::Semantics(pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Budget(

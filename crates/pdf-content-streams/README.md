@@ -37,13 +37,14 @@ let streams = WithStreams::new(nothing, |id: ObjectId, _limit: usize| match id.n
     5 => Ok(b"lo) Tj ET EMC Q".to_vec()),
     _ => Err(Unreadable::new(id, Why::Damaged, "no such stream")),
 });
-let mut join = Join::new(&Bounds::DEFAULT);
-join.push_from(&streams, ObjectId::new(4, 0)).unwrap();
-join.push_from(&streams, ObjectId::new(5, 0)).unwrap();
+// The call's budget, which a stream that fails to decode spends.
+let (mut join, mut budget) = (Join::new(&Bounds::DEFAULT), Budget::default());
+join.push_from(&streams, ObjectId::new(4, 0), &mut budget).unwrap();
+join.push_from(&streams, ObjectId::new(5, 0), &mut budget).unwrap();
 let page = join.finish();
 
-// Each operation, with the operands before it, spending the call's budget.
-let (res, mut budget) = (ResCx::none(), Budget::default());
+// Each operation, with the operands before it, spending the budget.
+let res = ResCx::none();
 let mut read = page.operations(&res, budget.take());
 let ops: Vec<_> = read.by_ref().collect::<Result<_, _>>().unwrap();
 budget = read.into_budget();

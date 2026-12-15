@@ -341,7 +341,8 @@ pub enum XmpWhy {
     /// It's longer than the budget's
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes): the rest
     /// isn't read, or, read through a file's streams ([`read_from`]), none of
-    /// it, as where it's longer than the budget's memory left.
+    /// it, as where it's longer than the budget's memory left, and where what
+    /// a decode of it that failed wrote is past the budget's work left.
     #[error("it's longer than is read")]
     TooLong,
     /// An element below [`XMP_DEPTH`](crate::XMP_DEPTH) levels.
@@ -894,7 +895,9 @@ pub(crate) fn read_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Si
 /// memory ([`limits::decoded_charged`]), which the caller gives back once
 /// it's read; or why it isn't given: [`XmpWhy::TooLong`] past the limit,
 /// the budget's `stream_bytes` or what's left of its memory, as that arm
-/// says, [`XmpWhy::Unreadable`] where it doesn't read.
+/// says, or where a decode that failed ran its work out, which it's charged
+/// to ([`Budget::charge_failed`]); [`XmpWhy::Unreadable`] where it doesn't
+/// read.
 pub(crate) fn packet<'a, 'o, O: Resolve<'o> + Streams>(
     objects: &'a O,
     id: ObjectId,

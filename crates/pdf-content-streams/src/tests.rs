@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use pdf_objects::limits::Bounds;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::{Form, Object, ObjectId, Resolve, Str, Unreadable, Value, Why, dict, resolve_fn};
 use pdf_tokenizer::Rules;
@@ -4018,18 +4018,19 @@ fn a_stream_given_by_a_reader_into_the_join() {
         Ok(data)
     });
     let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(20));
+    let mut budget = Budget::default();
     let id = |n| ObjectId::new(n, 0);
-    join.push_from(&streams, id(1)).unwrap();
+    join.push_from(&streams, id(1), &mut budget).unwrap();
     // A stream of no data is a stream, its space and all.
-    join.push_from(&streams, id(2)).unwrap();
+    join.push_from(&streams, id(2), &mut budget).unwrap();
     assert_eq!(join.room(), 13);
     let past = Err(Pushed::TooLarge(TooLarge { cap: 20 }));
-    assert_eq!(join.push_from(&streams, id(3)), past);
-    assert_eq!(join.push_from(&streams, id(4)), past);
-    let damaged = join.push_from(&streams, id(5));
+    assert_eq!(join.push_from(&streams, id(3), &mut budget), past);
+    assert_eq!(join.push_from(&streams, id(4), &mut budget), past);
+    let damaged = join.push_from(&streams, id(5), &mut budget);
     assert!(matches!(damaged, Err(Pushed::Decode(ref e)) if e.why == Why::Damaged));
     assert_eq!(damaged.unwrap_err().to_string(), "no stream");
-    let capped = join.push_from(&streams, id(6));
+    let capped = join.push_from(&streams, id(6), &mut budget);
     assert!(matches!(capped, Err(Pushed::Decode(e)) if e.why == Why::Capped));
     // Nothing added by any of them: each was asked for the same room.
     assert_eq!(join.room(), 13);
@@ -4037,14 +4038,68 @@ fn a_stream_given_by_a_reader_into_the_join() {
     assert_eq!(rooms, [20, 14, 13, 13, 13, 13]);
     // One that fills the room; then the space alone is past the cap, and
     // nothing is asked for.
-    join.push_from(&streams, id(7)).unwrap();
+    join.push_from(&streams, id(7), &mut budget).unwrap();
     assert_eq!(join.room(), 0);
-    assert_eq!(join.push_from(&streams, id(7)), past);
+    assert_eq!(join.push_from(&streams, id(7), &mut budget), past);
     assert_eq!(asked.borrow().len(), 7);
     let content = join.finish();
     assert_eq!(content.bytes(), b"q 0 g  QQQQQQQQQQQQQ");
     assert_eq!(content.stream_count(), 3);
     assert_eq!(content.stream(1), b"");
+}
+
+/// What a stream's failed decode wrote is charged to the work of the budget
+/// the join is given, whether the stream is gone without or refused, and
+/// nothing of a decode that gave its data; past what's left, the budget is
+/// run out, and the join asks for no more.
+#[test]
+fn a_failed_decodes_work_is_charged_by_the_join() {
+    use std::cell::Cell;
+
+    use pdf_objects::WithStreams;
+    use pdf_objects::limits::BudgetExhausted;
+
+    let asked = Cell::new(0);
+    let nothing = |_: ObjectId| None::<&Object>;
+    let streams = WithStreams::new(nothing, |id: ObjectId, _: usize| {
+        asked.set(asked.get() + 1);
+        match id.number {
+            1 => Ok(b"q Q".to_vec()),
+            // A filter wrote 640 bytes, then the next refused them.
+            2 => Err(Unreadable::new(id, Why::Damaged, "no stream").with_spent(640)),
+            3 => Err(Unreadable::new(id, Why::Limit, "past the limit").with_spent(2048)),
+            _ => Err(Unreadable::new(id, Why::Locked, "no password").with_spent(64)),
+        }
+    });
+    let mut join = Join::new(&Bounds::DEFAULT);
+    let mut budget = Bounds::DEFAULT.with_work(40).budget();
+    let id = |n| ObjectId::new(n, 0);
+    join.push_from(&streams, id(1), &mut budget).unwrap();
+    assert_eq!(budget.work_used(), 0);
+    join.push_or_empty(&streams, id(2), &mut budget).unwrap();
+    assert_eq!(budget.work_used(), 10);
+    let locked = join.push_or_empty(&streams, id(4), &mut budget);
+    assert!(matches!(locked, Err(Pushed::Decode(e)) if e.why == Why::Locked));
+    assert_eq!(budget.work_used(), 11);
+    // 32 units past the 29 left: run out, what's used kept as it was.
+    let past = BudgetExhausted::Work {
+        used: 11,
+        requested: 32,
+        limit: 40,
+    };
+    assert_eq!(
+        join.push_or_empty(&streams, id(3), &mut budget),
+        Err(Pushed::Budget(past))
+    );
+    assert_eq!((budget.work_used(), budget.failed_past()), (11, Some(past)));
+    assert_eq!(asked.get(), 4);
+    assert_eq!(
+        join.push_from(&streams, id(1), &mut budget),
+        Err(Pushed::Budget(past))
+    );
+    assert_eq!(asked.get(), 4);
+    let page = join.finish();
+    assert_eq!((page.bytes(), page.stream_count()), (&b"q Q "[..], 2));
 }
 
 /// A file's objects and its streams' data, which a page's `/Contents` are
@@ -4115,7 +4170,7 @@ impl Pages {
     ) -> Result<Vec<String>, (Pushed<Unreadable>, usize)> {
         let contents = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
         let mut join = Join::new(&Lim::DEFAULT.bounds());
-        let joined = join.push_contents(&self.0, &contents, rules);
+        let joined = join.push_contents(&self.0, &contents, rules, &mut Budget::default());
         let page = join.finish();
         match joined {
             Ok(()) => {
@@ -4161,7 +4216,7 @@ fn a_page_s_contents_joined_as_pdfium_reads_them() {
     // A stream written in place has no number to ask its data by.
     let in_place = Object::from(vec![Object::stream(dict! {}), Object::reference(3)]);
     let mut join = Join::new(&Lim::DEFAULT.bounds());
-    join.push_contents(&pages.0, &in_place, Rules::Pdfium)
+    join.push_contents(&pages.0, &in_place, Rules::Pdfium, &mut Budget::default())
         .unwrap();
     let page = join.finish();
     assert_eq!((page.bytes(), page.stream_count()), (&b" Q"[..], 2));
@@ -4198,7 +4253,7 @@ fn a_page_s_contents_that_do_not_read_for_the_reader_are_an_error() {
     }
     let contents = Parser::at(b"[1 0 R 2 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(3));
-    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium);
+    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium, &mut Budget::default());
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 3 })));
 }
 
@@ -4217,7 +4272,7 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
         ] {
             let written = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
             let mut join = Join::new(&Lim::DEFAULT.bounds());
-            join.push_contents(&pages.0, &written, Rules::Pdfium)
+            join.push_contents(&pages.0, &written, Rules::Pdfium, &mut Budget::default())
                 .unwrap();
             let page = join.finish();
             let joined = (page.bytes(), page.stream_count());
@@ -4231,13 +4286,13 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
     // Joined as they are, none is said.
     let contents = Parser::at(b"[1 0 R 2 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Lim::DEFAULT.bounds());
-    join.push_contents(&pages.0, &contents, Rules::Pdfium)
+    join.push_contents(&pages.0, &contents, Rules::Pdfium, &mut Budget::default())
         .unwrap();
     assert!(join.finish().undecoded().is_empty());
     // One of no data is still past the cap, its space and all.
     let contents = Parser::at(b"[1 0 R 13 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(1));
-    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium);
+    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium, &mut Budget::default());
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 1 })));
     assert!(join.finish().undecoded().is_empty());
 }
@@ -4262,7 +4317,7 @@ fn a_page_s_element_a_filter_hides_is_gone_without_and_said() {
     ] {
         let written = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
         let mut join = Join::new(&Lim::DEFAULT.bounds());
-        join.push_contents(&pages.0, &written, rules)
+        join.push_contents(&pages.0, &written, rules, &mut Budget::default())
             .unwrap_or_else(|refused| panic!("{contents} {rules:?}: {refused:?}"));
         let page = join.finish();
         let joined = (page.bytes(), page.stream_count());
@@ -4281,7 +4336,7 @@ fn a_page_s_element_a_filter_hides_is_gone_without_and_said() {
     // Past the cap, its space and all, it's refused and not said.
     let contents = Parser::at(b"[1 0 R 15 0 R]", 0).value(&mut ()).unwrap();
     let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(1));
-    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium);
+    let refused = join.push_contents(&pages.0, &contents, Rules::Pdfium, &mut Budget::default());
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 1 })));
     assert!(join.finish().undecoded().is_empty());
 }
@@ -4339,7 +4394,7 @@ fn a_page_s_contents_are_listed_as_the_join_joins_them() {
     ] {
         let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
         let mut join = Join::new(&Lim::DEFAULT.bounds());
-        join.push_contents(&pages.0, &written, Rules::Pdfium)
+        join.push_contents(&pages.0, &written, Rules::Pdfium, &mut Budget::default())
             .unwrap();
         let page = join.finish();
         let listed: Vec<_> = contents(&pages.0, &written, Rules::Pdfium).collect();

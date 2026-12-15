@@ -910,7 +910,8 @@ pub(crate) fn strip_invisible_text_with_streams(
         let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
         let mut join = Join::for_budget(budget);
         if let Some(contents) = page_dict.get(b"Contents") {
-            (join.push_contents(view, contents, rules)).map_err(|pushed| past(budget, pushed))?;
+            (join.push_contents(view, contents, rules, budget))
+                .map_err(|pushed| past(budget, pushed))?;
         }
         let concat = join.finish();
         let inherited_res = pages::inherited(view, page_dict, Inheritable::Resources, rules)?;

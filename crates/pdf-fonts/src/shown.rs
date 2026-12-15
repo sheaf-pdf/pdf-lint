@@ -878,9 +878,11 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             return Err(unreadable.into());
         }
         let mut join = Join::for_budget(self.budget);
-        match join.push_or_empty(&self.objects, id) {
+        match join.push_or_empty(&self.objects, id, self.budget) {
             Ok(()) => {}
             Err(Pushed::Decode(unreadable)) => return Err(unreadable.into()),
+            // What its decode wrote, where it failed, past the work.
+            Err(Pushed::Budget(exhausted)) => return Err(Error::Budget(exhausted)),
             // Past the room, which is the budget's stream limit; and any other refusal,
             // which leaves the form unread as that does.
             Err(_) => {

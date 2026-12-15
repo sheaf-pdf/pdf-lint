@@ -2163,7 +2163,8 @@ fn encode_rejects_unwritable_inline_images_and_undecoded_page_streams() {
         .objects
         .insert(bad_id, Object::from(Stream::new(dict! {}, Vec::new())));
     let mut join = Join::new(&Bounds::DEFAULT);
-    join.push_or_empty(&bad_store.as_streams(), bad_id).unwrap();
+    join.push_or_empty(&bad_store.as_streams(), bad_id, &mut Budget::default())
+        .unwrap();
     let concat_with_undecoded = join.finish();
     let err = encode(
         bad_store.as_streams(),

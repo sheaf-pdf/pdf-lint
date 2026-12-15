@@ -170,13 +170,14 @@ pub(crate) enum StreamDecodeErr {
 
 /// The decoded bytes of `stream`, up to what one stream may come to under `budget`
 /// ([`Budget::stream_limit`]): through `streams` where `id` is `Some`, more than that limit
-/// distrusted ([`limits::decoded`]), or its raw bytes, borrowed, where it's `None` and unfiltered.
-/// Past the budget's `stream_bytes` or what's left of its memory, [`StreamDecodeErr::Limit`].
+/// distrusted and what a failed decode wrote charged to the work ([`limits::decoded`]), or its
+/// raw bytes, borrowed, where it's `None` and unfiltered. Past the budget's `stream_bytes`, what's
+/// left of its memory or its work, [`StreamDecodeErr::Limit`].
 pub(crate) fn decode_stream_or_inline<'a, S: Streams + ?Sized>(
     streams: &'a S,
     stream: &'a Stream,
     id: Option<ObjectId>,
-    budget: &Budget,
+    budget: &mut Budget,
 ) -> Result<Cow<'a, [u8]>, StreamDecodeErr> {
     if let Some(id) = id {
         match limits::decoded(streams, id, budget) {

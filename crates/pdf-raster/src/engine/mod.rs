@@ -309,21 +309,23 @@ impl RenderState {
 
     /// Content stream `id`, decoded within what the budget allows one stream
     /// ([`Budget::stream_limit`]), more than that distrusted
-    /// ([`limits::decoded`]), and not charged here: the interpreter charges
+    /// ([`limits::decoded`]), and not charged here but for what a decode that
+    /// failed wrote, which is charged to the work: the interpreter charges
     /// the content it's given to the budget's memory while it reads it, and gives
     /// it back as it returns ([`pdf_gfx::interpret_with`]), so a glyph's or a
     /// pattern's content drawn many times is held once at a time; what the
     /// render's caches keep of it they charge. A stream past the budget's
     /// `stream_bytes` is refused alone ([`Why::Limit`], as
     /// [`Streams::decoded`] says, or the family's words where it gave more);
-    /// one past what's left of its memory is [`Error::Budget`]. Any other
-    /// refusal is `decoded`'s.
+    /// one past what's left of its memory, or a failure's work past what's
+    /// left of the work, is [`Error::Budget`]. Any other refusal is
+    /// `decoded`'s.
     pub(crate) fn decoded_content<'s, O: Streams>(
-        &self,
+        &mut self,
         objects: &'s O,
         id: ObjectId,
     ) -> Result<std::borrow::Cow<'s, [u8]>, Decoded> {
-        limits::decoded(objects, id, &self.budget).map_err(Decoded::from)
+        limits::decoded(objects, id, &mut self.budget).map_err(Decoded::from)
     }
 
     /// Stream `id`'s data, decoded as [`RenderState::decoded_content`] decodes
@@ -1033,7 +1035,7 @@ where
         check_cancelled(opts)?;
         state.work(1)?;
         let (id, pushed) = match element {
-            Ok(Some(id)) => (id, join.push_or_empty(&objects, id)),
+            Ok(Some(id)) => (id, join.push_or_empty(&objects, id, &mut state.budget)),
             // No stream: an empty one. Where the space before it is past the
             // cap it's passed over: the next stream is refused there by its
             // own number, and with none after it the page's content fit.
@@ -1050,6 +1052,8 @@ where
         match pushed {
             Ok(()) => {}
             Err(Pushed::Decode(unreadable)) => return Err(Error::Unreadable(unreadable)),
+            // What a failed decode wrote past what's left of the work.
+            Err(Pushed::Budget(exhausted)) => return Err(Error::Budget(exhausted)),
             // Past the cap, which is the budget's stream limit; and any other
             // refusal, which leaves the page unread as that does. The join
             // keeps no reader's words for a limit, so they're the render's.

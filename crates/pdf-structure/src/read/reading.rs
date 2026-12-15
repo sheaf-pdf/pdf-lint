@@ -1322,7 +1322,7 @@ impl<S: ByteSource> Reading<S> {
     /// decoded ([`Error::Decode`]). An object the filters refer to that the
     /// source doesn't give the bytes of is [`Error::Io`].
     pub fn decoded_within(&self, id: ObjectId, limit: usize) -> Result<Vec<u8>, Error> {
-        self.decoded_within_as(id, None, limit)
+        self.decoded_within_as(id, None, limit, &mut 0)
     }
 
     /// Decodes stream `id` through all leading standard filters (`pdf_filters`), stopping at the
@@ -1360,7 +1360,7 @@ impl<S: ByteSource> Reading<S> {
         id: ObjectId,
         limit: usize,
     ) -> Result<DecodedStream<'static>, Error> {
-        let (decoded, tail) = self.decoded_standard_within_as(id, None, limit);
+        let (decoded, tail) = self.decoded_standard_within_as(id, None, limit, &mut 0);
         decoded.map(|data| DecodedStream::new(Cow::Owned(data), tail))
     }
 
@@ -1377,15 +1377,17 @@ impl<S: ByteSource> Reading<S> {
     /// [`Reading::decoded_within`], the stream `object` where it's given:
     /// what [`Reading::get`] gives of `id`, as a document read whole from
     /// this reading holds it; where it isn't, the stream as
-    /// [`Reading::get`] reads it.
+    /// [`Reading::get`] reads it. What the filters wrote in all is put in
+    /// `spent` ([`pdf_filters::decode_into_counted`]).
     pub(super) fn decoded_within_as<'f>(
         &'f self,
         id: ObjectId,
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
+        spent: &mut usize,
     ) -> Result<Vec<u8>, Error> {
         let limit = limit.min(self.reader.bounds.stream_bytes);
-        match self.decoded_as(id, object, limit) {
+        match self.decoded_as(id, object, limit, spent) {
             // Only a stream with no filters comes back longer than its limit.
             Ok(mut data) if data.len() > limit => {
                 data.truncate(limit);
@@ -1399,15 +1401,17 @@ impl<S: ByteSource> Reading<S> {
         }
     }
 
-    /// [`Reading::decoded_standard_within`], using `object` when already held by a [`Document`].
+    /// [`Reading::decoded_standard_within`], using `object` when already held by a [`Document`],
+    /// what the filters wrote in all put in `spent`.
     pub(super) fn decoded_standard_within_as<'f>(
         &'f self,
         id: ObjectId,
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
+        spent: &mut usize,
     ) -> (Result<Vec<u8>, Error>, Option<FilterTail>) {
         let limit = limit.min(self.reader.bounds.stream_bytes);
-        let (decoded, tail) = self.decoded_standard_as(id, object, limit);
+        let (decoded, tail) = self.decoded_standard_as(id, object, limit, spent);
         let decoded = match decoded {
             Ok(mut data) if data.len() > limit => {
                 data.truncate(limit);
@@ -1430,13 +1434,15 @@ impl<S: ByteSource> Reading<S> {
         id: ObjectId,
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
+        spent: &mut usize,
     ) -> Result<Vec<u8>, Error> {
         match self.source.whole() {
             Some(file) => {
-                let Ok(decoded) = self.decoded_in(InMemory(file), id, object, limit);
+                let Ok(decoded) = self.decoded_in(InMemory(file), id, object, limit, spent);
                 decoded
             }
-            None => (self.decoded_in(self.by_position(), id, object, limit)).map_err(Error::Io)?,
+            None => (self.decoded_in(self.by_position(), id, object, limit, spent))
+                .map_err(Error::Io)?,
         }
     }
 
@@ -1446,13 +1452,14 @@ impl<S: ByteSource> Reading<S> {
         id: ObjectId,
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
+        spent: &mut usize,
     ) -> (Result<Vec<u8>, Error>, Option<FilterTail>) {
         match self.source.whole() {
             Some(file) => {
-                let Ok(out) = self.decoded_standard_in(InMemory(file), id, object, limit);
+                let Ok(out) = self.decoded_standard_in(InMemory(file), id, object, limit, spent);
                 out
             }
-            None => match self.decoded_standard_in(self.by_position(), id, object, limit) {
+            None => match self.decoded_standard_in(self.by_position(), id, object, limit, spent) {
                 Ok(out) => out,
                 Err(io) => (Err(Error::Io(io)), None),
             },
@@ -1511,6 +1518,7 @@ impl<S: ByteSource> Reading<S> {
         id: ObjectId,
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
+        spent: &mut usize,
     ) -> Result<Result<Vec<u8>, Error>, F::Error> {
         let handed = match object {
             Some(object) => self.data_of(file, id, object)?,
@@ -1539,14 +1547,13 @@ impl<S: ByteSource> Reading<S> {
             return Err(error);
         }
         Ok(match filters {
-            Ok(filters) => pdf_filters::decode_as(
-                &data,
-                &filters,
-                limit,
-                reader.flate,
-                filter_reading(reader.rules),
-            )
-            .map_err(Error::Decode),
+            Ok(filters) => {
+                let reading = filter_reading(reader.rules);
+                let (given, decoded) =
+                    super::decode_counted(&data, &filters, limit, reader.flate, reading);
+                *spent = given;
+                decoded.map_err(Error::Decode)
+            }
             Err(why) => Err(Error::Filters(why)),
         })
     }
@@ -1559,6 +1566,7 @@ impl<S: ByteSource> Reading<S> {
         id: ObjectId,
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
+        spent: &mut usize,
     ) -> Result<(Result<Vec<u8>, Error>, Option<FilterTail>), F::Error> {
         let handed = match object {
             Some(object) => self.data_of(file, id, object)?,
@@ -1598,14 +1606,11 @@ impl<S: ByteSource> Reading<S> {
                         Ok(data.into_owned())
                     }
                 } else {
-                    pdf_filters::decode_as(
-                        &data,
-                        &chain.standard,
-                        limit,
-                        reader.flate,
-                        filter_reading(reader.rules),
-                    )
-                    .map_err(Error::Decode)
+                    let reading = filter_reading(reader.rules);
+                    let (given, decoded) =
+                        super::decode_counted(&data, &chain.standard, limit, reader.flate, reading);
+                    *spent = given;
+                    decoded.map_err(Error::Decode)
                 };
                 (decoded, chain.tail)
             }
@@ -1925,7 +1930,12 @@ impl<S: ByteSource> Streams for Reading<S> {
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
         }
-        viewed(id, self.decoded_within(id, limit), self.capped_at(limit)).map(Cow::Owned)
+        let mut spent = 0;
+        let decoded = self.decoded_within_as(id, None, limit, &mut spent);
+        let viewed = viewed(id, decoded, self.capped_at(limit));
+        viewed
+            .map(Cow::Owned)
+            .map_err(|failed| failed.with_spent(spent))
     }
 
     fn decoded_standard(
@@ -1938,8 +1948,10 @@ impl<S: ByteSource> Streams for Reading<S> {
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
         }
-        let (decoded, tail) = self.decoded_standard_within_as(id, None, limit);
-        viewed_standard(id, decoded, tail, self.capped_at(limit))
+        let mut spent = 0;
+        let (decoded, tail) = self.decoded_standard_within_as(id, None, limit, &mut spent);
+        let viewed = viewed_standard(id, decoded, tail, self.capped_at(limit));
+        viewed.map_err(|failed| failed.with_spent(spent))
     }
 }
 

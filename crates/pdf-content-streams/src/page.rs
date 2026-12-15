@@ -23,7 +23,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
 
-use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams, Triage, Unreadable, Value, access};
 
 use crate::inline::ResCx;
@@ -279,6 +279,10 @@ fn small(n: usize) -> u32 {
 /// returns the content to its caller charges nothing for it, since the
 /// caller holds it. A join within what's left of a budget's memory
 /// ([`Join::for_budget`]) never holds more than that charge would allow.
+/// What a stream's decode did where it failed is the decode's, not the
+/// content's: a join that asks for a stream's data charges that to the work
+/// of the budget it's given ([`Join::push_from`]), as the reader that asks
+/// for a stream and goes without it does.
 ///
 /// ```
 /// use pdf_content_streams::pdf_objects::limits::Bounds;
@@ -451,11 +455,17 @@ impl Join {
     /// where PDFium reads on, so a page read that way may hold less than
     /// PDFium draws.
     ///
+    /// Where its decode fails, what it wrote first is charged to `budget`'s
+    /// work, a unit each [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES)
+    /// ([`Budget::charge_failed`]), whatever the caller makes of the
+    /// failure; once that's past what's left, the budget gives no more
+    /// decodes ([`Budget::failed_past`]), and the join asks for none.
+    ///
     /// ```
     /// use pdf_content_streams::pdf_objects::{
     ///     Object, ObjectId, Unreadable, Why, WithStreams, resolve_fn,
     /// };
-    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::pdf_objects::limits::{Bounds, Budget};
     /// use pdf_content_streams::{Join, Pushed};
     ///
     /// // A page's two streams, and a third that doesn't decode.
@@ -463,13 +473,14 @@ impl Join {
     /// let streams = WithStreams::new(nothing, |id: ObjectId, _: usize| match id.number {
     ///     4 => Ok(b"q 1 0 0 rg".to_vec()),
     ///     5 => Ok(b"0 0 9 9 re f Q".to_vec()),
-    ///     _ => Err(Unreadable::new(id, Why::Damaged, "it doesn't decode")),
+    ///     _ => Err(Unreadable::new(id, Why::Damaged, "it doesn't decode").with_spent(640)),
     /// });
-    /// let mut join = Join::new(&Bounds::DEFAULT);
-    /// join.push_from(&streams, ObjectId::new(4, 0)).unwrap();
-    /// join.push_from(&streams, ObjectId::new(5, 0)).unwrap();
-    /// let refused = join.push_from(&streams, ObjectId::new(6, 0));
+    /// let (mut join, mut budget) = (Join::new(&Bounds::DEFAULT), Budget::default());
+    /// join.push_from(&streams, ObjectId::new(4, 0), &mut budget).unwrap();
+    /// join.push_from(&streams, ObjectId::new(5, 0), &mut budget).unwrap();
+    /// let refused = join.push_from(&streams, ObjectId::new(6, 0), &mut budget);
     /// assert!(matches!(refused, Err(Pushed::Decode(e)) if e.why == Why::Damaged));
+    /// assert_eq!(budget.work_used(), 10);
     /// let page = join.finish();
     /// assert_eq!(page.bytes(), b"q 1 0 0 rg 0 0 9 9 re f Q");
     /// assert_eq!(page.stream_count(), 2);
@@ -480,26 +491,34 @@ impl Join {
     /// [`Pushed::TooLarge`] past the cap, without asking for the data where
     /// the space before it is past it; and where `streams` says the data
     /// is past the room ([`Why::Limit`]), or gives more than it was asked
-    /// for, whatever it says. [`Pushed::Decode`] with any other
-    /// [`Unreadable`] it gives.
+    /// for, whatever it says. [`Pushed::Budget`] where what a failed decode
+    /// wrote is past what's left of `budget`'s work, or was before.
+    /// [`Pushed::Decode`] with any other [`Unreadable`] it gives.
     ///
     /// [`Why::Limit`]: pdf_objects::Why::Limit
     pub fn push_from<S: Streams + ?Sized>(
         &mut self,
         streams: &S,
         id: ObjectId,
+        budget: &mut Budget,
     ) -> Result<(), Pushed<Unreadable>> {
         if self.with(0) > self.cap {
             return Err(Pushed::TooLarge(self.too_large()));
+        }
+        if let Some(exhausted) = budget.failed_past() {
+            return Err(Pushed::Budget(exhausted));
         }
         match streams.decoded(id, self.room()) {
             // Data longer than the room is past the cap, which `push`
             // refuses, whatever gave it.
             Ok(data) => self.push(&data).map_err(Pushed::TooLarge),
-            Err(e) => match e.triage() {
-                Triage::Limit(_) => Err(Pushed::TooLarge(self.too_large())),
-                Triage::Damaged(e) | Triage::Propagate(e) => Err(Pushed::Decode(e)),
-            },
+            Err(e) => {
+                budget.charge_failed(&e).map_err(Pushed::Budget)?;
+                match e.triage() {
+                    Triage::Limit(_) => Err(Pushed::TooLarge(self.too_large())),
+                    Triage::Damaged(e) | Triage::Propagate(e) => Err(Pushed::Decode(e)),
+                }
+            }
         }
     }
 
@@ -528,9 +547,9 @@ impl Join {
     ///     6 => Ok(b"9 9 l S".to_vec()),
     ///     _ => Err(Unreadable::new(id, Why::Filter, "its filter isn't one the reader decodes")),
     /// });
-    /// let mut join = Join::new(&Bounds::DEFAULT);
+    /// let (mut join, mut budget) = (Join::new(&Bounds::DEFAULT), Bounds::DEFAULT.budget());
     /// for number in [4, 5, 6] {
-    ///     join.push_or_empty(&streams, ObjectId::new(number, 0)).unwrap();
+    ///     join.push_or_empty(&streams, ObjectId::new(number, 0), &mut budget).unwrap();
     /// }
     /// let page = join.finish();
     /// assert_eq!(page.bytes(), b"0 0 m  9 9 l S");
@@ -542,8 +561,9 @@ impl Join {
     ///
     /// As [`Join::push_from`] refuses, but for a stream that doesn't decode
     /// for the file's own reason: [`Pushed::TooLarge`] past the cap, the
-    /// space before a stream of no data among it, and [`Pushed::Decode`]
-    /// where its data doesn't read for the reader's own reason.
+    /// space before a stream of no data among it, [`Pushed::Budget`] past
+    /// the work, and [`Pushed::Decode`] where its data doesn't read for the
+    /// reader's own reason.
     ///
     /// [`Why::Damaged`]: pdf_objects::Why::Damaged
     /// [`Why::Filter`]: pdf_objects::Why::Filter
@@ -551,8 +571,9 @@ impl Join {
         &mut self,
         streams: &S,
         id: ObjectId,
+        budget: &mut Budget,
     ) -> Result<(), Pushed<Unreadable>> {
-        match self.push_from(streams, id) {
+        match self.push_from(streams, id, budget) {
             Err(Pushed::Decode(e)) => self.push_without(e),
             pushed => pushed,
         }
@@ -630,7 +651,7 @@ impl Join {
     /// use pdf_content_streams::pdf_objects::{
     ///     Object, ObjectId, Rules, Unreadable, Why, WithStreams, dict, resolve_fn,
     /// };
-    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::pdf_objects::limits::{Bounds, Budget};
     /// use pdf_content_streams::Join;
     ///
     /// // Streams 4 and 5, and 6 a dictionary, which is no stream.
@@ -648,7 +669,7 @@ impl Join {
     /// });
     /// let contents = Object::from(vec![Object::reference(4), Object::reference(6), Object::reference(5)]);
     /// let mut join = Join::new(&Bounds::DEFAULT);
-    /// join.push_contents(file, &contents, Rules::Pdfium).unwrap();
+    /// join.push_contents(file, &contents, Rules::Pdfium, &mut Budget::default()).unwrap();
     /// let page = join.finish();
     /// assert_eq!(page.bytes(), b"0 0 m 9 9 l  S");
     /// assert_eq!(page.stream_count(), 3);
@@ -662,7 +683,8 @@ impl Join {
     /// [`contents`] gives it and [`Join::push_without`] refuses it: never read
     /// as no stream. Under [`Rules::Iso`], that's a chain of references past
     /// [`HOPS`](pdf_objects::limits::HOPS) too ([`Why::Capped`]). And for each stream, what
-    /// [`Join::push_or_empty`] refuses. The streams added before it stay
+    /// [`Join::push_or_empty`] refuses, what a failed decode wrote charged
+    /// to `budget`'s work as it charges it. The streams added before it stay
     /// joined.
     ///
     /// [`Why::Capped`]: pdf_objects::Why::Capped
@@ -673,12 +695,13 @@ impl Join {
         objects: O,
         contents: &'o Object,
         rules: Rules,
+        budget: &mut Budget,
     ) -> Result<(), Pushed<Unreadable>> {
         // The list reads the objects alone, and the join their data.
         let listed: &dyn Resolve<'o> = &objects;
         for element in self::contents(listed, contents, rules) {
             match element {
-                Ok(Some(id)) => self.push_or_empty(&objects, id)?,
+                Ok(Some(id)) => self.push_or_empty(&objects, id, budget)?,
                 Ok(None) => self.push(&[]).map_err(Pushed::TooLarge)?,
                 // An element, or `/Contents` itself, whose own object the file
                 // broke so, in an object stream through a filter the reader
@@ -906,4 +929,9 @@ pub enum Pushed<E> {
     /// [`TooLarge`]'s where `E` is that.
     #[error(transparent)]
     Decode(E),
+    /// The call's work, which what a failed decode wrote is charged to, is
+    /// past what's left, or was before ([`Budget::failed_past`]): the call's
+    /// budget run out, nothing more decoded ([`Join::push_from`]).
+    #[error(transparent)]
+    Budget(BudgetExhausted),
 }

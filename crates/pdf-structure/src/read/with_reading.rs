@@ -130,8 +130,14 @@ impl<S: ByteSource> Streams for WithReading<S> {
         }
         let object = Source::get(&self.document, id);
         let object = Some(object.as_ref().map(|o| *o));
-        let decoded = self.reading.decoded_within_as(id, object, limit);
-        viewed(id, decoded, self.reading.capped_at(limit)).map(Cow::Owned)
+        let mut spent = 0;
+        let decoded = self
+            .reading
+            .decoded_within_as(id, object, limit, &mut spent);
+        let viewed = viewed(id, decoded, self.reading.capped_at(limit));
+        viewed
+            .map(Cow::Owned)
+            .map_err(|failed| failed.with_spent(spent))
     }
 
     fn decoded_standard(
@@ -146,8 +152,12 @@ impl<S: ByteSource> Streams for WithReading<S> {
         }
         let object = Source::get(&self.document, id);
         let object = Some(object.as_ref().map(|o| *o));
-        let (decoded, tail) = self.reading.decoded_standard_within_as(id, object, limit);
-        viewed_standard(id, decoded, tail, self.reading.capped_at(limit))
+        let mut spent = 0;
+        let (decoded, tail) = self
+            .reading
+            .decoded_standard_within_as(id, object, limit, &mut spent);
+        let viewed = viewed_standard(id, decoded, tail, self.reading.capped_at(limit));
+        viewed.map_err(|failed| failed.with_spent(spent))
     }
 }
 
@@ -204,7 +214,7 @@ impl<S: ByteSource> Source for WithReading<S> {
     fn decoded_within(&self, id: ObjectId, limit: usize) -> Option<Result<Vec<u8>, Error>> {
         let object = Source::get(&self.document, id);
         let object = Some(object.as_ref().map(|o| *o));
-        Some(self.reading.decoded_within_as(id, object, limit))
+        Some(self.reading.decoded_within_as(id, object, limit, &mut 0))
     }
 
     fn decoded_standard_within(
@@ -214,7 +224,9 @@ impl<S: ByteSource> Source for WithReading<S> {
     ) -> Option<Result<DecodedStream<'static>, Error>> {
         let object = Source::get(&self.document, id);
         let object = Some(object.as_ref().map(|o| *o));
-        let (decoded, tail) = self.reading.decoded_standard_within_as(id, object, limit);
+        let (decoded, tail) = self
+            .reading
+            .decoded_standard_within_as(id, object, limit, &mut 0);
         Some(decoded.map(|data| DecodedStream::new(Cow::Owned(data), tail)))
     }
 }

@@ -244,7 +244,13 @@ impl<'o, S: BuildHasher> Resolve<'o> for &'o HashMap<ObjectId, Object, S> {
 
 /// Error returned when an indirect object or stream exists in the source but cannot be read
 /// ([`Resolve::resolve`], [`Streams::decoded`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+///
+/// Beside which object doesn't read and why, a stream's failure says what its decode wrote
+/// before it failed ([`Unreadable::spent`]), for the caller to charge as the decode's work
+/// ([`Budget::charge_failed`]). That's an account of one call, not what the failure is, so
+/// equality, the hash and `Debug` leave it out, written by hand for that alone: two failures
+/// of the same object, for the same reason, in the same words, are the same failure.
+#[derive(Clone, thiserror::Error)]
 #[non_exhaustive]
 #[error("{message}")]
 pub struct Unreadable {
@@ -254,17 +260,79 @@ pub struct Unreadable {
     pub why: Why,
     /// Diagnostic message from the reader.
     pub message: Box<str>,
+    /// What the decode wrote before it failed ([`Unreadable::spent`]).
+    spent: usize,
+}
+
+impl PartialEq for Unreadable {
+    fn eq(&self, other: &Unreadable) -> bool {
+        (self.id, self.why, &self.message) == (other.id, other.why, &other.message)
+    }
+}
+
+impl Eq for Unreadable {}
+
+impl core::hash::Hash for Unreadable {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        (self.id, self.why, &self.message).hash(state);
+    }
+}
+
+impl core::fmt::Debug for Unreadable {
+    /// The object, why and the reader's words, as the failure is compared; not what its decode
+    /// spent ([`Unreadable::spent`]).
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Unreadable")
+            .field("id", &self.id)
+            .field("why", &self.why)
+            .field("message", &self.message)
+            .finish()
+    }
 }
 
 impl Unreadable {
-    /// Creates an [`Unreadable`] error for `id` with category `why` and diagnostic `message`.
+    /// Creates an [`Unreadable`] error for `id` with category `why` and diagnostic `message`,
+    /// which spent nothing ([`Unreadable::spent`]).
     #[must_use]
     pub fn new(id: ObjectId, why: Why, message: impl Into<Box<str>>) -> Unreadable {
         Unreadable {
             id,
             why,
             message: message.into(),
+            spent: 0,
         }
+    }
+
+    /// This failure, saying its decode wrote `spent` bytes before it failed: each filter's
+    /// output of the stream's chain, those before the last among it, as pdf-filters'
+    /// `decode_into_counted` counts them. A [`Streams`] that decodes sets it on the failure it
+    /// gives, so its caller can charge the work ([`Budget::charge_failed`]).
+    ///
+    /// ```
+    /// use std::hash::{BuildHasher, RandomState};
+    ///
+    /// use pdf_objects::{ObjectId, Unreadable, Why};
+    ///
+    /// let failed = Unreadable::new(ObjectId::new(4, 0), Why::Damaged, "4 0 R doesn't decode");
+    /// let spent = failed.clone().with_spent(1 << 20);
+    /// assert_eq!((failed.spent(), spent.spent()), (0, 1 << 20));
+    /// // The same failure, what it spent apart.
+    /// assert_eq!(failed, spent);
+    /// let hashes = RandomState::new();
+    /// assert_eq!(hashes.hash_one(&failed), hashes.hash_one(&spent));
+    /// assert_eq!(format!("{failed:?}"), format!("{spent:?}"));
+    /// ```
+    #[must_use]
+    pub fn with_spent(self, spent: usize) -> Unreadable {
+        Unreadable { spent, ..self }
+    }
+
+    /// How many bytes the decode that failed wrote before it failed, through every filter of
+    /// its chain ([`Unreadable::with_spent`]): 0 where nothing was decoded, or the failure
+    /// isn't a decode's.
+    #[must_use]
+    pub const fn spent(&self) -> usize {
+        self.spent
     }
 
     /// Classifies this failure into the canonical three-way reader action ([`Triage`]).

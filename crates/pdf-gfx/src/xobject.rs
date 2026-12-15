@@ -564,7 +564,7 @@ impl<'o> XObject<'o> {
     pub(crate) fn read<O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
         reader: &ObjReader<'_, O, S>,
         id: ObjectId,
-        budget: &Budget,
+        budget: &mut Budget,
         decode_forms: bool,
     ) -> Result<XObject<'o>, Error> {
         let Some(obj) = reader.resolve(id) else {
@@ -598,7 +598,8 @@ impl<'o> XObject<'o> {
         // A form's stream is asked for within what's left of the budget's
         // memory and its `stream_bytes`: past the one, the budget runs out; past
         // the other, the form alone is refused, as a stream past a cap. What's
-        // given is charged by the run that keeps it.
+        // given is charged by the run that keeps it, and what a decode that
+        // failed wrote is charged to the work here.
         let decoded = match limits::decoded(&reader.objects, id, budget) {
             Ok(d) => d.into_owned(),
             Err(limits::Refused::Budget(exhausted)) => return Err(Error::Budget(exhausted)),

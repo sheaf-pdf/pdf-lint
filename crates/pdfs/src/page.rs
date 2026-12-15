@@ -187,20 +187,21 @@ where
 /// `page`'s `/Contents` joined, within `budget`'s `stream_bytes` and what's
 /// left of its memory: its streams as `rules` read `/Contents` and each element
 /// of it (pdf-content-streams' [`contents`](fn@pdf_content_streams::contents)),
-/// as a render by the same rules draws them. The join charges nothing: whoever
-/// holds the joined content charges it.
+/// as a render by the same rules draws them. The join charges nothing of the
+/// content: whoever holds it charges it; what a stream's decode that failed
+/// wrote it charges to the work.
 fn streams<'o, O>(
     objects: O,
     page: &pages::Page<'o>,
     rules: Rules,
-    budget: &Budget,
+    budget: &mut Budget,
 ) -> Result<Concat<'static>, Error>
 where
     O: Resolve<'o> + Streams + Copy,
 {
     let mut join = Join::for_budget(budget);
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
-        join.push_contents(objects, contents, rules)
+        join.push_contents(objects, contents, rules, budget)
             .map_err(|pushed| past(budget, pushed))?;
     }
     Ok(join.finish())
@@ -208,12 +209,15 @@ where
 
 /// What a join within what's left of `budget` refused with: past what's left of
 /// its memory, where that's no more than its `stream_bytes`, the budget's own
-/// [`Error::Budget`] ([`Budget::past_memory`]), which [`Error::budget`] finds;
-/// past its `stream_bytes`, or a stream that doesn't read, as the join says
+/// [`Error::Budget`] ([`Budget::past_memory`]), which [`Error::budget`] finds,
+/// as it is where a failed decode's work ran the budget out; past its
+/// `stream_bytes`, or a stream that doesn't read, as the join says
 /// ([`Error::Content`]).
 pub(crate) fn past(budget: &Budget, pushed: Pushed<Unreadable>) -> Error {
     match (pushed, budget.past_memory()) {
-        (Pushed::TooLarge(_), Some(exhausted)) => Error::Budget(exhausted),
+        (Pushed::TooLarge(_), Some(exhausted)) | (Pushed::Budget(exhausted), _) => {
+            Error::Budget(exhausted)
+        }
         (pushed, _) => Error::Content(pushed),
     }
 }
