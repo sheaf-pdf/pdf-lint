@@ -1048,6 +1048,73 @@ fn a_to_unicode_that_doesn_t_decode_is_told() {
     assert_eq!(font_of(&pdf, font).code_text(0x41).as_deref(), Some("Ж"));
 }
 
+/// What a stream's decode wrote before it failed is charged to the work as the
+/// font's `/ToUnicode` is gone without, the same whatever the sink: a read and
+/// a use of the font told nothing spend what one told its faults spends; past
+/// what's left of the work, the read is the budget's, the budget as it was.
+#[test]
+fn a_failed_decodes_work_is_charged_whatever_the_sink() {
+    let mut pdf = Pdf::default();
+    let map = b"1 beginbfchar <41> <0416> endbfchar".to_vec();
+    let to_unicode = pdf.add_object(Stream::new(dict! {}, map));
+    let font = dict! { "Subtype" => Object::name("Type1"), "BaseFont" => Object::name("Helvetica"), "ToUnicode" => to_unicode };
+    // Its decode wrote `spent` bytes, then failed.
+    let spent_on = |spent: usize| {
+        WithStreams::new(&pdf, move |id: ObjectId, _: usize| {
+            Err(Unreadable::new(id, Why::Damaged, "it decodes to nothing").with_spent(spent))
+        })
+    };
+    let work = |spent: usize, told: Option<&mut Vec<(Place, Fault)>>| {
+        let mut budget = Budget::default();
+        let read = match told {
+            Some(told) => Font::read(spent_on(spent), &font, Rules::Pdfium, &mut budget, told),
+            None => Font::read(spent_on(spent), &font, Rules::Pdfium, &mut budget, &mut ()),
+        };
+        assert_eq!(read.unwrap().code_text(0x41).as_deref(), Some("A"));
+        budget.work_used()
+    };
+    let mut told = Vec::new();
+    let (quiet, listened) = (work(640, None), work(640, Some(&mut told)));
+    assert_eq!(told.len(), 1);
+    assert_eq!(quiet, listened);
+    assert_eq!(quiet, work(0, None) + 10);
+    // Through the cache, read and used, told or not.
+    let font_object = Object::from(font.clone());
+    let used = |fonts: &Fonts, told: bool| {
+        let mut budget = Budget::default();
+        let font = match told {
+            true => fonts.get_with(spent_on(640), &font_object, &mut budget, &mut Vec::new()),
+            false => fonts.get(spent_on(640), &font_object, &mut budget),
+        };
+        font.unwrap().unwrap();
+        budget.work_used()
+    };
+    let (quiet_cache, listening_cache) = (Fonts::default(), Fonts::default());
+    assert_eq!(used(&quiet_cache, false), quiet);
+    assert_eq!(used(&listening_cache, true), quiet);
+    assert_eq!(used(&quiet_cache, true), quiet);
+    assert_eq!(used(&listening_cache, false), quiet);
+    // Past what's left of the work, the budget's, whatever the sink.
+    for told in [false, true] {
+        let mut budget = Bounds::DEFAULT.with_work(quiet - 1).budget();
+        let read = match told {
+            true => Font::read(
+                spent_on(640),
+                &font,
+                Rules::Pdfium,
+                &mut budget,
+                &mut Vec::new(),
+            ),
+            false => Font::read(spent_on(640), &font, Rules::Pdfium, &mut budget, &mut ()),
+        };
+        assert!(
+            matches!(read, Err(Error::Budget(BudgetExhausted::Work { .. }))),
+            "{told}"
+        );
+        assert_eq!(budget.work_used(), 0);
+    }
+}
+
 /// A Type 3 font: its widths and boxes through a `/FontMatrix` that isn't
 /// a thousandth; a glyph's box from its CharProc's `d1`, else the
 /// font's `/FontBBox`; a width `/Widths` doesn't give from its CharProc;
@@ -5599,8 +5666,8 @@ fn streams_go_on_the_type_and_a_font_is_read_over_a_reference() {
 fn programs_written() -> Vec<(&'static str, Vec<u8>)> {
     use crate::fixture::{
         OpenType, cff_program, cid_cff_program, cid_cff_with, composite_of_program,
-        moving_cff_program, opentype_cid_program, opentype_program, truetype_program, type1_of,
-        type1_program,
+        moving_cff_program, opentype_cid_program, opentype_program, pdf_doc_truetype_program,
+        pdf_doc_type1_program, truetype_program, type1_of, type1_program,
     };
     let of = |post_names, cmap| OpenType { post_names, cmap };
     let thousandth = ["0.001", "0", "0", "0.001", "0", "0"];
@@ -5642,6 +5709,8 @@ fn programs_written() -> Vec<(&'static str, Vec<u8>)> {
         ("cid-otto", opentype_cid_program(of(false, true))),
         ("cid-otto-post-names", opentype_cid_program(of(true, true))),
         ("cid-otto-no-cmap", opentype_cid_program(of(false, false))),
+        ("type1-pdf-doc", pdf_doc_type1_program()),
+        ("truetype-pdf-doc", pdf_doc_truetype_program()),
     ]
 }
 

@@ -15,6 +15,7 @@ use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::store::ObjectStore;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
 
 use crate::action::{self, Action};
@@ -675,6 +676,57 @@ pub fn write(
     next_id: impl FnMut() -> ObjectId,
 ) -> Result<WrittenOutlines, WriteError> {
     write_under(items, &Caps::DEFAULT, next_id)
+}
+
+/// Writes `items` as the document outline of the document whose catalog is
+/// object `catalog` in `store`, and gives its root's number: each node
+/// [`write()`] makes an object of its own, numbered by `store` in the order
+/// it makes them, and the catalog's `/Outlines` the root, in place of any it
+/// named, which is left as it was, named by nothing (ISO 32000-2, 12.3.3).
+///
+/// The catalog is read whole at its number by the read triage (pdf-objects'
+/// [`store::dict_at`](pdf_objects::store::dict_at)), before anything's put,
+/// and put back whole, changed.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_semantics::outlines::{self, OutlineNode};
+/// use pdf_semantics::pdf_objects::store::{ObjectStore, Overlay};
+/// use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
+///
+/// let catalog = ObjectId::new(1, 0);
+/// let file = BTreeMap::from([(catalog, Object::from(dict! { "Type" => Object::name("Catalog") }))]);
+/// let mut store = Overlay::new(&file, 1);
+/// let root = outlines::set(&mut store, catalog, &[OutlineNode::new("Chapter 1")]).unwrap();
+/// let written = store.lookup(catalog).unwrap().unwrap().as_dict().unwrap();
+/// assert_eq!(written.get(b"Outlines"), Some(&Object::from(root)));
+/// // The root and its item, numbered in that order, and the catalog.
+/// let puts: Vec<ObjectId> = store.into_puts().into_keys().collect();
+/// assert_eq!(puts, [catalog, ObjectId::new(2, 0), ObjectId::new(3, 0)]);
+/// ```
+///
+/// # Errors
+///
+/// With nothing put: [`Error::NoCatalog`](crate::Error::NoCatalog) where
+/// object `catalog` holds no dictionary, or one the file damaged;
+/// [`Error::Unreadable`](crate::Error::Unreadable) where it doesn't read for
+/// the caller's reason; and
+/// [`Error::OutlinesWrite`](crate::Error::OutlinesWrite) where [`write()`]
+/// refuses `items`.
+pub fn set<S: ObjectStore + ?Sized>(
+    store: &mut S,
+    catalog: ObjectId,
+    items: &[OutlineNode],
+) -> Result<ObjectId, crate::Error> {
+    let mut object = crate::catalog_object(&*store, catalog)?;
+    let written = write(items, || store.reserve())?;
+    for (id, node) in written.nodes {
+        store.put(id, Object::from(node));
+    }
+    crate::set_in(&mut object, "Outlines", written.root);
+    store.put(catalog, object);
+    Ok(written.root)
 }
 
 /// [`write()`], under `caps`.

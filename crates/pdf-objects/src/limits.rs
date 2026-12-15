@@ -1,5 +1,6 @@
 //! Resource limits by what each is for: the caller's [`Bounds`], the live [`Budget`] each call
-//! spends, and the family-wide constants [`HOPS`], [`LOOP_HOPS`] and [`WORK_BYTES`].
+//! spends, and the family-wide constants [`HOPS`], [`LOOP_HOPS`], [`WORK_BYTES`] and
+//! [`NUMBERS`].
 //!
 //! Every limit in the crate family is one of four kinds, and only the first is the caller's to
 //! set:
@@ -31,6 +32,11 @@
 //! ([`BudgetExhausted`]); only a release saturates. Behavioral modes are never limits: they're
 //! options of the readers that take them.
 //!
+//! A stream's data is asked for within a budget here, for every reader of the family that uses
+//! it ([`decoded`], [`decoded_standard`], [`decoded_charged`]): within what one stream may come
+//! to ([`Budget::stream_limit`]), more than that distrusted, and what it's past told apart
+//! ([`Refused`]), the stream's `stream_bytes`, which refuses it alone, or the call's memory.
+//!
 //! ```
 //! use pdf_objects::limits::{Bounds, BudgetExhausted};
 //!
@@ -47,9 +53,13 @@
 //! assert_eq!(budget.memory_used(), 60 << 20);
 //! ```
 
+use std::borrow::Cow;
+
+use crate::{DecodedStream, ObjectId, Streams, Unreadable, Why};
+
 /// How many indirect references a chain followed reference by reference passes through, at the
 /// most, across the family: a number of ours (kind 4), past which a chain is
-/// [`Why::Capped`](crate::Why::Capped), a loop told apart as the file's damage ([`LOOP_HOPS`]).
+/// [`Why::Capped`], a loop told apart as the file's damage ([`LOOP_HOPS`]).
 /// [`access`](crate::access) follows every chain through it, as does each reader of the family
 /// that walks a chain itself.
 pub const HOPS: usize = 32;
@@ -64,6 +74,15 @@ pub const LOOP_HOPS: usize = 1024;
 /// How many bytes scanned, rather than kept, count as one unit of [`Bounds::work`]: content
 /// interpreted, re-read, or searched for an inline image's end.
 pub const WORK_BYTES: u64 = 64;
+
+/// ISO 32000-1's limit on the indirect objects a file holds, 8,388,607 (Annex C), which
+/// ISO 32000-2 doesn't keep: where ISO 32000 stops (kind 3). The family's writer numbers
+/// what it writes below it, so that a written file's cross-reference section, which lists every
+/// number from 0, has at most that many rows. A file may hold objects above it all the same, so
+/// a reader that numbers objects of its own beside a file's numbers them above it and asks the
+/// file for each number it tries
+/// ([`Overlay::searching_from`](crate::store::Overlay::searching_from)).
+pub const NUMBERS: u32 = 8_388_607;
 
 /// The caller's bounds on what reading a hostile file may cost: the only limits the family's
 /// readers take from a caller. pdf-objects' parser, which they parse each object with, has its
@@ -152,6 +171,8 @@ pub struct Budget {
     memory_used: usize,
     work_limit: u64,
     work_used: u64,
+    /// Why it gives no more decodes ([`Budget::failed_past`]).
+    failed_past: Option<BudgetExhausted>,
 }
 
 impl Budget {
@@ -164,6 +185,7 @@ impl Budget {
             memory_used: 0,
             work_limit: bounds.work,
             work_used: 0,
+            failed_past: None,
         }
     }
 
@@ -177,6 +199,7 @@ impl Budget {
             memory_used: 0,
             work_limit: u64::MAX,
             work_used: 0,
+            failed_past: None,
         }
     }
 
@@ -205,6 +228,7 @@ impl Budget {
                 memory_used: 0,
                 work_limit: 0,
                 work_used: 0,
+                failed_past: None,
             },
         )
     }
@@ -315,6 +339,50 @@ impl Budget {
             }),
         }
     }
+
+    /// Charges the work a decode that failed did ([`Unreadable::spent`]): a unit each
+    /// [`WORK_BYTES`] bytes it wrote, through every filter of its chain. It's charged whatever's
+    /// told of the failure, a sink wanting it or not, since the decode was done either way; and
+    /// by the reader that asked for the data and goes without it, as a decode that gives its data
+    /// is charged by the reader that keeps it. Past what's left of the work it's refused, what's
+    /// used left as it was, and from then the budget gives no more decodes
+    /// ([`Budget::failed_past`]): what a file's failed decodes cost ends at the work, however
+    /// often it names them.
+    ///
+    /// ```
+    /// use pdf_objects::limits::{Bounds, BudgetExhausted};
+    /// use pdf_objects::{ObjectId, Unreadable, Why};
+    ///
+    /// let failed = Unreadable::new(ObjectId::new(4, 0), Why::Damaged, "4 0 R doesn't decode");
+    /// let mut budget = Bounds::DEFAULT.with_work(100).budget();
+    /// budget.charge_failed(&failed.clone().with_spent(64 * 60)).unwrap();
+    /// assert_eq!(budget.work_used(), 60);
+    /// let refused = budget.charge_failed(&failed.with_spent(64 * 41));
+    /// let past = BudgetExhausted::Work { used: 60, requested: 41, limit: 100 };
+    /// assert_eq!(refused, Err(past));
+    /// assert_eq!((budget.work_used(), budget.failed_past()), (60, Some(past)));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BudgetExhausted::Work`] where the work is past what's left.
+    pub fn charge_failed(&mut self, unreadable: &Unreadable) -> Result<(), BudgetExhausted> {
+        let units = (unreadable.spent() as u64).div_ceil(WORK_BYTES);
+        let charged = self.charge_work(units);
+        if let Err(exhausted) = charged {
+            self.failed_past = Some(exhausted);
+        }
+        charged
+    }
+
+    /// Why the budget gives no more decodes: the charge for a failed decode's work it refused
+    /// ([`Budget::charge_failed`]); none until it refuses one. A reader that decodes within the
+    /// budget asks this first ([`decoded`], pdf-content-streams' joins), so that a file whose
+    /// streams fail isn't decoded again and again once their work is past what's left.
+    #[must_use]
+    pub const fn failed_past(&self) -> Option<BudgetExhausted> {
+        self.failed_past
+    }
 }
 
 impl Default for Budget {
@@ -347,6 +415,217 @@ pub enum BudgetExhausted {
         /// The call's work ([`Bounds::work`]).
         limit: u64,
     },
+}
+
+impl Budget {
+    /// What's run out where an item asked for within [`Self::stream_limit`] comes to more: the
+    /// call's memory, where what's left of it was the lesser of the two, or as much, at least a
+    /// byte more than what's left asked for ([`BudgetExhausted::Memory`]); none where the item is
+    /// past [`Self::stream_bytes`] alone, which refuses that item alone and leaves the call to
+    /// read on, nor where nothing can be past what's left (`usize::MAX` bytes, as an unlimited
+    /// budget has). So a budget whose memory is no more than its `stream_bytes` from the start
+    /// answers with the memory for the first item past them. A reader that decodes or joins an
+    /// item itself, within that limit, tells the two apart by this, as [`decoded`] does a stream.
+    ///
+    /// ```
+    /// use pdf_objects::limits::{Bounds, BudgetExhausted};
+    ///
+    /// let mut budget = Bounds::DEFAULT.with_stream_bytes(64).with_memory(100).budget();
+    /// assert_eq!(budget.past_memory(), None);
+    /// budget.charge_memory(40).unwrap();
+    /// assert_eq!(
+    ///     budget.past_memory(),
+    ///     Some(BudgetExhausted::Memory { used: 40, requested: 61, limit: 100 })
+    /// );
+    /// // Nothing is past an unlimited budget's memory.
+    /// assert_eq!(pdf_objects::limits::Budget::unlimited().past_memory(), None);
+    /// ```
+    #[must_use]
+    pub const fn past_memory(&self) -> Option<BudgetExhausted> {
+        let room = self.memory_remaining();
+        // No item comes to more than `usize::MAX` bytes.
+        if room > self.stream_bytes || room == usize::MAX {
+            return None;
+        }
+        Some(BudgetExhausted::Memory {
+            used: self.memory_used,
+            requested: room.saturating_add(1),
+            limit: self.memory_limit,
+        })
+    }
+}
+
+/// Why stream data asked for within a [`Budget`]'s [`Budget::stream_limit`] isn't given
+/// ([`decoded`], [`decoded_standard`], [`decoded_charged`]), or why a stream a reader asked for
+/// itself is refused where it came to more ([`Refused::past`]): the stream alone, as its reader
+/// says why; or the call's budget, run out.
+///
+/// Exhaustive on purpose: each caller maps both arms to its own error, keeping that error's
+/// shape (a budget's running out its own `Budget`, a stream past the budget's `stream_bytes`
+/// its own refusal of one item), so an arm added later should fail to build at each of them,
+/// not fall to a wildcard that would make a cap, or nothing, of it.
+///
+/// Another type than [`serialize::Refused`](crate::serialize::Refused), why an object isn't
+/// written; each is named by its module.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum Refused {
+    /// The stream alone doesn't read, as its [`Unreadable`] says why: past the budget's
+    /// [`stream_bytes`](Budget::stream_bytes) it's [`Why::Limit`], in the reader's words, or
+    /// `"{id} R decodes past {stream_bytes} bytes"` where what gave it gave more than it was
+    /// asked for; for any other reason, the reader's. The rest of the call reads on, or not, as
+    /// the caller's use of the stream says ([`Unreadable::goes_without`]).
+    #[error(transparent)]
+    Unreadable(Unreadable),
+    /// The call's budget ran out: its memory, where what's left of it was the lesser of the
+    /// limit's two and the stream came to more ([`Budget::past_memory`]); or its work, where what
+    /// a failed decode spent is past what's left ([`Budget::charge_failed`]), from when it gives
+    /// no more decodes ([`Budget::failed_past`]).
+    #[error(transparent)]
+    Budget(BudgetExhausted),
+}
+
+impl Refused {
+    /// Why stream `id`, asked for within `budget`'s [`Budget::stream_limit`], isn't given where
+    /// it came to more: the budget's memory, where what's left of it was the lesser, or as much,
+    /// and could be past ([`Budget::past_memory`]: never an unlimited budget's); else the stream
+    /// past the budget's `stream_bytes` alone, as
+    /// `unreadable` says ([`Why::Limit`], what gave it said so), or in the family's words where
+    /// none's given, what gave it having given more than it was asked for. A reader that joins
+    /// streams within that limit, or decodes one itself, says why it stopped by this.
+    ///
+    /// ```
+    /// use pdf_objects::limits::{Bounds, Refused};
+    /// use pdf_objects::{ObjectId, Why};
+    ///
+    /// let mut budget = Bounds::DEFAULT.with_stream_bytes(64).with_memory(100).budget();
+    /// let id = ObjectId::new(7, 0);
+    /// let Refused::Unreadable(past) = Refused::past(&budget, id, None) else {
+    ///     panic!("past the stream's limit alone");
+    /// };
+    /// assert_eq!((past.why, &*past.message), (Why::Limit, "7 0 R decodes past 64 bytes"));
+    /// budget.charge_memory(50).unwrap();
+    /// assert!(matches!(Refused::past(&budget, id, None), Refused::Budget(_)));
+    /// ```
+    #[must_use]
+    pub fn past(budget: &Budget, id: ObjectId, unreadable: Option<Unreadable>) -> Refused {
+        if let Some(exhausted) = budget.past_memory() {
+            return Refused::Budget(exhausted);
+        }
+        Refused::Unreadable(unreadable.unwrap_or_else(|| {
+            let cap = budget.stream_bytes();
+            Unreadable::new(id, Why::Limit, format!("{id} R decodes past {cap} bytes"))
+        }))
+    }
+}
+
+/// Stream `id`'s data, asked of `streams` within `budget`'s [`Budget::stream_limit`] (the lesser
+/// of its `stream_bytes` and what's left of its memory), what gave it distrusted: more than it
+/// was asked for is past that limit, whatever it says. What it gives isn't charged: the caller
+/// charges what it keeps, or gives the data to what charges it as it holds it; [`decoded_charged`]
+/// charges it to the budget's memory. What a decode that failed did is charged to the work
+/// ([`Budget::charge_failed`]), whatever the caller makes of the failure, and once that's past
+/// what's left nothing more is decoded ([`Budget::failed_past`]).
+///
+/// ```
+/// use pdf_objects::limits::{self, Bounds, Refused};
+/// use pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams, resolve_fn};
+///
+/// let nothing = resolve_fn(|_: ObjectId| None::<&Object>);
+/// let streams = WithStreams::new(nothing, |id: ObjectId, _: usize| match id.number {
+///     4 => Ok(b"0 0 m".to_vec()),
+///     5 => Ok(vec![0; 100]),
+///     _ => Err(Unreadable::new(id, Why::Damaged, "it doesn't decode")),
+/// });
+/// let mut budget = Bounds::DEFAULT.with_stream_bytes(64).with_memory(100).budget();
+/// let given = limits::decoded(&streams, ObjectId::new(4, 0), &mut budget).unwrap();
+/// assert_eq!((&*given, budget.memory_used()), (&b"0 0 m"[..], 0));
+/// let past = limits::decoded(&streams, ObjectId::new(5, 0), &mut budget);
+/// let Err(Refused::Unreadable(past)) = past else {
+///     panic!("past the stream's limit");
+/// };
+/// assert_eq!(past.why, Why::Limit);
+/// // Past what's left of the memory, which is less than a stream may come to, the call's run out.
+/// budget.charge_memory(50).unwrap();
+/// let refused = limits::decoded(&streams, ObjectId::new(5, 0), &mut budget);
+/// assert!(matches!(refused, Err(Refused::Budget(_))));
+/// ```
+///
+/// # Errors
+///
+/// [`Refused::Budget`] past what's left of the budget's memory where that's the lesser of the
+/// two, and where a failed decode's work is past what's left of the budget's, or was before
+/// ([`Budget::failed_past`]); [`Refused::Unreadable`] past its `stream_bytes` ([`Why::Limit`]),
+/// and with every other [`Unreadable`] `streams` give.
+pub fn decoded<'s, S: Streams + ?Sized>(
+    streams: &'s S,
+    id: ObjectId,
+    budget: &mut Budget,
+) -> Result<Cow<'s, [u8]>, Refused> {
+    if let Some(exhausted) = budget.failed_past() {
+        return Err(Refused::Budget(exhausted));
+    }
+    let limit = budget.stream_limit();
+    match streams.decoded(id, limit) {
+        // What gave it is distrusted: past the limit is past it.
+        Ok(data) if data.len() > limit => Err(Refused::past(budget, id, None)),
+        Ok(data) => Ok(data),
+        Err(unreadable) => Err(refused(budget, id, unreadable)),
+    }
+}
+
+/// Stream `id`'s data through its leading standard filters, and the filters left
+/// ([`Streams::decoded_standard`]), asked of `streams` within `budget`'s
+/// [`Budget::stream_limit`] as [`decoded`] asks a stream's data, more than that distrusted; what it
+/// gives not charged, and what a failed decode did charged to the work.
+///
+/// # Errors
+///
+/// As [`decoded`] refuses.
+pub fn decoded_standard<'s, S: Streams + ?Sized>(
+    streams: &'s S,
+    id: ObjectId,
+    budget: &mut Budget,
+) -> Result<DecodedStream<'s>, Refused> {
+    if let Some(exhausted) = budget.failed_past() {
+        return Err(Refused::Budget(exhausted));
+    }
+    let limit = budget.stream_limit();
+    match streams.decoded_standard(id, limit) {
+        Ok(decoded) if decoded.data.len() > limit => Err(Refused::past(budget, id, None)),
+        Ok(decoded) => Ok(decoded),
+        Err(unreadable) => Err(refused(budget, id, unreadable)),
+    }
+}
+
+/// Stream `id`'s data, asked as [`decoded`] asks it, charged to `budget`'s memory, for the caller
+/// to give back once it lets the data go ([`Budget::release_memory`]). Within what's left of the
+/// memory, which the data was asked within, the charge can't be refused.
+///
+/// # Errors
+///
+/// As [`decoded`] refuses.
+pub fn decoded_charged<'s, S: Streams + ?Sized>(
+    streams: &'s S,
+    id: ObjectId,
+    budget: &mut Budget,
+) -> Result<Cow<'s, [u8]>, Refused> {
+    let data = decoded(streams, id, budget)?;
+    budget.charge_memory(data.len()).map_err(Refused::Budget)?;
+    Ok(data)
+}
+
+/// Why stream `id`'s data, asked for within `budget`'s stream limit, wasn't given, as
+/// `unreadable` says, what its decode spent charged ([`Budget::charge_failed`]): the call's
+/// work, where that's past what's left; past the limit ([`Why::Limit`]) as [`Refused::past`]
+/// tells it; the rest the reader's.
+fn refused(budget: &mut Budget, id: ObjectId, unreadable: Unreadable) -> Refused {
+    if let Err(exhausted) = budget.charge_failed(&unreadable) {
+        return Refused::Budget(exhausted);
+    }
+    match unreadable.why {
+        Why::Limit => Refused::past(budget, id, Some(unreadable)),
+        _ => Refused::Unreadable(unreadable),
+    }
 }
 
 #[cfg(test)]
@@ -486,6 +765,239 @@ mod tests {
         let unlimited = Budget::unlimited();
         assert_eq!(unlimited.memory_remaining(), usize::MAX);
         assert_eq!(unlimited.work_remaining(), u64::MAX);
+    }
+
+    /// What an item past the stream limit is past: the memory where what's
+    /// left of it is no more than `stream_bytes`, equal among it, at a byte
+    /// more than what's left; else `stream_bytes` alone.
+    #[test]
+    fn an_item_past_the_limit_is_past_the_memory_where_thats_the_lesser_or_as_much() {
+        let mut budget = Bounds::DEFAULT
+            .with_stream_bytes(40)
+            .with_memory(100)
+            .budget();
+        assert_eq!(budget.past_memory(), None);
+        budget.charge_memory(59).unwrap();
+        assert_eq!(budget.past_memory(), None);
+        budget.charge_memory(1).unwrap();
+        assert_eq!(
+            budget.past_memory(),
+            Some(BudgetExhausted::Memory {
+                used: 60,
+                requested: 41,
+                limit: 100,
+            })
+        );
+        budget.charge_memory(40).unwrap();
+        assert_eq!(
+            budget.past_memory(),
+            Some(BudgetExhausted::Memory {
+                used: 100,
+                requested: 1,
+                limit: 100,
+            })
+        );
+        // A budget whose memory is as much as its stream limit from the
+        // start answers with the memory; an unlimited one, whose memory
+        // nothing can be past, never does.
+        let even = Bounds::DEFAULT
+            .with_stream_bytes(40)
+            .with_memory(40)
+            .budget();
+        assert_eq!(
+            even.past_memory(),
+            Some(BudgetExhausted::Memory {
+                used: 0,
+                requested: 41,
+                limit: 40,
+            })
+        );
+        let unlimited = Budget::unlimited();
+        assert_eq!(unlimited.past_memory(), None);
+        let id = ObjectId::new(7, 0);
+        let past = Unreadable::new(id, Why::Limit, "7 0 R is past its limit");
+        assert_eq!(
+            Refused::past(&unlimited, id, Some(past.clone())),
+            Refused::Unreadable(past)
+        );
+    }
+
+    /// Objects 1 to 6 as streams whose data `data` gives: 1 the six bytes
+    /// "abcdef", 2 more than it's asked for, 3 past its limit as the reader
+    /// says, 4 damaged, 5 locked, 6 a standard filter's data and an image's
+    /// filter left.
+    fn streams() -> impl Streams {
+        use crate::{FilterStep, FilterTail};
+        struct Given;
+        impl Streams for Given {
+            fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
+                let why = |why| Err(Unreadable::new(id, why, format!("{id} R: {why:?}")));
+                match id.number {
+                    1 => match limit {
+                        6.. => Ok(Cow::Borrowed(b"abcdef")),
+                        _ => why(Why::Limit),
+                    },
+                    2 => Ok(Cow::Owned(vec![0; limit.saturating_add(1)])),
+                    3 => why(Why::Limit),
+                    4 => why(Why::Damaged),
+                    _ => why(Why::Locked),
+                }
+            }
+
+            fn decoded_standard(
+                &self,
+                id: ObjectId,
+                limit: usize,
+            ) -> Result<DecodedStream<'_>, Unreadable> {
+                match id.number {
+                    6 => {
+                        let dct = FilterStep::new(&b"DCTDecode"[..], None);
+                        let tail = FilterTail::new(dct, Vec::new());
+                        Ok(DecodedStream::new(Cow::Borrowed(b"ab"), Some(tail)))
+                    }
+                    _ => self
+                        .decoded(id, limit)
+                        .map(|data| DecodedStream::new(data, None)),
+                }
+            }
+        }
+        Given
+    }
+
+    /// A stream is asked for within the budget's stream limit, more than
+    /// that distrusted, and what it's past told apart: `stream_bytes` the
+    /// stream's alone, in the reader's words where it said so, else the
+    /// family's; what's left of the memory the call's. Nothing is charged
+    /// but by `decoded_charged`, its data's length.
+    #[test]
+    fn a_stream_is_asked_within_the_limit_and_what_its_past_told_apart() {
+        let streams = streams();
+        let id = |n| ObjectId::new(n, 0);
+        let mut budget = Bounds::DEFAULT
+            .with_stream_bytes(8)
+            .with_memory(100)
+            .budget();
+        assert_eq!(&*decoded(&streams, id(1), &mut budget).unwrap(), b"abcdef");
+        assert_eq!(budget.memory_used(), 0);
+        let past = |refused: Result<_, Refused>| match refused {
+            Err(Refused::Unreadable(unreadable)) if unreadable.why == Why::Limit => {
+                unreadable.message.to_string()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            past(decoded(&streams, id(2), &mut budget)),
+            "2 0 R decodes past 8 bytes"
+        );
+        assert_eq!(past(decoded(&streams, id(3), &mut budget)), "3 0 R: Limit");
+        let why = |refused: Result<Cow<'_, [u8]>, Refused>| match refused {
+            Err(Refused::Unreadable(unreadable)) => unreadable.why,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(why(decoded(&streams, id(4), &mut budget)), Why::Damaged);
+        assert_eq!(why(decoded(&streams, id(5), &mut budget)), Why::Locked);
+        let standard = decoded_standard(&streams, id(6), &mut budget).unwrap();
+        assert_eq!(&*standard.data, b"ab");
+        assert!(standard.tail.is_some());
+        assert!(matches!(
+            decoded_standard(&streams, id(2), &mut budget),
+            Err(Refused::Unreadable(Unreadable {
+                why: Why::Limit,
+                ..
+            }))
+        ));
+
+        // Charged, its length, given back by the caller.
+        assert_eq!(
+            &*decoded_charged(&streams, id(1), &mut budget).unwrap(),
+            b"abcdef"
+        );
+        assert_eq!(budget.memory_used(), 6);
+        assert!(decoded_charged(&streams, id(4), &mut budget).is_err());
+        assert_eq!(budget.memory_used(), 6);
+
+        // What's left of the memory the lesser: the call's run out, a byte
+        // more than what's left asked for, nothing more charged.
+        budget.charge_memory(89).unwrap();
+        assert_eq!(budget.stream_limit(), 5);
+        let exhausted = BudgetExhausted::Memory {
+            used: 95,
+            requested: 6,
+            limit: 100,
+        };
+        for n in [1, 2, 3] {
+            assert_eq!(
+                decoded_charged(&streams, id(n), &mut budget),
+                Err(Refused::Budget(exhausted)),
+                "{n}"
+            );
+        }
+        assert_eq!(budget.memory_used(), 95);
+        // A reason of the reader's own stays its own.
+        assert_eq!(why(decoded(&streams, id(5), &mut budget)), Why::Locked);
+    }
+
+    /// What a failed decode wrote is charged to the work, a unit each
+    /// `WORK_BYTES`, whatever it failed for, as the call's own where it's
+    /// past what's left; and from then the budget gives no decode, the
+    /// stream not asked for: a file that names failing streams again and
+    /// again is decoded no more once their work's spent. Data given is
+    /// charged no work.
+    #[test]
+    fn a_failed_decodes_work_is_charged_and_past_it_nothing_is_decoded() {
+        use std::cell::Cell;
+
+        /// Stream 1 gives eight bytes; 2 is damaged after writing 640; 3
+        /// is past its limit after writing what it was asked for; each
+        /// asking counted.
+        struct Spending(Cell<u32>);
+        impl Streams for Spending {
+            fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
+                self.0.set(self.0.get() + 1);
+                let failed = |why| Unreadable::new(id, why, "failed");
+                match id.number {
+                    1 => Ok(Cow::Borrowed(b"abcdefgh")),
+                    2 => Err(failed(Why::Damaged).with_spent(640)),
+                    _ => Err(failed(Why::Limit).with_spent(limit)),
+                }
+            }
+        }
+        let id = |n| ObjectId::new(n, 0);
+        let streams = Spending(Cell::new(0));
+        let mut budget = Bounds::DEFAULT
+            .with_stream_bytes(1 << 10)
+            .with_work(30)
+            .budget();
+        assert!(decoded(&streams, id(1), &mut budget).is_ok());
+        assert_eq!(budget.work_used(), 0);
+        let why = |refused| match refused {
+            Err(Refused::Unreadable(unreadable)) => unreadable.why,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(why(decoded(&streams, id(2), &mut budget)), Why::Damaged);
+        assert_eq!(budget.work_used(), 10);
+        assert_eq!(why(decoded(&streams, id(2), &mut budget)), Why::Damaged);
+        assert_eq!(budget.work_used(), 20);
+        // 1,024 bytes are 16 units, past the 10 left; refused, nothing
+        // more charged, and every decode after refused unasked.
+        let past = BudgetExhausted::Work {
+            used: 20,
+            requested: 16,
+            limit: 30,
+        };
+        let refused = decoded(&streams, id(3), &mut budget);
+        assert_eq!(refused, Err(Refused::Budget(past)));
+        assert_eq!(budget.failed_past(), Some(past));
+        assert_eq!(streams.0.get(), 4);
+        for n in [1, 2, 3] {
+            assert!(matches!(
+                decoded(&streams, id(n), &mut budget),
+                Err(Refused::Budget(BudgetExhausted::Work { used: 20, .. }))
+            ));
+            assert!(decoded_standard(&streams, id(n), &mut budget).is_err());
+        }
+        assert_eq!(streams.0.get(), 4, "nothing asked once it's past");
+        assert_eq!(budget.work_used(), 20);
     }
 
     /// A budget taken is the whole of it, what's spent included, and what's

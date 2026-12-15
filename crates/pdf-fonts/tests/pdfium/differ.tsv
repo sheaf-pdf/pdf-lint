@@ -42,6 +42,12 @@ program-cff-enc-pdfdoc	As program-t1-enc-pdfdoc.
 program-cff-enc-pdfdoc-symbolic	As program-t1-enc-pdfdoc.
 program-tt-enc-pdfdoc	As program-t1-enc-pdfdoc.
 program-base-expert	As program-t1-enc-pdfdoc.
+program-t1-pdfdoc-codes	As program-t1-enc-pdfdoc, and the text is the font's own encoding's; each code's glyph is drawn as PDFium's but where it names a code otherwise (tests/pdfium.rs, PDF_DOC_OTHERWISE).
+program-t1-pdfdoc-codes-symbolic	As program-t1-pdfdoc-codes.
+program-t1-pdfdoc-nbsp-symbolic	As program-t1-pdfdoc-codes.
+program-t1-pdfdoc-latin1-symbolic	As program-t1-pdfdoc-codes.
+program-tt-pdfdoc-codes	As program-t1-pdfdoc-codes.
+program-tt-pdfdoc-codes-symbol	As program-t1-pdfdoc-codes.
 program-tt-map-mac-c1	A program's Mac charmap's text at 0xC1 is the inverted exclamation mark, where PDFium's table has the pound sign, on purpose.
 program-cid-chain-past-own	A CMap's /UseCMap and usecmap are read, on purpose, as ISO 32000-2's 9.7.5.3 has them, so a code past its own ranges has the CID the one it uses gives; PDFium reads neither, and gives such a code CID 0. Font::approx says the codes are guessed.
 program-cid-chain-identity-usecmap	As program-cid-chain-past-own, by usecmap and Identity.

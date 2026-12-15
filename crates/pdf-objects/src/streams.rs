@@ -928,6 +928,18 @@ impl fmt::Debug for ByteLen {
 /// Implementations return `Cow::Borrowed` when decoded bytes are already cached in memory and
 /// `Cow::Owned` when decoded on demand. Returned slices are guaranteed to have length at most
 /// `limit`; outputs exceeding `limit` fail with [`Why::Limit`].
+///
+/// An implementation that decodes says on a failure what its filters wrote before it failed
+/// ([`Unreadable::with_spent`], counted as pdf-filters' `decode_into_counted` counts it), so
+/// that a caller asking within a [`Budget`](crate::limits::Budget) ([`limits::decoded`],
+/// [`limits::decoded_standard`], pdf-content-streams' joins) charges that work
+/// ([`Budget::charge_failed`](crate::limits::Budget::charge_failed)), and gives no more decodes
+/// once it's past what's left. A failure that says nothing is charged nothing, so a file that
+/// names a stream whose decode fails late may have it decoded again and again, each time within
+/// `limit`, by one call.
+///
+/// [`limits::decoded`]: crate::limits::decoded
+/// [`limits::decoded_standard`]: crate::limits::decoded_standard
 pub trait Streams {
     /// Returns at most `limit` decrypted, filter-decoded bytes for stream `id`.
     ///
@@ -946,6 +958,9 @@ pub trait Streams {
     /// - [`Why::Filter`] if `/Filter` or `/DecodeParms` is unsupported or malformed;
     /// - [`Why::Source`] if reading from the underlying byte source fails;
     /// - [`Why::Detached`] if the backing stream bytes are no longer attached.
+    ///
+    /// A failure of the decode says what its filters wrote ([`Unreadable::spent`]), as the
+    /// trait says.
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable>;
 
     /// Decodes stream `id` through all leading standard filters up to `limit` bytes, stopping at
@@ -968,7 +983,8 @@ pub trait Streams {
     /// Returns [`Unreadable`] for the same reasons as [`Streams::decoded`], except that
     /// implementations supporting partial filter chains return [`DecodedStream`] with `tail: Some`
     /// instead of [`Why::Filter`] when decoding stops cleanly at a non-standard filter within
-    /// `limit`.
+    /// `limit`; a failure of the decode says what its filters wrote ([`Unreadable::spent`]), as
+    /// [`Streams::decoded`]'s does.
     fn decoded_standard(
         &self,
         id: ObjectId,

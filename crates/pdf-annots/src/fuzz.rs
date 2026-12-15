@@ -333,7 +333,7 @@ fn flattened_as_planned<'o, R: Resolve<'o>>(
     rules: Rules,
 ) {
     let before = store.puts().clone();
-    let applied = plan.clone().apply(&mut store, page, rules);
+    let applied = plan.apply(&mut store, page, rules);
     if applied.is_err() || !plan.changed() {
         assert_eq!(store.puts(), &before);
         return;

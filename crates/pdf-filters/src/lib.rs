@@ -590,12 +590,58 @@ pub fn decode_into_as(
     reading: Reading,
     out: &mut Vec<u8>,
 ) -> Result<(), Faults> {
+    decode_into_counted(data, filters, limit, backend, reading, out).1
+}
+
+/// `data` decoded as [`decode_into_as`] decodes it, appended to `out`, and
+/// how many bytes the filters' decoders gave in all: each filter's, before
+/// its predictor, as [`Prefix::decoded`] counts one filter's, those before
+/// the last among them, whose output neither `out` nor an [`Error`] holds.
+/// What a decode cost follows it, whether the data decoded cleanly or not,
+/// so a caller can charge a decode that failed for what it did. With no
+/// filters it's 0, `data` added as it is.
+///
+/// ```
+/// # #[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+/// # {
+/// use pdf_filters::{Fault, Filter, Predictor, Reading, decode_into_counted};
+/// # #[cfg(feature = "miniz_oxide")]
+/// # let backend = pdf_filters::Backend::MinizOxide;
+/// # #[cfg(not(feature = "miniz_oxide"))]
+/// # let backend = pdf_filters::Backend::ZlibRs;
+///
+/// // Hex digits that decode to four bytes, which RunLengthDecode reads as
+/// // two bytes to copy, then three, of which there are none: the four the
+/// // first filter gave count, and the two the second did.
+/// let filters = [Filter::AsciiHex, Filter::RunLength];
+/// let mut out = Vec::new();
+/// let (decoded, faults) =
+///     decode_into_counted(b"01414202>", &filters, 1 << 20, backend, Reading::Qpdf, &mut out);
+/// assert_eq!((decoded, &out[..]), (4 + 2, &b"AB"[..]));
+/// assert!(faults.is_err());
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// The second of what it gives is [`Faults`] when the data doesn't decode
+/// cleanly, as [`decode_into_as`] gives them, `out` having what decoded;
+/// the count is given either way.
+pub fn decode_into_counted(
+    data: &[u8],
+    filters: &[Filter],
+    limit: usize,
+    backend: Backend,
+    reading: Reading,
+    out: &mut Vec<u8>,
+) -> (usize, Result<(), Faults>) {
     let Some(last) = filters.len().checked_sub(1) else {
         out.extend_from_slice(data);
-        return Ok(());
+        return (0, Ok(()));
     };
     let mut faults = Vec::new();
     let mut decoded = None;
+    let mut given = 0_usize;
     for (i, filter) in filters.iter().enumerate() {
         let input = decoded.as_deref().unwrap_or(data);
         let into = match i == last {
@@ -606,7 +652,7 @@ pub fn decode_into_as(
         // Nothing decodes to nothing, as in qpdf, whatever the filter, but
         // where PDFium refuses it.
         if !input.is_empty() {
-            one(
+            let prefix = one(
                 input,
                 filter,
                 limit,
@@ -615,6 +661,7 @@ pub fn decode_into_as(
                 Room::Given,
                 &mut into,
             );
+            given = given.saturating_add(prefix.decoded);
         } else if reading == Reading::Pdfium {
             refused(filter, 0, &mut into);
         }
@@ -624,10 +671,11 @@ pub fn decode_into_as(
             false => decoded = Some(into.data),
         }
     }
-    match faults.is_empty() {
+    let decoded = match faults.is_empty() {
         true => Ok(()),
         false => Err(Faults(faults)),
-    }
+    };
+    (given, decoded)
 }
 
 /// What a filter read of data that may run on into other bytes, as
@@ -1870,6 +1918,55 @@ mod tests {
         assert_eq!(Prediction::None.predictor(), 1);
         assert_eq!(Level::new(9), Some(Level::BEST));
         assert_eq!(Level::new(10), None);
+    }
+
+    /// A chain's count is what each filter's decoder gave, summed, whether
+    /// the data decoded or not: those before the last among it, whose
+    /// output nothing else holds, as where the last gives nothing at all.
+    /// With no filters it's none, the data added as it is.
+    #[test]
+    #[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+    fn a_chains_count_is_what_every_filter_gave() {
+        #[cfg(feature = "miniz_oxide")]
+        let backend = super::Backend::MinizOxide;
+        #[cfg(not(feature = "miniz_oxide"))]
+        let backend = super::Backend::ZlibRs;
+        let counted = |data: &[u8], filters: &[Filter]| {
+            let mut out = b"held".to_vec();
+            let (given, decoded) = super::decode_into_counted(
+                data,
+                filters,
+                1 << 20,
+                backend,
+                Reading::Qpdf,
+                &mut out,
+            );
+            (given, decoded.is_ok(), out)
+        };
+        let hex = Filter::AsciiHex;
+        // "78 3E" is "x>", which the second ASCIIHexDecode refuses at its
+        // first byte: two bytes given, then none.
+        assert_eq!(counted(b"783E>", &[hex, hex]), (2, false, b"held".to_vec()));
+        // "34 31 3E" is "41>", then "A".
+        assert_eq!(
+            counted(b"34313E>", &[hex, hex]),
+            (3 + 1, true, b"heldA".to_vec())
+        );
+        assert_eq!(counted(b"78>", &[]), (0, true, b"held78>".to_vec()));
+        // The same faults and data as the call that gives no count.
+        let mut out = Vec::new();
+        let plain = super::decode_into_as(
+            b"783E>",
+            &[hex, hex],
+            1 << 20,
+            backend,
+            Reading::Qpdf,
+            &mut out,
+        );
+        assert_eq!(
+            plain.unwrap_err().0,
+            [(1, Fault::Byte { at: 0, byte: b'x' })]
+        );
     }
 
     /// Each reason data can't be encoded says what's wrong, word for word.

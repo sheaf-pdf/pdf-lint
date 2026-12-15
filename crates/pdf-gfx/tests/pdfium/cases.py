@@ -545,6 +545,34 @@ def read_through_cases():
     )
 
 
+def contents_hidden_by_a_filter():
+    """A page whose /Contents is [4 0 R 5 0 R 6 0 R], 4 and 6 streams that each
+    fill a square, and 5 an object in object stream 9, whose /Filter is one no
+    reader takes, each listed by a cross-reference stream, object 10: PDFium
+    finds no object for 5, and draws 4 and 6."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] "
+        b"/Contents [4 0 R 5 0 R 6 0 R] /Resources << >> >>",
+        4: stream(b"", b"10 10 20 20 re f"),
+        6: stream(b"", b"50 50 20 20 re f"),
+        9: stream(b"/Type /ObjStm /N 1 /First 5 /Filter /JBIG2Decode", b"5 0 [ ]"),
+    }
+    out = bytearray(b"%PDF-1.7\n")
+    rows = [(0, 0, 0)] * 11
+    for number in sorted(objects):
+        rows[number] = (1, len(out), 0)
+        out += b"%d 0 obj\n" % number + objects[number] + b"\nendobj\n"
+    rows[5] = (2, 9, 0)
+    rows[10] = (1, len(out), 0)
+    body = b"".join(bytes([t]) + b.to_bytes(2, "big") + bytes([c]) for t, b, c in rows)
+    xref = len(out)
+    out += b"10 0 obj\n" + stream(b"/Type /XRef /W [1 2 1] /Size 11 /Root 1 0 R", body) + b"\nendobj\n"
+    out += b"startxref\n%d\n%%%%EOF\n" % xref
+    ROWS.append(("contents-element-hidden-by-a-filter", "gfx", {"pdf": bytes(out)}))
+
+
 def cases():
     del ROWS[:]
     geom_cases()
@@ -554,4 +582,5 @@ def cases():
     xobject_and_marked_cases()
     text_layout_cases()
     read_through_cases()
+    contents_hidden_by_a_filter()
     return list(ROWS)

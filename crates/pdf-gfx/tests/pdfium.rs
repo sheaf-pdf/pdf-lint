@@ -421,7 +421,7 @@ fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
     let mut join = Join::new(&Bounds::DEFAULT);
     if let Some(contents) = page_dict.get(b"Contents") {
-        join.push_contents(objects, contents, Rules::Pdfium)
+        join.push_contents(objects, contents, Rules::Pdfium, &mut Budget::default())
             .expect("page contents decode");
     }
     let content = join.finish();
@@ -468,7 +468,7 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
     let mut join = Join::new(&Bounds::DEFAULT);
     if let Some(contents) = page_dict.get(b"Contents") {
-        join.push_contents(objects, contents, Rules::Pdfium)
+        join.push_contents(objects, contents, Rules::Pdfium, &mut Budget::default())
             .expect("page contents decode");
     }
     let content = join.finish();
@@ -623,6 +623,9 @@ fn every_case_reads_and_reencodes_as_pdfium_reads_it() {
                         why: Unwritable::InlineStream,
                         ..
                     }) if name == "images-inline-broken-filter" => {}
+                    // An element gone without isn't written back: the content
+                    // isn't re-encoded.
+                    Err(Error::PageStream(_)) if name == "contents-element-hidden-by-a-filter" => {}
                     Err(err) => {
                         wrong.push(format!("{name} failed to re-encode: {err}"));
                     }

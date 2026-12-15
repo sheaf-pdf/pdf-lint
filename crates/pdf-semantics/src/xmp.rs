@@ -33,9 +33,10 @@ use std::fmt::Write as _;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, quote, quote_max};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{self, Budget, Refused};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::store::ObjectStore;
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Why, dict};
 use quick_xml::NsReader;
 use quick_xml::encoding::EncodingError;
 use quick_xml::errors::Error as XmlError;
@@ -341,7 +342,8 @@ pub enum XmpWhy {
     /// It's longer than the budget's
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes): the rest
     /// isn't read, or, read through a file's streams ([`read_from`]), none of
-    /// it, as where it's longer than the budget's memory left.
+    /// it, as where it's longer than the budget's memory left, and where what
+    /// a decode of it that failed wrote is past the budget's work left.
     #[error("it's longer than is read")]
     TooLong,
     /// An element below [`XMP_DEPTH`](crate::XMP_DEPTH) levels.
@@ -891,23 +893,24 @@ pub(crate) fn read_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Si
 
 /// The data of the packet in stream `id`, asked of `objects` under
 /// `budget`'s [`stream_limit`](Budget::stream_limit) and charged to its
-/// memory, which the caller gives back once it's read; or why it isn't
-/// given: [`XmpWhy::TooLong`] past the limit, [`XmpWhy::Unreadable`] where
-/// it doesn't read.
+/// memory ([`limits::decoded_charged`]), which the caller gives back once
+/// it's read; or why it isn't given: [`XmpWhy::TooLong`] past the limit,
+/// the budget's `stream_bytes` or what's left of its memory, as that arm
+/// says, or where a decode that failed ran its work out, which it's charged
+/// to ([`Budget::charge_failed`]); [`XmpWhy::Unreadable`] where it doesn't
+/// read.
 pub(crate) fn packet<'a, 'o, O: Resolve<'o> + Streams>(
     objects: &'a O,
     id: ObjectId,
     budget: &mut Budget,
 ) -> Result<Cow<'a, [u8]>, XmpWhy> {
-    let limit = budget.stream_limit();
-    match objects.decoded(id, limit) {
-        // What gave it is distrusted: past the cap is past it.
-        Ok(data) if data.len() > limit || budget.charge_memory(data.len()).is_err() => {
+    match limits::decoded_charged(objects, id, budget) {
+        Ok(data) => Ok(data),
+        Err(Refused::Budget(_)) => Err(XmpWhy::TooLong),
+        Err(Refused::Unreadable(unreadable)) if unreadable.why == Why::Limit => {
             Err(XmpWhy::TooLong)
         }
-        Ok(data) => Ok(data),
-        Err(unreadable) if unreadable.why == Why::Limit => Err(XmpWhy::TooLong),
-        Err(unreadable) => Err(XmpWhy::Unreadable(unreadable)),
+        Err(Refused::Unreadable(unreadable)) => Err(XmpWhy::Unreadable(unreadable)),
     }
 }
 
@@ -1053,4 +1056,107 @@ pub enum WriteError {
         /// The character.
         character: char,
     },
+}
+
+/// Writes `claims` as the metadata stream of the document whose catalog is
+/// object `catalog` in `store`, and gives the stream's number: the packet
+/// [`write()`] writes, in a `/Type /Metadata /Subtype /XML` stream of its
+/// own (ISO 32000-2, 14.3.2), which the catalog's `/Metadata` then names. The
+/// packet holds the claims alone, so a catalog that names a `/Metadata`
+/// already, whose packet it would replace and the rest of what it says
+/// lose, is refused; [`set_metadata`] writes a whole [`Metadata`] in its
+/// place.
+///
+/// The catalog is read whole at its number by the read triage (pdf-objects'
+/// [`store::dict_at`](pdf_objects::store::dict_at)), before anything's put,
+/// and put back whole, changed.
+/// The stream is put unfiltered, as a PDF/A part wants it, for a tool that
+/// scans a file for its packet: a store that compresses what's put does so
+/// itself, and a caller that wants the packet readable so writes it into
+/// one that doesn't.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_semantics::pdf_objects::store::{ObjectStore, Overlay};
+/// use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
+/// use pdf_semantics::xmp::{self, Claims};
+///
+/// let catalog = ObjectId::new(1, 0);
+/// let file = BTreeMap::from([(catalog, Object::from(dict! { "Type" => Object::name("Catalog") }))]);
+/// let mut store = Overlay::new(&file, 1);
+/// let mut claims = Claims::default();
+/// claims.pdfa_part = Some("2".into());
+/// claims.pdfa_conformance = Some("B".into());
+/// let id = xmp::claim(&mut store, catalog, &claims).unwrap();
+/// let written = store.lookup(catalog).unwrap().unwrap().as_dict().unwrap();
+/// assert_eq!(written.get(b"Metadata"), Some(&Object::from(id)));
+/// // Claimed again, the catalog names a packet already: refused.
+/// let refused = xmp::claim(&mut store, catalog, &claims);
+/// assert_eq!(refused, Err(pdf_semantics::Error::HasMetadata));
+/// ```
+///
+/// # Errors
+///
+/// With nothing put: [`Error::NoCatalog`](crate::Error::NoCatalog) where
+/// object `catalog` holds no dictionary, or one the file damaged;
+/// [`Error::Unreadable`](crate::Error::Unreadable) where it doesn't read for
+/// the caller's reason; [`Error::HasMetadata`](crate::Error::HasMetadata)
+/// where it names a `/Metadata`; and
+/// [`Error::XmpWrite`](crate::Error::XmpWrite) where a claim wouldn't read
+/// back as it's given ([`write()`]).
+pub fn claim<S: ObjectStore + ?Sized>(
+    store: &mut S,
+    catalog: ObjectId,
+    claims: &Claims,
+) -> Result<ObjectId, crate::Error> {
+    let object = crate::catalog_object(&*store, catalog)?;
+    if object.as_dict().is_some_and(|dict| dict.has(b"Metadata")) {
+        return Err(crate::Error::HasMetadata);
+    }
+    let packet = write(claims)?;
+    Ok(put_metadata(store, catalog, object, packet))
+}
+
+/// Writes `meta` as the metadata stream of the document whose catalog is
+/// object `catalog` in `store`, and gives the stream's number: the packet
+/// [`write_metadata`] writes, in a stream of its own as [`claim`] writes
+/// one, which the catalog's `/Metadata` then names in place of any it named.
+/// The stream it named is left as it was, named by nothing.
+///
+/// The catalog is read and put back as [`claim`] says, and the stream put
+/// unfiltered as it says.
+///
+/// # Errors
+///
+/// With nothing put: [`Error::NoCatalog`](crate::Error::NoCatalog) where
+/// object `catalog` holds no dictionary, or one the file damaged;
+/// [`Error::Unreadable`](crate::Error::Unreadable) where it doesn't read for
+/// the caller's reason; and [`Error::XmpWrite`](crate::Error::XmpWrite)
+/// where a value can't be written so that it reads back as it is
+/// ([`write_metadata`]).
+pub fn set_metadata<S: ObjectStore + ?Sized>(
+    store: &mut S,
+    catalog: ObjectId,
+    meta: &Metadata,
+) -> Result<ObjectId, crate::Error> {
+    let object = crate::catalog_object(&*store, catalog)?;
+    let packet = write_metadata(meta)?;
+    Ok(put_metadata(store, catalog, object, packet))
+}
+
+/// `packet` put in `store` as a metadata stream of its own, unfiltered
+/// (ISO 32000-2, 14.3.2), and `object`, the catalog's, put back at its
+/// number `catalog`, naming it as its `/Metadata`: the stream's number.
+fn put_metadata<S: ObjectStore + ?Sized>(
+    store: &mut S,
+    catalog: ObjectId,
+    mut object: Object,
+    packet: String,
+) -> ObjectId {
+    let dict = dict! { "Type" => Object::name("Metadata"), "Subtype" => Object::name("XML") };
+    let id = store.add(Object::from(Stream::new(dict, packet.into_bytes())));
+    crate::set_in(&mut object, "Metadata", id);
+    store.put(catalog, object);
+    id
 }

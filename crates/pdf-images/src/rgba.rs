@@ -6,7 +6,7 @@ use std::fmt;
 use pdf_color::{EvalOptions, Family, PreparedSpace, Spaces};
 use pdf_content_streams::{ImageStream, InlineImage};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{self, Budget};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 
 use crate::codecs::ccitt::decode_ccitt;
@@ -21,7 +21,7 @@ use crate::header::{
     lookup_color_space_object, parse_decode, parse_mask,
 };
 use crate::inline_chain::decode_inline_standard;
-use crate::limits::{charge, past, past_stream};
+use crate::limits::{charge, past, refused};
 use crate::phases::phase;
 use crate::samples::{RawImage, SampleData, decode_raw_samples};
 
@@ -316,13 +316,8 @@ where
         return Err(Error::NotAnImage);
     }
 
-    let stream_cap = budget.stream_limit();
-    let decoded_stream = match objects.decoded_standard(id, stream_cap) {
-        Ok(ds) if ds.data.len() > stream_cap => return Err(past_stream(budget)),
-        Ok(ds) => ds,
-        Err(u) if u.why == pdf_objects::Why::Limit => return Err(past_stream(budget)),
-        Err(u) => return Err(Error::Unreadable(u)),
-    };
+    let decoded_stream = limits::decoded_standard(&objects, id, budget)
+        .map_err(|refusal| refused(budget, refusal))?;
     charge(decoded_stream.data.len() as u64, budget)?;
     decode_from_dict_and_stream(
         objects,

@@ -16,8 +16,10 @@
 //! a stream past a cap of what gives it is
 //! ([`Why::Limit`]), and one past what's left of its
 //! memory is the budget's running out ([`Error::Budget`]).
-//! [`shown`](fn@crate::shown) spends a unit of work each form it draws, and the
-//! form's content's bytes of memory each time it's drawn.
+//! [`shown`](fn@crate::shown) spends a unit of work each time a form is drawn
+//! and each step of it walked; what it holds while it walks, each form's content,
+//! once a call, and the steps it keeps, charged to memory and given back as it
+//! returns; and the strings it keeps, which stay charged, being the caller's.
 //!
 //! What nests or chains stops at a constant: [`CMAPS`], [`COMPOSITE_GLYPHS`] and
 //! [`COMPOSITE_DEPTH`], and a form drawn
@@ -27,10 +29,7 @@
 //! same whichever call draws it first; and what an outline of a CFF glyph keeps,
 //! [`OUTLINE_COMMANDS`].
 
-use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
-use pdf_objects::{ObjectId, Unreadable, Why};
-
-use crate::Error;
+use pdf_objects::limits::{Budget, WORK_BYTES};
 
 /// How long a CMap's chain by `/UseCMap` may be: past it, what's read of it is
 /// guessed, and told as [`Fault::TooManyCMaps`](crate::Fault::TooManyCMaps). A
@@ -108,27 +107,6 @@ impl Caps {
         composite_depth: COMPOSITE_DEPTH,
         outline_commands: OUTLINE_COMMANDS,
     };
-}
-
-/// Why stream `id`, asked for within `budget`'s stream limit
-/// ([`Budget::stream_limit`]), wasn't given whole: where what's left of the
-/// budget's memory was the lesser, or as much, its running out, at least a byte
-/// more than that asked for; else the stream past the budget's `stream_bytes`
-/// alone, as `unreadable` says, or as a stream past a cap of what gives it is
-/// ([`Why::Limit`]) where none's given.
-pub(crate) fn past(budget: &Budget, id: ObjectId, unreadable: Option<Unreadable>) -> Error {
-    if budget.memory_remaining() <= budget.stream_bytes() {
-        return Error::Budget(BudgetExhausted::Memory {
-            used: budget.memory_used(),
-            requested: budget.memory_remaining().saturating_add(1),
-            limit: budget.memory_limit(),
-        });
-    }
-    let past = || {
-        let cap = budget.stream_bytes();
-        Unreadable::new(id, Why::Limit, format!("{id} R decodes past {cap} bytes"))
-    };
-    Error::Unreadable(unreadable.unwrap_or_else(past))
 }
 
 /// What scanning `spent` bytes, read as tokens or names looked for, costs of a

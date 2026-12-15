@@ -98,6 +98,7 @@ use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::HOPS;
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::store::{self, Copied, ObjectStore, Stored};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Value};
 
 use crate::fault::Fault;
@@ -1948,6 +1949,128 @@ pub enum WriteError {
         /// The cap.
         cap: usize,
     },
+}
+
+/// Appends `pages`, each a page's dictionary and the number it's put at,
+/// to the page tree of the document whose catalog is object `catalog` in
+/// `store`: each an object of its own, a kid of the tree's root after the
+/// kids it has, in order, its `/Parent` the root, and the root's `/Count`
+/// that many more (ISO 32000-2, 7.7.3.2, 7.7.3.3). A page's number is its
+/// caller's, reserved as it makes the page ([`ObjectStore::reserve`]), so
+/// that what each page is made of, its content and its resources, is
+/// numbered before it and the next page's after it, as a document written
+/// a page at a time numbers them.
+///
+/// The root is the node the catalog's `/Pages` names by reference, as a
+/// page's `/Parent` must: a dictionary that isn't a page, whose `/Count` is
+/// an integer and whose `/Kids`, where it has one, an array, each read
+/// through a chain of references as ISO 32000-2 reads a value (7.3.10). Its
+/// `/Count` is any integer the file holds, so the pages are counted onto it
+/// checked. The root is read whole and put back whole, its `/Kids` an array
+/// of its own, the kids it had and the pages after them, so an array other
+/// nodes name is never changed.
+///
+/// A page's `/Parent` is set where the page gives one, so that a caller
+/// orders a page's entries as it means them written, and after them where
+/// it doesn't. A page inherits whatever the root holds (7.7.3.4): a caller
+/// that means it to have none gives it each attribute.
+///
+/// What's read is read by the read triage, all of it before anything's
+/// put, so a call that fails has put nothing: an object the file damaged is
+/// none, as is a loop of references, and a chain of references is followed
+/// 32 deep (pdf-objects' [`HOPS`]). With no pages, nothing is put, so a
+/// caller learns whether the tree takes a page before it makes one.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_semantics::pages;
+/// use pdf_semantics::pdf_objects::store::{ObjectStore, Overlay};
+/// use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
+///
+/// let (catalog, root, page) = (ObjectId::new(1, 0), ObjectId::new(2, 0), ObjectId::new(3, 0));
+/// let file = BTreeMap::from([
+///     (catalog, Object::from(dict! { "Type" => Object::name("Catalog"), "Pages" => root })),
+///     (root, Object::from(dict! { "Type" => Object::name("Pages"), "Kids" => vec![Object::from(page)], "Count" => 1 })),
+///     (page, Object::from(dict! { "Type" => Object::name("Page"), "Parent" => root })),
+/// ]);
+/// let mut store = Overlay::new(&file, 3);
+/// let added = store.reserve();
+/// pages::append(&mut store, catalog, vec![(added, dict! { "Type" => Object::name("Page") })]).unwrap();
+/// assert_eq!(added, ObjectId::new(4, 0));
+/// let node = store.lookup(root).unwrap().unwrap().as_dict().unwrap();
+/// assert_eq!(node.get(b"Kids"), Some(&Object::from(vec![Object::from(page), Object::from(added)])));
+/// assert_eq!(node.get(b"Count"), Some(&Object::from(2)));
+/// ```
+///
+/// # Errors
+///
+/// With nothing put: [`Error::NoCatalog`](crate::Error::NoCatalog) where
+/// object `catalog` holds no dictionary, or one the file damaged;
+/// [`Error::NoPageTree`](crate::Error::NoPageTree) where its `/Pages` names
+/// no root as above, or one whose `/Count` can't count the pages within 64
+/// bits; and [`Error::Unreadable`](crate::Error::Unreadable) where the
+/// catalog, or an object on the chain of its `/Pages` or of the root's
+/// `/Count` or `/Kids`, doesn't read for the caller's reason: past a limit
+/// or a cap (a chain of more than [`HOPS`] references among them), behind a
+/// password, through a filter not taken, or whose source didn't give its
+/// bytes, which is never read as none.
+pub fn append<S: ObjectStore + ?Sized>(
+    store: &mut S,
+    catalog: ObjectId,
+    pages: Vec<(ObjectId, Dict)>,
+) -> Result<(), crate::Error> {
+    let (root, mut node, count, mut kids) = {
+        let Some((_, dict)) = store::dict_at(&*store, catalog)? else {
+            return Err(crate::Error::NoCatalog(catalog));
+        };
+        let tree = store::copied(&*store, dict.get(b"Pages"))?;
+        let Copied {
+            at: Some(root),
+            object: Some(node),
+            ..
+        } = tree
+        else {
+            return Err(crate::Error::NoPageTree);
+        };
+        let held = node
+            .as_dict()
+            .filter(|node| node.type_name() != Some(b"Page"));
+        let held = held.ok_or(crate::Error::NoPageTree)?;
+        let stored = Stored::new(&*store);
+        let count = match held.get(b"Count") {
+            Some(count) => {
+                access::follow(stored, count)?.and_then(|count| count.object.as_integer())
+            }
+            None => None,
+        };
+        let count = count.ok_or(crate::Error::NoPageTree)?;
+        let kids = match held.get(b"Kids") {
+            None => Vec::new(),
+            Some(kids) => (access::follow(stored, kids)?)
+                .and_then(|kids| kids.object.as_array())
+                .map(<[Object]>::to_vec)
+                .ok_or(crate::Error::NoPageTree)?,
+        };
+        (root, node, count, kids)
+    };
+    let added = i64::try_from(pages.len()).ok();
+    let count = added.and_then(|added| count.checked_add(added));
+    let count = count.ok_or(crate::Error::NoPageTree)?;
+    if pages.is_empty() {
+        return Ok(());
+    }
+    for (id, mut page) in pages {
+        page.set("Parent", root);
+        store.put(id, Object::from(page));
+        kids.push(Object::from(id));
+    }
+    if let Some(held) = node.as_dict_mut() {
+        held.set("Kids", kids);
+        held.set("Count", count);
+    }
+    store.put(root, node);
+    Ok(())
 }
 
 /// A page tree's nodes, in the order the tree is walked: the root first, each

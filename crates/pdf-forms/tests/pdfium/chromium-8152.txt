@@ -16,6 +16,8 @@ forms-direct-field	idx 0 none
 forms-fields-by-reference	idx 0 type 6 flags 0 name f value by%20reference
 forms-real-flags	idx 0 type 6 flags 4096 name real value v
 forms-value-not-a-string	idx 0 type 6 flags 0 name name value % ; idx 1 type 6 flags 0 name number value %
+forms-value-stream	idx 0 type 6 flags 0 name none value through%20none ; idx 1 type 6 flags 0 name hex value through%20hex.
+forms-value-stream-not-decoded	idx 0 type 6 flags 0 name unknown value through%20no%20filter ; idx 1 type 6 flags 0 name image value an%20image's%20filter
 forms-value-dangling	idx 0 type 6 flags 0 name p.k value parent
 forms-value-null	idx 0 type 6 flags 0 name p.k value %
 forms-value-null-by-reference	idx 0 type 6 flags 0 name p.k value %

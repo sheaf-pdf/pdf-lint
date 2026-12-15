@@ -1215,7 +1215,12 @@ where
         let Some(base) = self.build(base_space, depth + 1, true)? else {
             return Ok(None);
         };
-        let bytes = match idx.lookup_bytes(&self.objects, self.budget.stream_limit()) {
+        let lookup = idx.lookup.as_ref();
+        let bytes = match lookup.map(|lookup| lookup.bytes_within(&self.objects, self.budget)) {
+            None => return Ok(None),
+            Some(bytes) => bytes,
+        };
+        let bytes = match bytes {
             Ok(Some(b)) if self.budget.charge_memory(b.len()).is_ok() => b,
             Ok(Some(_)) => return Ok(None),
             Ok(None) | Err(LookupError::Locked) => return Ok(None),

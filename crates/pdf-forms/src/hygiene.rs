@@ -45,6 +45,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     let faults = [
         Fault::ReferenceLoop,
         Fault::DamagedObject(id),
+        Fault::Undecoded(id),
         Fault::WrongType { key: "Kids" },
         Fault::FieldNotDict,
         Fault::DirectField,

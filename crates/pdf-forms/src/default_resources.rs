@@ -9,8 +9,8 @@ use pdf_annots::{AnnotMut, BuiltAnnot};
 use pdf_content_streams::Res;
 use pdf_gfx::DefaultAppearance;
 use pdf_objects::limits::Budget;
-use pdf_objects::store::{ObjectStore, Stored};
-use pdf_objects::{Dict, Object, ObjectId, Triage, Unreadable, access, dict};
+use pdf_objects::store::{self, Copied, ObjectStore};
+use pdf_objects::{Dict, Object, ObjectId, dict};
 
 use crate::error::Error;
 
@@ -149,8 +149,9 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 /// `catalog` holds no dictionary, or one the file damaged; and
 /// [`Error::Unreadable`] where it, or an object on the chain of the form, its
 /// default resources or their font dictionary, doesn't read for the caller's
-/// reason ([`Unreadable::triage`]): past a limit or a cap (a chain of more
-/// than [`HOPS`](pdf_objects::limits::HOPS) references among them), behind a
+/// reason ([`Unreadable::triage`](pdf_objects::Unreadable::triage)): past a
+/// limit or a cap (a chain of more than
+/// [`HOPS`](pdf_objects::limits::HOPS) references among them), behind a
 /// password, through a filter not taken, or whose source didn't give its
 /// bytes, which is never read as none.
 pub fn register<S: ObjectStore + ?Sized>(
@@ -181,64 +182,61 @@ pub fn register<S: ObjectStore + ?Sized>(
     // fonts, a copy, with the object it's held in where a reference names
     // one: all read before anything's put.
     let (mut root, form, resources, fonts) = {
-        let root = match store.lookup(catalog) {
-            Ok(root) => root,
-            Err(unreadable) => match unreadable.triage() {
-                Triage::Damaged(_) => None,
-                Triage::Limit(unreadable) | Triage::Propagate(unreadable) => {
-                    return Err(Error::Unreadable(unreadable));
-                }
-            },
-        };
-        let Some(dict) = root.and_then(Object::as_dict) else {
+        let Some((root, dict)) = store::dict_at(&*store, catalog)? else {
             return Err(Error::NoCatalog(catalog));
         };
-        let stored = Stored::new(&*store);
-        let form = held(stored, dict.get(b"AcroForm"))?;
-        let resources = held(stored, form.dict.as_ref().and_then(|form| form.get(b"DR")))?;
-        let fonts = held(
-            stored,
-            resources.dict.as_ref().and_then(|dr| dr.get(b"Font")),
-        )?;
-        (root.cloned(), form, resources, fonts)
+        let form = store::copied(&*store, dict.get(b"AcroForm"))?;
+        let resources = store::copied(&*store, form.dict().and_then(|form| form.get(b"DR")))?;
+        let fonts = store::copied(&*store, resources.dict().and_then(|dr| dr.get(b"Font")))?;
+        (root.clone(), form, resources, fonts)
     };
 
     let id = font.object_in(store, written);
-    let mut font_dict = fonts.dict.unwrap_or_default();
+    let mut font_dict = fonts.dict().cloned().unwrap_or_default();
     let name = font_name(Some(&font_dict), &wanted, id).into_owned();
     if font_dict.get(&name).and_then(Object::as_reference) != Some(id) {
         // The innermost held in an object of its own is changed there, which
         // nothing above it needs to know; each held in its entry is put in
         // the one above it.
         font_dict.set(name.clone(), id);
-        if let Some((at, mut object)) = fonts.at {
-            if let Some(held) = object.as_dict_mut() {
-                held.set(name.clone(), id);
-            }
-            store.put(at, object);
-        } else if let Some((at, mut object)) = resources.at {
-            if let Some(held) = object.as_dict_mut() {
-                held.set("Font", font_dict);
-            }
-            store.put(at, object);
-        } else {
-            let mut resources = resources.dict.unwrap_or_default();
-            resources.set("Font", font_dict);
-            if let Some((at, mut object)) = form.at {
+        match held_at(fonts) {
+            Ok((at, mut object)) => {
                 if let Some(held) = object.as_dict_mut() {
-                    held.set("DR", resources);
+                    held.set(name.clone(), id);
                 }
                 store.put(at, object);
-            } else if let Some(mut object) = root.take() {
-                let mut form = form
-                    .dict
-                    .unwrap_or_else(|| dict! { "Fields" => Vec::<Object>::new() });
-                form.set("DR", resources);
-                if let Some(catalog_dict) = object.as_dict_mut() {
-                    catalog_dict.set("AcroForm", form);
-                }
-                store.put(catalog, object);
             }
+            Err(_) => match held_at(resources) {
+                Ok((at, mut object)) => {
+                    if let Some(held) = object.as_dict_mut() {
+                        held.set("Font", font_dict);
+                    }
+                    store.put(at, object);
+                }
+                Err(resources) => {
+                    let mut resources = resources.into_dict();
+                    resources.set("Font", font_dict);
+                    match held_at(form) {
+                        Ok((at, mut object)) => {
+                            if let Some(held) = object.as_dict_mut() {
+                                held.set("DR", resources);
+                            }
+                            store.put(at, object);
+                        }
+                        Err(form) => {
+                            let mut form = match form.object {
+                                Some(_) => form.into_dict(),
+                                None => dict! { "Fields" => Vec::<Object>::new() },
+                            };
+                            form.set("DR", resources);
+                            if let Some(catalog_dict) = root.as_dict_mut() {
+                                catalog_dict.set("AcroForm", form);
+                            }
+                            store.put(catalog, root);
+                        }
+                    }
+                }
+            },
         }
     }
     if name != wanted {
@@ -259,39 +257,18 @@ pub fn register<S: ObjectStore + ?Sized>(
     Ok(())
 }
 
-/// A dictionary a writer changes where it is: a copy of it, and the object
-/// it's in, whole, where a chain of references named one.
-struct Held {
-    at: Option<(ObjectId, Object)>,
-    dict: Option<Dict>,
-}
-
-/// The dictionary `value` is, or that a chain of references from it names in
-/// `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), as [`Held`]; for anything but a
-/// dictionary, for none, for a loop of references or one that ends at an
-/// object the file damaged, neither. Where the chain reaches an object that
-/// doesn't read for the caller's reason, or runs past [`HOPS`](pdf_objects::limits::HOPS)
-/// (`Why::Capped`), why ([`Unreadable::triage`]).
-fn held<'s, S: ObjectStore + ?Sized>(
-    store: Stored<'s, S>,
-    value: Option<&'s Object>,
-) -> Result<Held, Unreadable> {
-    let reached = match value {
-        Some(value) => access::follow(store, value)?,
-        None => None,
-    };
-    Ok(
-        match reached.and_then(|reached| Some((reached, reached.object.as_dict()?))) {
-            Some((reached, dict)) => Held {
-                at: reached.owner.map(|at| (at, reached.object.clone())),
-                dict: Some(dict.clone()),
-            },
-            None => Held {
-                at: None,
-                dict: None,
-            },
-        },
-    )
+/// The object a dictionary copied out is in, and its number, where a chain
+/// of references reached it, to change there; else the copy, the dictionary
+/// held in its entry, or none.
+fn held_at(copied: Copied) -> Result<(ObjectId, Object), Copied> {
+    match copied {
+        Copied {
+            at: Some(at),
+            object: Some(object),
+            ..
+        } => Ok((at, object)),
+        copied => Err(copied),
+    }
 }
 
 /// The default appearance string `da` with the font it names made `name`:

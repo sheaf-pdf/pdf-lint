@@ -1,6 +1,7 @@
 //! What the fuzz target checks, which unit tests check too: the promises
 //! [`decode`](crate::decode), [`decode_into`](crate::decode_into),
 //! [`decode_into_as`](crate::decode_into_as),
+//! [`decode_into_counted`](crate::decode_into_counted),
 //! [`decode_prefix_into`](crate::decode_prefix_into),
 //! [`decode_prefix_into_as`](crate::decode_prefix_into_as) and
 //! [`encode`](crate::encode) make, on any input, any filters and one
@@ -9,8 +10,8 @@
 
 use crate::{
     Backend, Encoder, Error, Fault, Faults, Filter, Layout, Level, Prediction, Predictor, Prefix,
-    Reading, Row, Unencodable, decode, decode_into, decode_into_as, decode_prefix_into,
-    decode_prefix_into_as, encode,
+    Reading, Row, Unencodable, decode, decode_into, decode_into_as, decode_into_counted,
+    decode_prefix_into, decode_prefix_into_as, encode,
 };
 
 /// The limit the target decodes to, small, so that a bomb ends quickly.
@@ -191,6 +192,7 @@ pub fn filters(data: &[u8]) {
             }
             (decoded, into) => panic!("into a buffer, otherwise: {decoded:?}, {into:?}"),
         }
+        counted(input, &filters, backend, &out[4..], &decoded);
         // On clean data, every backend decodes the same.
         if let Ok(data) = &decoded {
             match &clean {
@@ -229,6 +231,36 @@ pub fn filters(data: &[u8]) {
                 }
             }
         }
+    }
+}
+
+/// What `input` decoded by `filters` on `backend` gives with its count: the
+/// same data and faults as `decoded`, which `out` holds; none counted where
+/// there's no filter; each filter's decoder held to the limit and a row's
+/// tags; and, with no predictor, at least what the last filter wrote.
+fn counted(
+    input: &[u8],
+    filters: &[Filter],
+    backend: Backend,
+    out: &[u8],
+    decoded: &Result<Vec<u8>, Error>,
+) {
+    let mut again = Vec::new();
+    let (given, faults) =
+        decode_into_counted(input, filters, LIMIT, backend, Reading::Qpdf, &mut again);
+    assert_eq!(again, out, "counted, the same data");
+    let faults = faults.err().map(|Faults(faults)| faults);
+    assert_eq!(faults.as_ref(), decoded.as_ref().err().map(|e| &e.faults));
+    if filters.is_empty() {
+        assert_eq!(given, 0, "no filter, nothing counted");
+    }
+    assert!(given <= filters.len() * 2 * LIMIT, "each within the limit");
+    let predicted = |filter: &Filter| {
+        matches!(filter, Filter::Lzw { predictor, .. } | Filter::Flate { predictor }
+            if *predictor != Predictor::None)
+    };
+    if !filters.is_empty() && !filters.iter().any(predicted) {
+        assert!(given >= out.len(), "the last filter's among them");
     }
 }
 

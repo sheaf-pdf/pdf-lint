@@ -17,7 +17,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{self, Budget, Refused};
 use pdf_objects::{
     Dict, Name, Object, ObjectId, Resolve, Rules, Str, Stream, Streams, Triage, Unreadable,
 };
@@ -911,12 +911,41 @@ impl<'o> Indexed<'o> {
 }
 
 impl<'o> Lookup<'o> {
+    /// [`Lookup::bytes`], within what `budget` allows one stream
+    /// ([`Budget::stream_limit`]), a stream's data asked as
+    /// [`limits::decoded`] asks it: what a decode that failed wrote charged
+    /// to the work, and past what's left of the work, or the memory where
+    /// that's the lesser, [`LookupError::Limit`], as pdf-color goes without
+    /// what any of the budget's limits refuses.
+    pub(crate) fn bytes_within<'a, S: Streams + ?Sized>(
+        &'a self,
+        streams: &'a S,
+        budget: &mut Budget,
+    ) -> Result<Option<Cow<'a, [u8]>>, LookupError>
+    where
+        'o: 'a,
+    {
+        let Lookup::Stream { id: Some(id), .. } = self else {
+            return self.bytes(streams, budget.stream_limit());
+        };
+        match limits::decoded(streams, *id, budget) {
+            Ok(data) => Ok(Some(data)),
+            Err(Refused::Budget(_)) => Err(LookupError::Limit),
+            Err(Refused::Unreadable(e)) => match e.triage() {
+                Triage::Damaged(_) => Ok(None),
+                Triage::Limit(_) => Err(LookupError::Limit),
+                Triage::Propagate(e) => Err(LookupError::Unreadable(e)),
+            },
+        }
+    }
+
     /// Extracts the decoded bytes of this lookup table up to `limit` bytes.
     ///
     /// # Errors
     ///
     /// Returns [`LookupError::Locked`] for an un-decrypted string, [`LookupError::Limit`] if the
-    /// byte length exceeds `limit`, or [`LookupError::Unreadable`] for any error from
+    /// byte length exceeds `limit` (what `streams` give past it, whatever they say), or
+    /// [`LookupError::Unreadable`] for any error from
     /// `streams.decoded` but [`Why::Damaged`](pdf_objects::Why::Damaged) and
     /// [`Why::Limit`](pdf_objects::Why::Limit).
     pub fn bytes<'a, S: Streams + ?Sized>(
@@ -937,6 +966,8 @@ impl<'o> Lookup<'o> {
             Lookup::String(Str::Encrypted(_)) => Err(LookupError::Locked),
             Lookup::Stream { id: Some(id), .. } => {
                 match streams.decoded(*id, limit).map_err(Unreadable::triage) {
+                    // What gave it is distrusted: past the limit is past it.
+                    Ok(data) if data.len() > limit => Err(LookupError::Limit),
                     Ok(data) => Ok(Some(data)),
                     Err(Triage::Damaged(_)) => Ok(None),
                     Err(Triage::Limit(_)) => Err(LookupError::Limit),

@@ -10,8 +10,9 @@
 //!   painted or clipped, and a unit each
 //!   [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) of content interpreted, a
 //!   form's content charged again each time it's drawn;
-//! - of its memory, in bytes, the page's content, each form's stream the first
-//!   time it's drawn, each font's streams and glyph outlines (pdf-fonts'), and
+//! - of its memory, in bytes, what it holds while it runs, the page's content
+//!   and each form's stream the first time it's drawn, given back as it
+//!   returns, each font's streams and glyph outlines (pdf-fonts'), and
 //!   the path segments held at once, the path being built and the clip, charged
 //!   as they reach a new peak; and what the call keeps, charged as it's kept,
 //!   however few bytes of content drew it: each glyph's box held for a clip of

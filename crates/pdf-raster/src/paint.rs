@@ -333,7 +333,7 @@ where
     };
     let pat_id = pat_entry.as_reference();
     let pat_resolved = match pat_id {
-        Some(id) => objects.resolve(id)?,
+        Some(id) => read::object(objects, id)?,
         None => Some(pat_entry),
     };
     let Some(pat_obj) = pat_resolved else {
@@ -680,7 +680,7 @@ where
     };
 
     let resolved = match shading_obj.as_reference() {
-        Some(id) => objects.resolve(id)?,
+        Some(id) => read::object(objects, id)?,
         None => Some(shading_obj),
     };
     let (dict, stream_id, sh_span) = match resolved {

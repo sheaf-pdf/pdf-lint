@@ -1,21 +1,14 @@
-//! Lifetime-narrowing `Resolve`/`Streams` wrappers, collision-free ephemeral
-//! object overlays, and `Sink` adapters for domain crate faults.
+//! Lifetime-narrowing `Resolve`/`Streams` wrappers and `Sink` adapters for
+//! domain crate faults.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::{DecodedStream, Object, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{DecodedStream, Object, ObjectId, Resolve, Streams, Unreadable};
 
 use crate::fault::Fault;
-
-/// Reserved generation number (`65535`, ISO 32000-2 §7.5.4 free-head generation)
-/// used for ephemeral synthesized appearance resources, paired with an explicit
-/// collision check against `base` ([`alloc_ephemeral_block`]) so caller objects
-/// can never be shadowed.
-pub(crate) const EPHEMERAL_GEN: u16 = u16::MAX;
 
 /// Covariant lifetime-narrowing adapter over `O: Resolve<'o> + Streams + Copy`
 /// that preserves `Streams::decoded_standard` while allowing local shorter-lived
@@ -53,108 +46,6 @@ impl<'o, O: Streams> Streams for Narrow<'o, O> {
         limit: usize,
     ) -> Result<DecodedStream<'_>, Unreadable> {
         self.inner.decoded_standard(id, limit)
-    }
-}
-
-/// Overlay resolver/streams provider binding ephemeral synthesized indirect
-/// objects over `base` without mutating or shadowing the caller's document.
-#[derive(Clone, Copy)]
-pub(crate) struct EphemeralOverlay<'a, O> {
-    base: O,
-    extra: &'a BTreeMap<ObjectId, Object>,
-}
-
-impl<'a, O> EphemeralOverlay<'a, O> {
-    pub(crate) const fn new(base: O, extra: &'a BTreeMap<ObjectId, Object>) -> Self {
-        Self { base, extra }
-    }
-}
-
-/// Finds a contiguous block of `len` unallocated `(num, EPHEMERAL_GEN)` IDs
-/// disjoint from both `base` and `extra`. An ID `base` has, or that doesn't
-/// read in it, for any reason ([`Resolve::resolve`]), is taken: what the
-/// file may hold there isn't shadowed, whether or not it reads, so it needn't
-/// know why.
-pub(crate) fn alloc_ephemeral_block<'o, O: Resolve<'o>>(
-    base: O,
-    extra: &BTreeMap<ObjectId, Object>,
-    cursor: &mut u32,
-    len: u32,
-) -> Option<u32> {
-    if len == 0 {
-        return None;
-    }
-    loop {
-        let start = *cursor;
-        let end = start.checked_add(len)?;
-        let conflict = (start..end).find(|&n| {
-            let candidate = ObjectId::new(n, EPHEMERAL_GEN);
-            extra.contains_key(&candidate) || !matches!(base.resolve(candidate), Ok(None))
-        });
-        match conflict {
-            Some(bad) => *cursor = bad.checked_add(1)?,
-            None => {
-                *cursor = end;
-                return Some(start);
-            }
-        }
-    }
-}
-
-impl<'o, 'a: 'o, O: Resolve<'o>> Resolve<'o> for EphemeralOverlay<'a, O> {
-    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        if id.generation == EPHEMERAL_GEN
-            && let Some(obj) = self.extra.get(&id)
-        {
-            return Ok(Some(obj));
-        }
-        self.base.resolve(id)
-    }
-}
-
-impl<'a, O: Streams> Streams for EphemeralOverlay<'a, O> {
-    fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
-        if id.generation == EPHEMERAL_GEN
-            && let Some(obj) = self.extra.get(&id)
-        {
-            let bytes = obj
-                .as_stream()
-                .and_then(|s| s.data.bytes())
-                .ok_or_else(|| Unreadable::new(id, Why::Damaged, "not an in-memory stream"))?;
-            if bytes.len() > limit {
-                return Err(Unreadable::new(
-                    id,
-                    Why::Limit,
-                    "ephemeral stream exceeds limit",
-                ));
-            }
-            return Ok(Cow::Borrowed(bytes));
-        }
-        self.base.decoded(id, limit)
-    }
-
-    fn decoded_standard(
-        &self,
-        id: ObjectId,
-        limit: usize,
-    ) -> Result<DecodedStream<'_>, Unreadable> {
-        if id.generation == EPHEMERAL_GEN
-            && let Some(obj) = self.extra.get(&id)
-        {
-            let bytes = obj
-                .as_stream()
-                .and_then(|s| s.data.bytes())
-                .ok_or_else(|| Unreadable::new(id, Why::Damaged, "not an in-memory stream"))?;
-            if bytes.len() > limit {
-                return Err(Unreadable::new(
-                    id,
-                    Why::Limit,
-                    "ephemeral stream exceeds limit",
-                ));
-            }
-            return Ok(DecodedStream::new(Cow::Borrowed(bytes), None));
-        }
-        self.base.decoded_standard(id, limit)
     }
 }
 
@@ -263,47 +154,5 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_forms::Fault> for FormSinkAdapter<'_, S> 
 
     fn fault(&mut self, at: Place, fault: pdf_forms::Fault) {
         self.0.fault(at, Fault::Form(fault));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Objects 1 and 3 in the free head's generation, 1 doesn't read.
-    struct Held;
-
-    impl<'o> Resolve<'o> for &'o Held {
-        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-            static NULL: Object = Object::null();
-            match id.number {
-                1 => Err(Unreadable::new(id, Why::Locked, "behind a password")),
-                3 => Ok(Some(&NULL)),
-                _ => Ok(None),
-            }
-        }
-    }
-
-    /// An ID the file holds is taken, as is one that doesn't read, whatever
-    /// the reason: neither is shadowed by what an appearance is made of.
-    #[test]
-    fn an_id_that_doesnt_read_is_taken_and_never_shadowed() {
-        let mut extra = BTreeMap::new();
-        let mut cursor = 1;
-        assert_eq!(
-            alloc_ephemeral_block(&Held, &extra, &mut cursor, 1),
-            Some(2)
-        );
-        assert_eq!(cursor, 3);
-        extra.insert(ObjectId::new(4, EPHEMERAL_GEN), Object::null());
-        assert_eq!(
-            alloc_ephemeral_block(&Held, &extra, &mut cursor, 2),
-            Some(5)
-        );
-        let mut cursor = 1;
-        assert_eq!(
-            alloc_ephemeral_block(&Held, &extra, &mut cursor, 2),
-            Some(5)
-        );
     }
 }

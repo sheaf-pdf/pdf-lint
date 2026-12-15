@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{self, Budget, Refused};
 use pdf_objects::{Dict, ObjectId, Resolve, Rules, Streams, Unreadable, Why, access};
 
 use crate::limits::OUTPUT_INTENTS;
@@ -25,8 +25,9 @@ pub struct OutputIntent<'s> {
     /// The profiles before it gone without, in the order they were met, each
     /// as the reader says why: its data broken in the file or through a
     /// filter the reader doesn't take ([`Unreadable::goes_without`]), or
-    /// past what the budget allows one stream ([`Why::Limit`]). A caller
-    /// with a sink tells them; none is charged.
+    /// past what the budget allows one stream ([`Why::Limit`]), its
+    /// `stream_bytes` or what's left of its memory, as its words say. A
+    /// caller with a sink tells them; none is charged.
     pub passed: Vec<Unreadable>,
 }
 
@@ -67,11 +68,12 @@ impl fmt::Debug for OutputIntent<'_> {
 /// none, the one its reference names, whose data then says why. A profile is
 /// decoded within what `budget` allows one stream ([`Budget::stream_limit`])
 /// and charged to its memory, for the caller to give back once it lets the
-/// profile go ([`Budget::release_memory`]). One whose data the file broke, or
-/// that's through a filter the reader doesn't take, or past that limit, is
-/// gone without, kept in [`OutputIntent::passed`] with why, and the next
-/// entry is looked at. The entries looked at are few, so looking charges no
-/// work.
+/// profile go ([`Budget::release_memory`]), more than that limit distrusted
+/// ([`limits::decoded_charged`]). One whose data the file broke, or that's
+/// through a filter the reader doesn't take, or past that limit, its
+/// `stream_bytes` or what's left of its memory, is gone without, kept in
+/// [`OutputIntent::passed`] with why, and the next entry is looked at. The
+/// entries looked at are few, so looking charges no work.
 ///
 /// ```
 /// use pdf_color::pdf_objects::limits::Budget;
@@ -149,22 +151,24 @@ where
         let Some(id) = id else {
             continue;
         };
-        let limit = budget.stream_limit();
-        match objects.decoded(id, limit) {
-            // Within the limit, it's within what's left of the memory.
-            Ok(data) if data.len() <= limit && budget.charge_memory(data.len()).is_ok() => {
+        match limits::decoded_charged(objects, id, budget) {
+            Ok(data) => {
                 found.profile = Some((id, data));
                 return Ok(found);
             }
-            // More than was asked for is past the limit, whatever gave it.
-            Ok(_) => {
-                let words = format!("{id} R decodes past {limit} bytes");
+            // Past what's left of the memory, it's gone without as one past the stream's limit
+            // is, as pdf-color goes without what any of the budget's limits refuses, its words
+            // saying which ran out.
+            Err(Refused::Budget(exhausted)) => {
+                let words = format!("{id} R: {exhausted}");
                 found.passed.push(Unreadable::new(id, Why::Limit, words));
             }
-            Err(unreadable) if unreadable.goes_without() || unreadable.why == Why::Limit => {
+            Err(Refused::Unreadable(unreadable))
+                if unreadable.goes_without() || unreadable.why == Why::Limit =>
+            {
                 found.passed.push(unreadable);
             }
-            Err(unreadable) => return Err(unreadable),
+            Err(Refused::Unreadable(unreadable)) => return Err(unreadable),
         }
     }
     Ok(found)
@@ -469,5 +473,25 @@ mod tests {
         let passed = vec![(4, Why::Limit), (5, Why::Limit), (6, Why::Limit)];
         assert_eq!(read, (None, passed));
         assert_eq!((asked, charged), (vec![(4, 3), (5, 3), (6, 3)], 0));
+
+        // Which ran out is said: the stream's limit in the reader's words, or
+        // the family's where it gave more; the memory as the budget says it.
+        let said = |bounds: Bounds, held: usize, over: bool| {
+            let mut failing = Failing::new(&objects);
+            failing.over = over;
+            let mut budget = bounds.budget();
+            budget.charge_memory(held).unwrap();
+            let read = output_intent(&failing, &catalog, Rules::Iso, &mut budget).unwrap();
+            read.passed[0].to_string()
+        };
+        let narrow = whole.with_stream_bytes(8);
+        assert_eq!(said(narrow, 0, false), "past the limit");
+        assert_eq!(said(narrow, 0, true), "4 0 R decodes past 8 bytes");
+        for over in [false, true] {
+            assert_eq!(
+                said(whole, 56, over),
+                "4 0 R: memory budget exceeded (56 + 9 > 64 bytes)"
+            );
+        }
     }
 }

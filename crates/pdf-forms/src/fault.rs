@@ -16,6 +16,10 @@ pub enum Fault {
     ReferenceLoop,
     /// An indirect object could not be parsed (`Why::Damaged`).
     DamagedObject(ObjectId),
+    /// A stream's data is through a filter the reader doesn't take
+    /// (`Why::Filter`): a text field's value given as a text stream so,
+    /// which is read as no text, as a damaged one is.
+    Undecoded(ObjectId),
     /// A dictionary entry did not have the type required by ISO 32000-2.
     WrongType {
         /// Dictionary key name (e.g. `"Fields"`, `"Kids"`, `"Ff"`, `"Q"`).
@@ -81,6 +85,7 @@ impl fmt::Display for Fault {
         match self {
             Self::ReferenceLoop => f.write_str("indirect reference loop"),
             Self::DamagedObject(id) => write!(f, "object {id} is damaged"),
+            Self::Undecoded(id) => write!(f, "object {id}'s data is through a filter not decoded"),
             Self::WrongType { key } => write!(f, "form /{key} has an unexpected value type"),
             Self::FieldNotDict => f.write_str("a field entry is not a dictionary"),
             Self::DirectField => f.write_str("a field is a direct dictionary"),

@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use pdf_forms::group::FieldGroup;
 use pdf_forms::pdf_objects::limits::Budget;
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
-use pdf_forms::pdf_objects::{Object, Resolve, Str, Value};
+use pdf_forms::pdf_objects::{Object, ObjectId, Resolve, Str, Streams, Value};
 use pdf_forms::pdf_semantics::pages;
 use pdf_forms::{Field, FieldKind, FieldValue, Form, FormKind};
 use pdf_structure::{Reading, read};
@@ -139,8 +139,11 @@ fn forms_answer(bytes: &[u8]) -> String {
         );
         if field.kind() == Some(FieldKind::Text) {
             let value = match field.value() {
-                Some(FieldValue::Text(text)) => text.as_str(),
-                _ => "",
+                Some(FieldValue::Text(text)) => text.clone(),
+                Some(FieldValue::Stream(Some(stream))) => {
+                    stream_value(objects, field, entry.as_reference(), *stream)
+                }
+                _ => String::new(),
             };
             words.push_str(&format!(" value {}", esc(value.as_bytes())));
         }
@@ -151,6 +154,49 @@ fn forms_answer(bytes: &[u8]) -> String {
     } else {
         out.join(" ; ")
     }
+}
+
+/// A text field's value that is a text stream, read as the appearance of its widget `widget`
+/// reads it (`widget_text`): its text, or none where it isn't read.
+#[cfg(feature = "text-layout")]
+fn stream_value<'o>(
+    objects: impl Resolve<'o> + Streams + Copy,
+    field: &Field<'o>,
+    widget: Option<ObjectId>,
+    _: ObjectId,
+) -> String {
+    let widget = (field.widgets().iter()).find(|found| found.id() == widget);
+    let text = widget.and_then(|widget| {
+        let (rules, budget) = (Rules::Pdfium, &mut Budget::default());
+        let read = pdf_forms::appearance::widget_text(
+            objects,
+            field,
+            widget,
+            rules,
+            None,
+            budget,
+            &mut (),
+        );
+        read.ok()
+    });
+    text.map(|text| text.field().text.to_owned())
+        .unwrap_or_default()
+}
+
+/// A text field's value that is the text stream `stream`, without `text-layout`, which makes
+/// appearances: its data decoded and read as a text string, as an appearance reads it; none
+/// where it doesn't decode.
+#[cfg(not(feature = "text-layout"))]
+fn stream_value<'o>(
+    objects: impl Resolve<'o> + Streams + Copy,
+    _: &Field<'o>,
+    _: Option<ObjectId>,
+    stream: ObjectId,
+) -> String {
+    use pdf_forms::pdf_objects::text;
+    let data = objects.decoded(stream, usize::MAX);
+    data.map(|data| text::decode_str(&data, Rules::Pdfium))
+        .unwrap_or_default()
 }
 
 /// `differ.tsv`'s lines, each cut at its tabs: a `forms` case's name and

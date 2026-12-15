@@ -48,7 +48,7 @@ use crate::encode::{
 use crate::error::{Error, Unwritable};
 use crate::fault::Fault;
 use crate::geom::{Matrix, PageGeom, Point, Rect, Rotation};
-use crate::interp::{Event, Forms, Kind, Opts, Wants, interpret_with};
+use crate::interp::{Event, Forms, Kind, Opts, Wants, holding, interpret_held};
 use crate::phases::phase;
 use crate::state::{State, nums};
 
@@ -983,6 +983,30 @@ where
         "detect_invisible_text",
         bytes = content.bytes().len()
     );
+    holding(content, budget, |budget, held| {
+        detect_held(
+            objects, content, resources, fonts, page_box, forms, budget, held, sink,
+        )
+    })
+}
+
+/// [`detect_invisible_text_with`]'s work, `content` held by it ([`holding`]).
+#[allow(clippy::too_many_arguments)]
+fn detect_held<'o, O, S>(
+    objects: O,
+    content: &Concat<'_>,
+    resources: Option<&'o Object>,
+    fonts: &Fonts,
+    page_box: Rect,
+    forms: Forms,
+    budget: &mut Budget,
+    held: &mut usize,
+    sink: &mut S,
+) -> Result<InvisibleTextReport, Error>
+where
+    O: Resolve<'o> + Streams + Copy,
+    S: Sink<Fault> + ?Sized,
+{
     let mut report = InvisibleTextReport::default();
     let mut image_rects: Vec<Rect> = Vec::new();
     let valid_page = !page_box.is_empty() && page_box.is_finite();
@@ -997,15 +1021,16 @@ where
         },
     };
 
-    interpret_with(
+    interpret_held(
         objects,
         content,
         resources,
         fonts,
         opts,
         budget,
+        held,
         sink,
-        |event| {
+        &mut |event| {
             match event.kind {
                 Kind::Text(show) => {
                     let is_invisible_mode =
@@ -1362,7 +1387,7 @@ impl fmt::Debug for StrippedPage {
 /// [`pdf_content_streams::splice`] first so untouched page streams stay
 /// byte-for-byte identical. Otherwise (or if splicing is refused because the
 /// marked block leaks graphics state), it rewrites the affected streams via
-/// [`interpret_with`] while preserving visible glyphs (including exact
+/// [`interpret_with`](crate::interpret_with) while preserving visible glyphs (including exact
 /// positioning when visible and invisible text share one `BT ... ET`),
 /// clipping text (`7 Tr`), paths, images, and inline images.
 ///
@@ -1409,17 +1434,19 @@ where
     if let Some(unreadable) = content.undecoded().first() {
         return Err(Error::PageStream(unreadable.clone()));
     }
+    // The content is held once while it's scanned and rewritten.
+    holding(content, budget, |budget, held| {
+        // Fast path: surgical zero-copy splice when targeting a MarkedTag alone
+        // and no Form XObject holds that tag.
+        if let StripTarget::MarkedTag(tag) = &opts.target
+            && let Some(spliced) =
+                try_splice_marked_tag(objects, content, resources, fonts, tag, opts.forms, budget)?
+        {
+            return Ok(spliced);
+        }
 
-    // Fast path: surgical zero-copy splice when targeting a MarkedTag alone
-    // and no Form XObject holds that tag.
-    if let StripTarget::MarkedTag(tag) = &opts.target
-        && let Some(spliced) =
-            try_splice_marked_tag(objects, content, resources, fonts, tag, opts.forms, budget)?
-    {
-        return Ok(spliced);
-    }
-
-    strip_via_interpret(objects, content, resources, fonts, opts, budget, sink)
+        strip_via_interpret(objects, content, resources, fonts, opts, budget, held, sink)
+    })
 }
 
 /// Attempts surgical removal of top-level marked-content ranges matching `tag`
@@ -1446,7 +1473,10 @@ where
     if forms == Forms::Descend {
         let mut found_in_form = false;
         let mut found_on_page = false;
-        interpret_with(
+        // The forms the scan reads are let go as it ends, and given back then:
+        // the rewrite reads them again.
+        let mut scanned = 0;
+        let scan = interpret_held(
             objects,
             content,
             resources,
@@ -1456,8 +1486,9 @@ where
                 wants: Wants::NONE,
             },
             budget,
+            &mut scanned,
             &mut (),
-            |event| {
+            &mut |event| {
                 if let Kind::MarkedBegin(mark) = event.kind
                     && &*mark.tag == tag
                 {
@@ -1469,7 +1500,9 @@ where
                 }
                 ControlFlow::Continue(())
             },
-        )?;
+        );
+        budget.release_memory(scanned);
+        scan?;
         if found_in_form {
             return Ok(None);
         }
@@ -1555,7 +1588,8 @@ where
 }
 
 /// Full interpreter-backed stripping pass over the page and (when enabled)
-/// every Form XObject it draws.
+/// every Form XObject it draws, `content` held by the caller ([`holding`]).
+#[allow(clippy::too_many_arguments)]
 fn strip_via_interpret<'o, O, S>(
     objects: O,
     content: &Concat<'_>,
@@ -1563,6 +1597,7 @@ fn strip_via_interpret<'o, O, S>(
     fonts: &Fonts,
     opts: &StripOpts,
     budget: &mut Budget,
+    held: &mut usize,
     sink: &mut S,
 ) -> Result<StrippedPage, Error>
 where
@@ -1584,15 +1619,16 @@ where
         },
     };
 
-    interpret_with(
+    interpret_held(
         objects,
         content,
         resources,
         fonts,
         interp_opts,
         budget,
+        held,
         sink,
-        |mut event| {
+        &mut |mut event| {
             match &event.kind {
                 Kind::FormBegin(form) => {
                     // Flush any pending text op in the enclosing stream before

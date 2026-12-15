@@ -65,6 +65,7 @@ use crate::font::{Base, OutlineOutcome, OutlineVerb, OwnText, Simple, SimpleMap}
 use crate::type1::Refusal;
 use keys::Keys;
 use pdf_objects::limits::Budget;
+use pdf_objects::text::pdf_doc_char;
 
 use crate::limits::Caps;
 use crate::{Encoding, GlyphBox, glyph_text, name_code_point, type1};
@@ -1332,26 +1333,22 @@ impl Gid {
     }
 }
 
-/// ISO 32000-2 Annex D.2 `PDFDocEncoding` scalar lookup for best-effort glyph
-/// resolution when `/BaseEncoding /PDFDocEncoding` is used with an embedded program.
-fn pdf_doc_unicode(code: u8) -> Option<u32> {
-    const LOW: [u32; 8] = [
-        0x02d8, 0x02c7, 0x02c6, 0x02d9, 0x02dd, 0x02db, 0x02da, 0x02dc,
-    ];
-    const HIGH: [u32; 32] = [
-        0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044, 0x2039, 0x203a, 0x2212,
-        0x2030, 0x201e, 0x201c, 0x201d, 0x2018, 0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x0141,
-        0x0152, 0x0160, 0x0178, 0x017d, 0x0131, 0x0142, 0x0153, 0x0161, 0x017e, 0,
-    ];
-    match code {
-        0x18..=0x1f => Some(LOW[usize::from(code - 0x18)]),
-        0x80..=0x9f => match HIGH[usize::from(code - 0x80)] {
-            0 => None,
-            u => Some(u),
-        },
-        0x7f | 0xad => None,
-        0x20..=0x7e | 0xa0..=0xff => Some(u32::from(code)),
-        _ => None,
+/// What a charmap is looked up at for the glyph that best draws `code` of a font whose
+/// base encoding is PDFDocEncoding, which PDFium finds by the code's name in a table of
+/// its own of the encoding. Where the charmap takes a code point, it's the character
+/// PDFDocEncoding has at the code (ISO 32000-2, Annex D.2), the name's: the Euro at
+/// 0xA0. Where it takes a code (`by_code`), it's the code itself: a symbol `cmap` is
+/// looked up by the code whatever its name, and a program's own encoding has the name's
+/// glyph at the code where that encoding is PDFDocEncoding's. From 0x80 to 0x9F, whose
+/// characters are past a byte, it's nothing by code. None for a font of another base,
+/// and for a code the encoding has no character at.
+fn pdf_doc_lookup(base: Base, code: u8, by_code: bool) -> Option<u32> {
+    let character = (base == Base::PdfDoc)
+        .then(|| pdf_doc_char(code))
+        .flatten()?;
+    match by_code {
+        true => (!(0x80..=0x9f).contains(&code)).then_some(u32::from(code)),
+        false => Some(u32::from(character)),
     }
 }
 
@@ -1525,19 +1522,17 @@ fn truetype_gids(
         for (code, slot) in gids.iter_mut().enumerate() {
             let name = match names.name(code as u8) {
                 Named::Unknown => {
-                    let best = (names.base == Base::PdfDoc)
-                        .then(|| pdf_doc_unicode(code as u8))
-                        .flatten()
-                        .and_then(|u| match kind {
-                            Mapped::Unicode => charmaps.gid(u).best_non_zero(),
-                            Mapped::MacRoman => {
-                                mac_roman_code(u).and_then(|m| charmaps.gid(m).best_non_zero())
-                            }
-                            Mapped::Symbol => u8::try_from(u)
-                                .ok()
-                                .and_then(|b| charmaps.ms_symbol(b).best_non_zero()),
-                            Mapped::Other => None,
-                        });
+                    let looked = pdf_doc_lookup(names.base, code as u8, kind == Mapped::Symbol);
+                    let best = looked.and_then(|u| match kind {
+                        Mapped::Unicode => charmaps.gid(u).best_non_zero(),
+                        Mapped::MacRoman => {
+                            mac_roman_code(u).and_then(|m| charmaps.gid(m).best_non_zero())
+                        }
+                        Mapped::Symbol => u8::try_from(u)
+                            .ok()
+                            .and_then(|b| charmaps.ms_symbol(b).best_non_zero()),
+                        Mapped::Other => None,
+                    });
                     *slot = Gid::Unknown(best);
                     text.push(None);
                     continue;
@@ -1658,10 +1653,8 @@ fn type1_gids(
                     Gid::Unknown(best) => (Gid::Unknown(best), None),
                 },
                 Named::Unknown => {
-                    let best = (encoding.base == Base::PdfDoc)
-                        .then(|| pdf_doc_unicode(code as u8))
-                        .flatten()
-                        .and_then(|u| charmaps.gid(u).best_non_zero());
+                    let looked = pdf_doc_lookup(encoding.base, code as u8, charmaps.by_code());
+                    let best = looked.and_then(|u| charmaps.gid(u).best_non_zero());
                     (Gid::Unknown(best), None)
                 }
             };
@@ -1679,8 +1672,8 @@ fn type1_gids(
                 continue;
             }
             Named::Unknown => {
-                let best = (encoding.base == Base::PdfDoc && unicode)
-                    .then(|| pdf_doc_unicode(code as u8))
+                let best = unicode
+                    .then(|| pdf_doc_lookup(encoding.base, code as u8, false))
                     .flatten()
                     .and_then(|u| charmaps.gid(u).best_non_zero());
                 *slot = Gid::Unknown(best);
@@ -2055,6 +2048,19 @@ impl<'a> Charmaps<'a> {
             },
         };
         Gid::of(if found < self.glyphs { found } else { 0 })
+    }
+
+    /// Whether the charmap selected is looked up by code, not by code point: a Type 1
+    /// or CFF program's own encoding, or a `cmap` subtable FreeType takes for no Unicode
+    /// one; not one FreeType makes of the glyphs' names, ISOLatin1Encoding's among them,
+    /// which is looked up by their code points.
+    fn by_code(&self) -> bool {
+        let selected = self.selected.and_then(|i| self.maps.get(i));
+        selected.is_some_and(|m| match m.lookup {
+            Lookup::Codes(_) => true,
+            Lookup::Names(_) => false,
+            Lookup::Table(_) | Lookup::Format2(_) | Lookup::Format4(_) => !m.unicode,
+        })
     }
 
     /// `GetGlyphIndexForMSSymbol`: the code in the symbol font's private

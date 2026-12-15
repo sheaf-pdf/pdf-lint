@@ -72,6 +72,16 @@ pub enum Fault {
         "damaged content, Type 3 CharProc, appearance stream, or output intent profile skipped"
     )]
     SkippedStream,
+    /// A widget with no appearance written whose appearance couldn't be
+    /// made is drawn as nothing, and why it couldn't, as pdf-forms says it
+    /// ([`Unmade`](pdf_forms::appearance::Unmade)): any reason but the
+    /// budget run out and an object that doesn't read for the caller's
+    /// reason, which fail the render, and a widget with no box to draw in,
+    /// which is nothing to draw. With `text-layout`, under which alone an
+    /// appearance is made.
+    #[cfg(feature = "text-layout")]
+    #[error("a widget's appearance couldn't be made, and nothing is drawn for it: {0}")]
+    SkippedWidget(pdf_forms::appearance::Unmade),
     /// A stroke dash pattern exceeded the per-path segment expansion cap and was
     /// drawn as a solid stroke.
     #[error("dense dash pattern exceeded segment cap; drawn solid")]

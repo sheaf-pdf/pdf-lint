@@ -84,13 +84,15 @@ pub use xref::{Entry, Section};
 pub(crate) use append::as_written;
 
 /// The object numbers a written file may use are below it: the
-/// 8,388,607 indirect objects a file may hold (ISO 32000-1, Annex C), so
-/// that a whole file's cross-reference section, which lists every number
-/// from 0, has at most that many rows. It's below 2^24 too: RC4's and
+/// 8,388,607 indirect objects ISO 32000-1 lets a file hold (Annex C; ISO
+/// 32000-2 keeps no such limit), so that a whole file's cross-reference
+/// section, which lists every number from 0, has at most that many rows. It's below 2^24 too: RC4's and
 /// AES-128's key for an object is made from the low three bytes of its
 /// number (ISO 32000-2, 7.6.3, Algorithm 1), so no two numbers below it
-/// share a key.
-pub const NUMBERS: u32 = 8_388_607;
+/// share a key. It's pdf-objects' constant
+/// ([`limits::NUMBERS`](pdf_objects::limits::NUMBERS)), which a reader that
+/// numbers objects of its own beside a file's numbers them above.
+pub const NUMBERS: u32 = pdf_objects::limits::NUMBERS;
 
 /// How the writer deflates what it compresses, a whole file's
 /// cross-reference stream and each object stream: on which of

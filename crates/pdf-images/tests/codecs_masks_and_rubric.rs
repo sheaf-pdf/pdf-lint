@@ -708,6 +708,7 @@ fn jbig2_embedded_and_jbig2_globals_halftone_and_clean_flate_reencode() {
 
     // 2. JBIG2 with indirect `/JBIG2Globals` Pattern Dictionary + Halftone Region
     let (globals_data, page_data) = build_jbig2_with_globals_8x4();
+    let page_len = page_data.len();
     let globals_id = ObjectId::new(10, 0);
     let mut store = BTreeMap::new();
     store.insert(
@@ -740,6 +741,43 @@ fn jbig2_embedded_and_jbig2_globals_halftone_and_clean_flate_reencode() {
     assert_eq!(ht_rgba.pixel(3, 3), Some([0, 0, 0, 255]));
     assert_eq!(ht_rgba.pixel(4, 0), Some([255, 255, 255, 255]));
     assert_eq!(ht_rgba.pixel(7, 3), Some([255, 255, 255, 255]));
+
+    // Globals past the budget's `stream_bytes` are one of the image's buffers past it, the
+    // image refused alone as where its own stream is; past what's left of its memory, where
+    // that's the less, the budget's run out.
+    let mut long = BTreeMap::new();
+    long.insert(
+        globals_id,
+        Object::from(Stream::new(Dict::new(), vec![0; 4096])),
+    );
+    let decoded = |bounds: Bounds| {
+        decode_stream_raw(
+            empty_provider(&long),
+            &ht_stream,
+            None,
+            &DecodeOptions::PDFIUM,
+            &mut bounds.budget(),
+        )
+        .unwrap_err()
+    };
+    let narrow = Bounds::DEFAULT.with_stream_bytes(1024);
+    assert_eq!(
+        decoded(narrow),
+        Error::TooLarge {
+            bytes: 1025,
+            max: 1024
+        }
+    );
+    // The image's own stream's bytes held, what's left is the less.
+    assert_eq!(page_len, 96);
+    assert_eq!(
+        decoded(narrow.with_memory(1024)),
+        Error::Budget(BudgetExhausted::Memory {
+            used: 96,
+            requested: 1024 - 96 + 1,
+            limit: 1024,
+        })
+    );
 }
 
 #[test]

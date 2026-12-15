@@ -107,6 +107,17 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::Image(pdf_images::Fault::ShortStream),
     ];
     said.extend(faults.iter().map(ToString::to_string));
+    // Why a widget's skipped, a character of the file's that turns the
+    // text's direction among it.
+    #[cfg(feature = "text-layout")]
+    said.push({
+        use pdf_forms::appearance::Unmade;
+        let character = pdf_gfx::UnencodableChar {
+            at: 0,
+            character: '\u{202e}',
+        };
+        Fault::SkippedWidget(Unmade::Unencodable(character)).to_string()
+    });
     let id = ObjectId::new(4, 0);
     let errors = [
         Error::Unreadable(Unreadable::new(id, Why::Locked, "4 0 R doesn't read")),

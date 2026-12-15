@@ -18,9 +18,12 @@
 //! they are, or refused for a value that wouldn't; its trailer's `/Info`, and
 //! each of its first objects, read as a document information dictionary by
 //! both rules, the same whatever hears its faults, a date kept as its text
-//! where one's told, and the same entries there by either; and read as a
-//! file, its trees, pages, metadata stream and `/Info` over a reading and the
-//! document it makes the same.
+//! where one's told, and the same entries there by either; each write into a
+//! store on its catalog (an embedded file, pages, claims, metadata, an
+//! outline, page labels, a view) putting nothing where it fails, and nothing
+//! of the file's but the catalog or the page tree's root where it writes;
+//! and read as a file, its trees, pages, metadata stream and `/Info` over a
+//! reading and the document it makes the same, the writes held over each.
 
 #![no_main]
 

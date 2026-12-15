@@ -14,7 +14,7 @@
 //! other reason an object doesn't read is the `Err`.
 
 use pdf_objects::access;
-use pdf_objects::{Dict, Object, Resolve, Rules, Unreadable};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Unreadable};
 
 /// How many of an array's numbers [`floats`] reads at most: more than any
 /// entry the render reads so has a use for (a mesh's `/Decode` takes 36).
@@ -36,6 +36,19 @@ pub(crate) fn direct<'o, R: Resolve<'o>>(
     Ok(reached
         .map(|reached| reached.object)
         .filter(|o| !o.is_null()))
+}
+
+/// Object `id`, one reference, by the read triage ([`access::resolve_with`]):
+/// none where there's none or where the file damaged it, as PDFium draws
+/// without an object it can't parse; any other reason it doesn't read is the
+/// `Err`. For an object the render reaches by its number (a pattern, a
+/// shading, a soft mask's group, an appearance), each of which says what
+/// wasn't drawn for none.
+pub(crate) fn object<'o, R: Resolve<'o>>(
+    objects: R,
+    id: ObjectId,
+) -> Result<Option<&'o Object>, Unreadable> {
+    access::resolve_with(&objects, id, None, None, &mut ())
 }
 
 /// The dictionary `value` is: by PDFium's rules as `GetDict` reaches one,

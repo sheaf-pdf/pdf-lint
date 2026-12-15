@@ -319,6 +319,39 @@ fn default_decode_and_lookup_extraction_helpers() {
     } else {
         panic!("expected Space::Indexed");
     }
+
+    // A lookup stream's data is asked for within the limit, and what gives
+    // more than it asked for is past it, whatever it says.
+    #[derive(Clone, Copy)]
+    struct Over<'o>(&'o Object);
+    impl<'o> Resolve<'o> for Over<'o> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            Ok((id.number == 8).then_some(self.0))
+        }
+    }
+    impl Streams for Over<'_> {
+        fn decoded(
+            &self,
+            _: ObjectId,
+            limit: usize,
+        ) -> Result<std::borrow::Cow<'_, [u8]>, Unreadable> {
+            Ok(vec![0; limit + 1].into())
+        }
+    }
+    let table = Object::from(Stream::new(dict! {}, Vec::new()));
+    let over = Over(&table);
+    let indexed_stream = Object::from(vec![
+        Object::name("Indexed"),
+        Object::name("DeviceGray"),
+        Object::from(1),
+        Object::reference(8),
+    ]);
+    let Some(Space::Indexed(idx)) =
+        Space::read(over, &indexed_stream, &mut Budget::default(), &mut ()).unwrap()
+    else {
+        panic!("expected Space::Indexed");
+    };
+    assert_eq!(idx.lookup_bytes(&over, 3), Err(LookupError::Limit));
 }
 
 #[test]

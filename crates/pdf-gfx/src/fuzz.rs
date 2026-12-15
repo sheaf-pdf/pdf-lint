@@ -993,7 +993,7 @@ where
         let mut join = Join::new(&BOUNDS);
         if let Some(contents) = page_dict.get(b"Contents")
             && join
-                .push_contents(streams, contents, Rules::Pdfium)
+                .push_contents(streams, contents, Rules::Pdfium, &mut BOUNDS.budget())
                 .is_err()
         {
             continue;

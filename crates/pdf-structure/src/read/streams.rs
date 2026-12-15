@@ -1145,6 +1145,59 @@ fn a_streams_data_handed_out_leaves_the_reading_the_whole_read() {
     assert_eq!(reading.reader.budget.load(Ordering::Relaxed), 0);
 }
 
+/// A stream whose decode fails says what its filters wrote before it did,
+/// as each of a reading, a reading with its document and a document gives
+/// it, its first filter's among it, which no error holds: stream 1's first
+/// `/ASCIIHexDecode` gives "x>", which its second refuses at its first
+/// byte; stream 2 is past the limit after its filter wrote to it; stream 3
+/// decodes, and stream 4 has no filter, each spending nothing a failure
+/// says.
+#[test]
+fn a_failed_decode_says_what_its_filters_wrote() {
+    let hex = || Object::name("ASCIIHexDecode");
+    let objects = [
+        (
+            1,
+            Body::stream(dict! { "Filter" => vec![hex(), hex()] }, b"783E>"),
+        ),
+        (
+            2,
+            Body::stream(dict! { "Filter" => hex() }, b"30313233343536>"),
+        ),
+        (3, Body::stream(dict! { "Filter" => hex() }, b"41>")),
+        (4, Body::stream(dict! {}, b"0123456789")),
+    ];
+    let file = fixture::file("1.7", &objects, dict! {}, fixture::Xref::Table);
+    let reading = open(&file, &[], &Options::DEFAULT);
+    let with = WithReading::new(&file[..], &Options::DEFAULT).unwrap();
+    // A document holding the streams' bytes, which it decodes itself.
+    let mut document = Document::new(Version::new(1, 7), dict! {});
+    for (n, object) in &objects {
+        let Body::Stream(dict, data) = object else {
+            unreachable!("each a stream");
+        };
+        document.insert(*n, pdf_objects::Stream::new(dict.clone(), data.clone()));
+    }
+    let id = |n| ObjectId::new(n, 0);
+    let streams: [&dyn Streams; 3] = [&reading, &with, &document];
+    for (i, streams) in streams.into_iter().enumerate() {
+        let failed = streams.decoded(id(1), 64).unwrap_err();
+        assert_eq!((failed.why, failed.spent()), (Why::Damaged, 2), "{i}");
+        let standard = streams.decoded_standard(id(1), 64).unwrap_err();
+        assert_eq!((standard.why, standard.spent()), (Why::Damaged, 2), "{i}");
+        let past = streams.decoded(id(2), 4).unwrap_err();
+        assert_eq!((past.why, past.spent()), (Why::Limit, 4), "{i}");
+        assert_eq!(&*streams.decoded(id(3), 64).unwrap(), b"A", "{i}");
+        let unfiltered = streams.decoded(id(4), 4).unwrap_err();
+        assert_eq!((unfiltered.why, unfiltered.spent()), (Why::Limit, 0), "{i}");
+    }
+    // The checker's account keeps nothing of it, and holds what it had.
+    let Err(Error::Decode(error)) = reading.decoded_within(id(1), 64) else {
+        panic!("stream 1 doesn't decode");
+    };
+    assert!(error.data.is_empty());
+}
+
 /// `decoded_within` at its limit and a byte past it, filtered and not, in
 /// memory and by position; never past the reading's own limit, an unfiltered
 /// stream cut there too, whatever the limit asked (`usize::MAX` among them),

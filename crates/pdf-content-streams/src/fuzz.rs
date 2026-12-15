@@ -305,8 +305,9 @@ impl<'o> Resolve<'o> for &'o File {
 impl Streams for File {
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
         match self.data.get(&id) {
+            // As a decoder that wrote up to the limit before it stopped.
             Some(Ok(data)) if data.len() > limit => {
-                Err(Unreadable::new(id, Why::Limit, "past the limit"))
+                Err(Unreadable::new(id, Why::Limit, "past the limit").with_spent(limit))
             }
             Some(Ok(data)) => Ok(Cow::Borrowed(data)),
             Some(Err(why)) => Err(Unreadable::new(id, *why, "its data doesn't read")),
@@ -331,40 +332,53 @@ pub(crate) enum Contents {
 /// nothing, and through its chain under ISO's (7.3.10), one on a loop naming
 /// nothing; a stream, or an array of elements each a stream or, if not, an
 /// empty one; anything else nothing. A stream's data that doesn't decode for the file's own
-/// reason, damaged or through a filter not taken, is an empty one, said. An
-/// object on the way that doesn't read for the reader's own reason, or a
-/// stream's data that doesn't read for it, stops it there, as does the cap,
+/// reason, damaged or through a filter not taken, is an empty one, said, and so is
+/// `/Contents` or an element whose object on the way is in an object stream through a
+/// filter not taken. An object on the way that doesn't read for the reader's own
+/// reason, or a stream's data that doesn't read for it, stops it there, as does the cap,
 /// the space before a stream counted first.
 pub(crate) fn plainly(file: &File, contents: &Object, rules: Rules, cap: usize) -> Contents {
-    let named = |value: &Object| {
+    // What a value names, or the object on the way a filter not taken hides.
+    type Named = Result<Option<(Object, Option<ObjectId>)>, ObjectId>;
+    let named = |value: &Object| -> Result<Named, Contents> {
         let (mut value, mut named_by, mut seen) = (value.clone(), None, Vec::new());
         while let Value::Ref(id) = value.value() {
             let id = *id;
             if (named_by.is_some() && rules != Rules::Iso) || seen.contains(&id) {
-                return Ok(None);
+                return Ok(Ok(None));
             }
             seen.push(id);
             value = match file.objects.get(&id) {
-                None | Some(Err(Why::Damaged)) => return Ok(None),
+                None | Some(Err(Why::Damaged)) => return Ok(Ok(None)),
+                Some(Err(Why::Filter)) => return Ok(Err(id)),
                 Some(Err(why)) => return Err(Contents::Unread(id, *why)),
                 Some(Ok(object)) => object.clone(),
             };
             named_by = Some(id);
         }
-        Ok(Some((value, named_by)))
+        Ok(Ok(Some((value, named_by))))
     };
-    let stream = |named: &Option<(Object, Option<ObjectId>)>| match named {
-        Some((object, Some(id))) if matches!(object.value(), Value::Stream(_)) => Some(*id),
-        _ => None,
+    // The stream an element is, none, or the object a filter not taken hides.
+    let stream = |named: &Named| match named {
+        Ok(Some((object, Some(id)))) if matches!(object.value(), Value::Stream(_)) => Ok(Some(*id)),
+        Ok(_) => Ok(None),
+        Err(hidden) => Err(*hidden),
     };
     let mut joined: Vec<Vec<u8>> = Vec::new();
     let mut said = Vec::new();
-    let mut add = |id: Option<ObjectId>| {
+    let mut add = |element: Result<Option<ObjectId>, ObjectId>| {
         let with_space = joined.iter().map(Vec::len).sum::<usize>() + joined.len();
         let space = with_space.saturating_sub(usize::from(joined.is_empty()));
         if space > cap {
             return Err(Contents::Capped);
         }
+        let id = match element {
+            Ok(id) => id,
+            Err(hidden) => {
+                said.push((hidden, Why::Filter));
+                None
+            }
+        };
         let data = match id.map(|id| (id, file.data.get(&id))) {
             None => Vec::new(),
             Some((_, Some(Ok(data)))) => data.clone(),
@@ -386,10 +400,11 @@ pub(crate) fn plainly(file: &File, contents: &Object, rules: Rules, cap: usize) 
     };
     let read = (|| {
         let top = named(contents)?;
-        if let Some(id) = stream(&top) {
-            return add(Some(id));
+        match stream(&top) {
+            Ok(None) => {}
+            element => return add(element),
         }
-        if let Some((object, _)) = &top
+        if let Ok(Some((object, _))) = &top
             && let Value::Array(elements) = object.value()
         {
             for element in elements {
@@ -414,7 +429,8 @@ pub(crate) fn plainly(file: &File, contents: &Object, rules: Rules, cap: usize) 
 /// choose, each stream its element's, it's what a plain reading of PDFium's
 /// or ISO 32000-2's says ([`plainly`]): the same streams, one
 /// whose data doesn't decode for the file's own reason joined as none and
-/// said, or refused by the same object for the same reason, or past the cap.
+/// said, as is one whose object a filter not taken hides, or refused by the
+/// same object for the same reason, or past the cap.
 /// And what's listed of it with nothing decoded is what was joined
 /// ([`listed_as_joined`]). Gives what it came to under each cap.
 pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
@@ -486,9 +502,16 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
             stream_bytes: cap,
             ..LIMITS
         };
-        let mut join = Join::new(&limits.bounds());
-        let pushed = join.push_contents(&file, &contents, rules);
+        let (mut join, mut budget) = (Join::new(&limits.bounds()), limits.budget());
+        let pushed = join.push_contents(&file, &contents, rules, &mut budget);
         let page = join.finish();
+        // The one failure charged is the stream past the room, which ends
+        // the join: what it wrote, up to the cap, is the work spent.
+        let spent = budget.work_used();
+        match pushed {
+            Err(Pushed::TooLarge(_)) => assert!(spent <= cap.div_ceil(64) as u64, "{spent}"),
+            _ => assert_eq!(spent, 0),
+        }
         let read = match pushed {
             Ok(()) => {
                 let streams = (0..page.stream_count()).map(|i| page.stream(i).to_vec());
@@ -499,6 +522,9 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
             Err(Pushed::TooLarge(too_large)) => {
                 assert_eq!(too_large.cap, cap);
                 Contents::Capped
+            }
+            Err(Pushed::Budget(exhausted)) => {
+                unreachable!("{exhausted}: no stream fails past the limits' work")
             }
         };
         assert_eq!(
@@ -514,9 +540,10 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
 /// What's listed of `contents` ([`contents`](crate::contents)) is what the
 /// join came to, `read`: joined, each element listed is a stream of the
 /// joined bytes, its data where it names a stream whose data decodes, none
-/// where it names no stream, and none and said where its data doesn't decode
-/// for the file's own reason; refused for an object or a stream's data that
-/// doesn't read, that's the first listed that doesn't. The list has no cap,
+/// where it names no stream, and none and said where its data, or its object,
+/// doesn't read for the file's own reason; refused for an object or a stream's
+/// data that doesn't read for the reader's, that's the first listed that
+/// doesn't. The list has no cap,
 /// so past the join's it says nothing.
 fn listed_as_joined(file: &File, contents: &Object, rules: Rules, read: &Contents) {
     let listed: Vec<_> = crate::contents(file, contents, rules).collect();
@@ -534,7 +561,16 @@ fn listed_as_joined(file: &File, contents: &Object, rules: Rules, read: &Content
                         }
                     },
                     Ok(None) => &[],
-                    Err(unreadable) => panic!("{unreadable:?} joined: {contents:?} {file:?}"),
+                    // Gone without, only for the file's own reason.
+                    Err(unreadable) => {
+                        assert!(
+                            unreadable.goes_without(),
+                            "{unreadable:?} joined: {contents:?} {file:?}"
+                        );
+                        let gone = (unreadable.id, unreadable.why);
+                        assert_eq!(said.next(), Some(&gone), "{contents:?} {file:?}");
+                        &[]
+                    }
                 };
                 assert_eq!(stream, data, "{contents:?} {file:?}");
             }
@@ -542,7 +578,10 @@ fn listed_as_joined(file: &File, contents: &Object, rules: Rules, read: &Content
         }
         Contents::Unread(id, why) => {
             let unread = listed.iter().find_map(|element| match element {
-                Err(unreadable) => Some((unreadable.id, unreadable.why)),
+                Err(unreadable) if !unreadable.goes_without() => {
+                    Some((unreadable.id, unreadable.why))
+                }
+                Err(_) => None,
                 Ok(Some(id)) => match file.data.get(id) {
                     Some(Err(why)) if !matches!(why, Why::Damaged | Why::Filter) => {
                         Some((*id, *why))
@@ -3385,9 +3424,9 @@ mod tests {
 
     /// Random bytes choose a page's `/Contents` of every kind the fuzz body
     /// holds to its plain reading: joined, with an element that's no stream
-    /// among them, with a stream that doesn't decode joined as none for each
-    /// reason that's the file's, refused for each reason that's the
-    /// reader's, and past the cap.
+    /// among them, with a stream that doesn't decode, or an object a filter
+    /// not taken hides, joined as none for each reason that's the file's,
+    /// refused for each reason that's the reader's, and past the cap.
     #[test]
     fn contents_chosen_come_to_each_answer() {
         let mut random = Random(0x3c6e_f372_fe94_f82b);
@@ -3415,9 +3454,9 @@ mod tests {
             "{joined} joined, {empty} with an empty one"
         );
         assert!(capped > 500, "{capped} past a small cap");
-        // An object through a filter the reader doesn't take is refused,
-        // where a stream's data through one is joined as none.
-        let whys = ["Bounds", "Capped", "Filter", "Locked", "Source"];
+        // An object through a filter the reader doesn't take is joined as
+        // none, as a stream's data through one is: neither is refused.
+        let whys = ["Bounds", "Capped", "Locked", "Source"];
         assert_eq!(unread, whys.map(String::from).into(), "each reason");
         let whys = ["Damaged", "Filter"];
         assert_eq!(said, whys.map(String::from).into(), "each reason said");

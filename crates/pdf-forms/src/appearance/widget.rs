@@ -9,7 +9,7 @@ use pdf_content_streams::{Color, Res};
 use pdf_fonts::{Fonts, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, FontSet};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::limits::{self, Budget, Refused};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{ObjectId, Resolve, Streams, Why, text};
 
@@ -179,7 +179,9 @@ impl fmt::Debug for WidgetText<'_> {
 ///   32000-2, §12.7.5.3) decoded within what's left of `budget`, its bytes
 ///   charged to it, and read as a text string under `rules`; any other value is no text, told as
 ///   [`Fault::WrongType`] for `V` (a damaged stream as
-///   [`Fault::DamagedObject`]).
+///   [`Fault::DamagedObject`], and one through a filter the reader doesn't
+///   take as [`Fault::Undecoded`], whose data is gone without by the use
+///   rule, where PDFium reads the data before such a filter as the text).
 ///
 /// # Errors
 ///
@@ -481,43 +483,30 @@ where
     let fault = match field.value() {
         None => return Ok(Cow::Borrowed("")),
         Some(FieldValue::Text(text)) => return Ok(Cow::Borrowed(text)),
-        Some(FieldValue::Stream(Some(id))) => match objects.decoded(*id, budget.stream_limit()) {
-            // What gave it is distrusted: past the limit is past it.
-            Ok(data) if data.len() > budget.stream_limit() => return Err(past(budget, *id, None)),
-            Ok(data) => {
-                budget.charge_memory(data.len())?;
-                return Ok(Cow::Owned(text::decode_str(&data, rules)));
+        // Asked for within the budget's stream limit, more than that
+        // distrusted, and charged: past its `stream_bytes` the one stream
+        // isn't read, past what's left of its memory the budget's run out.
+        Some(FieldValue::Stream(Some(id))) => {
+            match limits::decoded_charged(&objects, *id, budget) {
+                Ok(data) => return Ok(Cow::Owned(text::decode_str(&data, rules))),
+                Err(Refused::Budget(exhausted)) => return Err(Unmade::Budget(exhausted)),
+                // Gone without where the file broke it, as stream data a
+                // reader uses is: no text, told.
+                Err(Refused::Unreadable(unreadable)) if unreadable.why == Why::Damaged => {
+                    Fault::DamagedObject(*id)
+                }
+                Err(Refused::Unreadable(unreadable)) if unreadable.goes_without() => {
+                    Fault::Undecoded(*id)
+                }
+                Err(Refused::Unreadable(unreadable)) => return Err(Unmade::Unreadable(unreadable)),
             }
-            Err(unreadable) if unreadable.why == Why::Limit => {
-                return Err(past(budget, *id, Some(unreadable)));
-            }
-            Err(unreadable) if unreadable.why == Why::Damaged => Fault::DamagedObject(*id),
-            Err(unreadable) => return Err(Unmade::Unreadable(unreadable)),
-        },
+        }
         Some(_) => Fault::WrongType { key: "V" },
     };
     if sink.wants() {
         sink.fault(Place::new(field.id(), None), fault);
     }
     Ok(Cow::Borrowed(""))
-}
-
-/// Why a stream that decoded past `budget`'s limit isn't read: the budget run
-/// out where what's left of its memory was the limit, else the one stream
-/// past `stream_bytes`, as the reader told it or told here.
-fn past(budget: &Budget, id: ObjectId, unreadable: Option<pdf_objects::Unreadable>) -> Unmade {
-    if budget.memory_remaining() <= budget.stream_bytes() {
-        return Unmade::Budget(BudgetExhausted::Memory {
-            used: budget.memory_used(),
-            requested: budget.memory_remaining().saturating_add(1),
-            limit: budget.memory_limit(),
-        });
-    }
-    let past = || {
-        let cap = budget.stream_bytes();
-        pdf_objects::Unreadable::new(id, Why::Limit, format!("{id} R decodes past {cap} bytes"))
-    };
-    Unmade::Unreadable(unreadable.unwrap_or_else(past))
 }
 
 /// Passes a default appearance string's faults on as this crate's, placed

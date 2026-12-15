@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use pdf_fixtures::fixture;
 use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
-use pdf_objects::{Why, resolve_fn};
+use pdf_objects::{Why, dict, resolve_fn};
 use pdf_structure::read::{self, Options, Reading};
 
 use super::*;
@@ -3674,4 +3674,187 @@ fn where_a_parent_chain_loops_a_lookup_climbs_from_its_own_page() {
         super::pages(&objects, &catalog, Rules::Pdfium, &mut ()),
         Err(Error::ParentLoop)
     );
+}
+
+/// Pages are appended under the root the catalog's `/Pages` names by
+/// reference, its `/Kids` and `/Count` read through their references: the
+/// root put back with an array of its own, the kids it had and the pages
+/// after them, and its count a direct integer, the objects its references
+/// named left as they were; each page's `/Parent` set where the page gives
+/// one, and after its entries where it doesn't.
+#[test]
+fn pages_are_appended_under_the_root_and_its_kids_are_its_own() {
+    use pdf_objects::store::{ObjectStore, Overlay};
+
+    use crate::tests::{Unreads, id};
+
+    let page = |n: u32| {
+        Object::from(dict! { "Type" => Object::name("Page"), "Parent" => id(2), "N" => n })
+    };
+    let objects = BTreeMap::from([
+        (id(1), Object::from(dict! { "Pages" => id(2) })),
+        (
+            id(2),
+            Object::from(
+                dict! { "Type" => Object::name("Pages"), "Kids" => id(3), "Count" => id(5) },
+            ),
+        ),
+        (id(3), Object::from(vec![Object::from(id(10))])),
+        (id(5), Object::from(1)),
+        (id(10), page(10)),
+    ]);
+    let file = Unreads {
+        objects,
+        unread: BTreeMap::new(),
+    };
+    let mut store = Overlay::new(&file, 10);
+    let placed =
+        dict! { "Type" => Object::name("Page"), "Parent" => Object::null(), "Rotate" => 0 };
+    let after = dict! { "Type" => Object::name("Page"), "Rotate" => 90 };
+    // Each page at the number its caller reserved as it made it, what the
+    // second is made of between them.
+    let first = store.reserve();
+    let content = store.add(Object::from(0));
+    let second = store.reserve();
+    assert_eq!([first, content, second], [id(11), id(12), id(13)]);
+    append(&mut store, id(1), vec![(first, placed), (second, after)]).unwrap();
+
+    let kids: Vec<Object> = [10, 11, 13].map(|n| Object::from(id(n))).into();
+    let root = dict! { "Type" => Object::name("Pages"), "Kids" => kids, "Count" => 3 };
+    assert_eq!(store.lookup(id(2)), Ok(Some(&Object::from(root))));
+    let placed = dict! { "Type" => Object::name("Page"), "Parent" => id(2), "Rotate" => 0 };
+    let after = dict! { "Type" => Object::name("Page"), "Rotate" => 90, "Parent" => id(2) };
+    assert_eq!(store.lookup(id(11)), Ok(Some(&Object::from(placed))));
+    assert_eq!(store.lookup(id(13)), Ok(Some(&Object::from(after))));
+    let puts: Vec<ObjectId> = store.into_puts().into_keys().collect();
+    assert_eq!(puts, [id(2), id(11), id(12), id(13)]);
+
+    // A root without `/Kids` takes the pages as its first.
+    let mut file = file;
+    file.objects
+        .insert(id(2), Object::from(dict! { "Count" => 0 }));
+    let mut store = Overlay::new(&file, 10);
+    let added = store.reserve();
+    append(&mut store, id(1), vec![(added, Dict::new())]).unwrap();
+    let root = dict! { "Count" => 1, "Kids" => vec![Object::from(added)] };
+    assert_eq!(store.lookup(id(2)), Ok(Some(&Object::from(root))));
+}
+
+/// A tree no page can be added to is refused with nothing put: a `/Pages`
+/// that names no node by reference (written in the catalog, a page, the
+/// file's damage, none), a `/Count` that isn't an integer or can't count
+/// the pages added, a `/Kids` that isn't an array; and one whose objects
+/// don't read for the caller's reason is that object's `Unreadable`. With
+/// no pages, nothing is put, and a tree that takes none says so.
+#[test]
+fn a_tree_no_page_can_be_added_to_is_refused_with_nothing_put() {
+    use pdf_objects::store::Overlay;
+
+    use crate::tests::{Unreads, id};
+
+    let node = |count: Object, kids: Object| {
+        Object::from(dict! { "Type" => Object::name("Pages"), "Kids" => kids, "Count" => count })
+    };
+    let none = || Object::from(Vec::<Object>::new());
+    let catalog = |pages: Object| Object::from(dict! { "Pages" => pages });
+    let refused = |root: Object, pages: Vec<(ObjectId, Dict)>, error: crate::Error| {
+        let objects = BTreeMap::from([
+            (id(1), catalog(Object::from(id(2)))),
+            (id(2), root),
+            (id(4), Object::from(id(2))),
+            (id(5), Object::from(0)),
+        ]);
+        let unread = BTreeMap::from([
+            (id(6), Why::Locked),
+            (id(7), Why::Bounds),
+            (id(8), Why::Damaged),
+        ]);
+        let file = Unreads { objects, unread };
+        let mut store = Overlay::new(&file, 9);
+        assert_eq!(
+            append(&mut store, id(1), pages),
+            Err(error.clone()),
+            "{error:?}"
+        );
+        assert!(store.into_puts().is_empty(), "{error:?}: nothing put");
+    };
+    let one = || vec![(id(20), Dict::new())];
+    let no_tree = crate::Error::NoPageTree;
+    let locked = |n: u32, why: Why| {
+        crate::Error::Unreadable(Unreadable::new(
+            id(n),
+            why,
+            format!("{} R doesn't read", id(n)),
+        ))
+    };
+    // `/Count` not an integer, or none, or one that can't count the pages.
+    refused(node(Object::from(1.5), none()), one(), no_tree.clone());
+    refused(
+        Object::from(dict! { "Kids" => none() }),
+        one(),
+        no_tree.clone(),
+    );
+    refused(node(Object::from(i64::MAX), none()), one(), no_tree.clone());
+    // `/Kids` not an array, or a reference to the file's damage.
+    refused(
+        node(Object::from(0), Object::from(0)),
+        one(),
+        no_tree.clone(),
+    );
+    refused(
+        node(Object::from(0), Object::from(id(8))),
+        one(),
+        no_tree.clone(),
+    );
+    // A page.
+    let page = dict! { "Type" => Object::name("Page"), "Count" => 0 };
+    refused(Object::from(page), one(), no_tree.clone());
+    // `/Count` and `/Kids` that don't read for the caller's reason.
+    refused(
+        node(Object::from(id(7)), none()),
+        one(),
+        locked(7, Why::Bounds),
+    );
+    refused(
+        node(Object::from(0), Object::from(id(6))),
+        one(),
+        locked(6, Why::Locked),
+    );
+    // With no pages, refused all the same, and a `/Count` that can't take
+    // one more takes none.
+    refused(
+        node(Object::from(0), Object::from(0)),
+        Vec::new(),
+        no_tree.clone(),
+    );
+    let file = Unreads {
+        objects: BTreeMap::from([
+            (id(1), catalog(Object::from(id(2)))),
+            (id(2), node(Object::from(i64::MAX), none())),
+        ]),
+        unread: BTreeMap::new(),
+    };
+    let mut store = Overlay::new(&file, 9);
+    assert_eq!(append(&mut store, id(1), Vec::new()), Ok(()));
+    assert!(store.into_puts().is_empty());
+
+    // A `/Pages` written in the catalog, naming no object, of the file's
+    // damage, or past the caller's reason.
+    for (pages, error) in [
+        (Object::from(dict! { "Count" => 0 }), no_tree.clone()),
+        (Object::from(id(9)), no_tree.clone()),
+        (Object::from(id(8)), no_tree.clone()),
+        (Object::from(id(6)), locked(6, Why::Locked)),
+        (Object::from(id(4)), no_tree.clone()),
+    ] {
+        let objects = BTreeMap::from([
+            (id(1), catalog(pages.clone())),
+            (id(4), Object::from(id(2))),
+        ]);
+        let unread = BTreeMap::from([(id(6), Why::Locked), (id(8), Why::Damaged)]);
+        let file = Unreads { objects, unread };
+        let mut store = Overlay::new(&file, 9);
+        assert_eq!(append(&mut store, id(1), one()), Err(error), "{pages:?}");
+        assert!(store.into_puts().is_empty());
+    }
 }

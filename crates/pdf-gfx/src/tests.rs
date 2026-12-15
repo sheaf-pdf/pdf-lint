@@ -992,7 +992,9 @@ fn a_clip_s_segments_are_counted_as_it_is_built() {
     assert_eq!(ops, 3_001);
     let mut budget = held(6_006);
     assert!(run(&content, &mut budget).0.is_ok());
-    assert_eq!(budget.memory_used(), content.len() + 6_006 * seg);
+    // The content is given back as the call returns; the segments' most stays
+    // charged.
+    assert_eq!(budget.memory_used(), 6_006 * seg);
 }
 
 #[test]
@@ -1510,8 +1512,12 @@ fn fonts_and_the_encoders_check_spend_the_page_s_budget() {
     let mut budget = Budget::default();
     let summary = run(&mut budget).unwrap();
     assert_eq!(summary.decompressed, content.len() + cmap.len());
-    let memory = budget.memory_used();
-    let err = run(&mut Bounds::DEFAULT.with_memory(memory - 1).budget()).unwrap_err();
+    // The font's stream stays charged, the cache's; the content is given back as
+    // the call returns, so what the call needs is that and the content.
+    assert_eq!(budget.memory_used(), cmap.len());
+    let need = budget.memory_used() + content.len();
+    assert!(run(&mut Bounds::DEFAULT.with_memory(need).budget()).is_ok());
+    let err = run(&mut Bounds::DEFAULT.with_memory(need - 1).budget()).unwrap_err();
     assert!(
         matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
         "{err:?}"
@@ -1549,6 +1555,174 @@ fn fonts_and_the_encoders_check_spend_the_page_s_budget() {
         "{err:?}"
     );
     assert!(encoded(&mut Bounds::DEFAULT.with_work(budget.work_used()).budget()).is_ok());
+}
+
+/// A page that draws one form many times, interpreted, then again under the same
+/// budget: each pass holds its content and the form's stream charged while it runs,
+/// once however often they're read, and gives both back as it returns, so a budget
+/// whose memory holds one pass holds the second too. A byte less than a pass holds
+/// at once is refused.
+#[test]
+fn a_page_interpreted_again_holds_its_content_and_forms_once_a_pass() {
+    let mut store = Store::default();
+    let form = b"q Q".to_vec();
+    let x = store.put_stream(dict! { "Subtype" => Object::name("Form") }, form.clone());
+    let resources = Object::from(dict! { "XObject" => dict! { "X" => x } });
+    let content = b"/X Do ".repeat(100);
+    let fonts = Fonts::default();
+    let run = |budget: &mut Budget| {
+        interpret(
+            store.as_streams(),
+            &Concat::new(&[&content]),
+            Some(&resources),
+            &fonts,
+            Opts::default(),
+            budget,
+            |_| ControlFlow::Continue(()),
+        )
+    };
+    let held = content.len() + form.len();
+    let mut budget = Bounds::DEFAULT.with_memory(held).budget();
+    for pass in 0..2 {
+        let summary = run(&mut budget).unwrap_or_else(|e| panic!("pass {pass}: {e:?}"));
+        assert_eq!((summary.uses, summary.decompressed), (100, held));
+        assert_eq!(budget.memory_used(), 0, "pass {pass}");
+    }
+    let err = run(&mut Bounds::DEFAULT.with_memory(held - 1).budget()).unwrap_err();
+    assert!(
+        matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
+        "{err:?}"
+    );
+}
+
+/// Each public entry holds the content it's given, and each form's stream its
+/// interpretation reads, charged while it runs and given back as it returns, failing
+/// or not, by what it counted: what's charged after it is what it gives back to its
+/// caller, and that and what it held is the most it needs, to the byte. The strip
+/// reads the content twice, a scan for its tag and then the rewrite, and holds it
+/// once.
+#[test]
+fn each_entry_gives_back_what_it_held_as_it_returns() {
+    use crate::{StripOpts, StrippedStreams, detect_invisible_text, strip_invisible_text};
+
+    let mut store = Store::default();
+    let form = b"/Tag BMC BT /F1 9 Tf 3 Tr (A) Tj ET EMC".to_vec();
+    let x = store.put_stream(dict! { "Subtype" => Object::name("Form") }, form.clone());
+    let resources = Object::from(dict! {
+        "Font" => dict! { "F1" => Std14::Helvetica.dict() },
+        "XObject" => dict! { "X" => x },
+    });
+    let content = b"/X Do /X Do /Tag BMC BT /F1 9 Tf 10 10 Td (B) Tj ET EMC".to_vec();
+    let concat = Concat::new(&[&content]);
+    let fonts = Fonts::default();
+    let objects = store.as_streams();
+    let page_box = Rect::new(0.0, 0.0, 200.0, 200.0);
+    type Entry<'e> = Box<dyn Fn(&mut Budget) -> Result<(), Error> + 'e>;
+    #[cfg_attr(not(feature = "text-layout"), allow(unused_mut))]
+    let mut entries: Vec<(&str, Entry<'_>)> = vec![
+        (
+            "interpret",
+            Box::new(|budget: &mut Budget| {
+                let opts = Opts::default();
+                let before = budget.memory_used();
+                interpret(
+                    objects,
+                    &concat,
+                    Some(&resources),
+                    &fonts,
+                    opts,
+                    budget,
+                    |_| ControlFlow::Continue(()),
+                )?;
+                // Nothing of its own is kept: no path, no clip, no glyph's outline.
+                assert_eq!(budget.memory_used(), before);
+                Ok(())
+            }),
+        ),
+        (
+            "encode",
+            Box::new(|budget: &mut Budget| {
+                encode(objects, &concat, Some(&resources), &fonts, budget).map(drop)
+            }),
+        ),
+        (
+            "detect_invisible_text",
+            Box::new(|budget: &mut Budget| {
+                let forms = Forms::Descend;
+                let resources = Some(&resources);
+                detect_invisible_text(objects, &concat, resources, &fonts, page_box, forms, budget)
+                    .map(drop)
+            }),
+        ),
+        (
+            "strip_invisible_text",
+            Box::new(|budget: &mut Budget| {
+                let opts = StripOpts::marked_tag("Tag");
+                let before = budget.memory_used();
+                let resources = Some(&resources);
+                let stripped =
+                    strip_invisible_text(objects, &concat, resources, &fonts, &opts, budget)?;
+                assert_eq!(stripped.removed_marks, 2);
+                // What stays charged is what it wrote, the page's content and the
+                // form's: the scan's forms are given back as the rewrite reads them
+                // again.
+                let page = match &stripped.page {
+                    Some(StrippedStreams::Combined(bytes)) => bytes.len(),
+                    other => panic!("{other:?}"),
+                };
+                let forms: usize = stripped.forms.iter().map(|(_, bytes)| bytes.len()).sum();
+                assert_eq!(budget.memory_used() - before, page + forms);
+                Ok(())
+            }),
+        ),
+    ];
+    #[cfg(feature = "text-layout")]
+    entries.push((
+        "TextPage::extract",
+        Box::new(|budget: &mut Budget| {
+            let opts = crate::TextPageOpts::default();
+            crate::TextPage::extract(objects, &concat, Some(&resources), &fonts, opts, budget)
+                .map(drop)
+        }),
+    ));
+    let held = content.len() + form.len();
+    for (name, entry) in &entries {
+        let mut budget = Budget::default();
+        entry(&mut budget).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let need = budget.memory_used() + held;
+        let mut budget = Bounds::DEFAULT.with_memory(need).budget();
+        entry(&mut budget).unwrap_or_else(|e| panic!("{name} within {need}: {e:?}"));
+        assert_eq!(budget.memory_used(), need - held, "{name}");
+        let err = entry(&mut Bounds::DEFAULT.with_memory(need - 1).budget()).unwrap_err();
+        assert!(
+            matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
+            "{name} a byte short: {err:?}"
+        );
+    }
+
+    drop(entries);
+
+    // Failing, it gives back what it held: the form drawn, then one locked.
+    let locked = store.put_stream(dict! { "Subtype" => Object::name("Form") }, form.clone());
+    let streams = WithStreams::new(&store.objects, |id, _| match id {
+        id if id == locked => Err(Unreadable::new(id, Why::Locked, "encrypted")),
+        id => Ok(store.streams[&id].clone()),
+    });
+    let resources = Object::from(dict! { "XObject" => dict! { "X" => x, "L" => locked } });
+    let content = b"/X Do /L Do";
+    let mut budget = Budget::default();
+    let err = interpret(
+        streams,
+        &Concat::new(&[content]),
+        Some(&resources),
+        &fonts,
+        Opts::default(),
+        &mut budget,
+        |_| ControlFlow::Continue(()),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Unreadable(u) if u.why == Why::Locked));
+    assert_eq!(budget.memory_used(), 0);
 }
 
 /// Forms that each draw the next twice, `FORM_DEPTH` deep, the last showing
@@ -1639,7 +1813,10 @@ fn a_text_page_s_glyphs_are_charged_as_they_re_kept() {
     assert_eq!(page.summary().glyphs, 64);
     let kept = budget.memory_used() - alone.memory_used();
     assert!(kept >= 64 * 2 * size_of::<PageChar>(), "{kept}");
-    let spent = budget.memory_used();
+    // What it needs is what it gives back with the page and what it held while
+    // it ran: the content, and each of the six forms' streams it read.
+    let read = b"BT /F1 9 Tf (AB) Tj ET".len() + 5 * b"/X Do /X Do".len();
+    let spent = budget.memory_used() + content.bytes().len() + read;
     let within = |memory| laid_out(forms[5], &mut Bounds::DEFAULT.with_memory(memory).budget());
     assert_eq!(within(spent).unwrap().text(), page.text());
     assert!(
@@ -1677,7 +1854,10 @@ fn a_text_clip_s_glyph_boxes_are_charged_as_they_re_kept() {
     let clip = b"BT 7 Tr /F1 9 Tf (ABCDEFGH) Tj ET";
     let clipped = spent(clip, &mut Budget::default()).unwrap();
     assert_eq!(clipped - painted, 8 * size_of::<Quad>());
-    let short = Bounds::DEFAULT.with_memory(clipped - 1);
+    // What it needs is what stays charged and the content it held while it ran.
+    let need = clipped + clip.len();
+    assert!(spent(clip, &mut Bounds::DEFAULT.with_memory(need).budget()).is_ok());
+    let short = Bounds::DEFAULT.with_memory(need - 1);
     assert!(
         matches!(
             spent(clip, &mut short.budget()),
@@ -1726,7 +1906,8 @@ fn what_encode_writes_is_charged_as_it_s_written() {
         budget.memory_used() - alone.memory_used(),
         page.content.len()
     );
-    let spent = budget.memory_used();
+    // What it needs is what it gives back and the content it held while it ran.
+    let spent = budget.memory_used() + content.len();
     assert!(encoded(&mut Bounds::DEFAULT.with_memory(spent).budget()).is_ok());
     let err = encoded(&mut Bounds::DEFAULT.with_memory(spent - 1).budget()).unwrap_err();
     assert!(
@@ -1804,10 +1985,12 @@ fn a_cid_font_s_glyphs_first_drawn_are_charged_what_s_kept_of_them() {
         |_| ControlFlow::Continue(()),
     )
     .unwrap();
+    // What stays charged is the font's and the run's notes of what it drew; the
+    // content is given back as the call returns.
     let noted = 2 * size_of::<(FontId, u32)>();
     assert_eq!(
         budget.memory_used(),
-        content.len() + read.memory_used() + drawn.memory_used() + noted
+        read.memory_used() + drawn.memory_used() + noted
     );
 }
 
@@ -1980,7 +2163,8 @@ fn encode_rejects_unwritable_inline_images_and_undecoded_page_streams() {
         .objects
         .insert(bad_id, Object::from(Stream::new(dict! {}, Vec::new())));
     let mut join = Join::new(&Bounds::DEFAULT);
-    join.push_or_empty(&bad_store.as_streams(), bad_id).unwrap();
+    join.push_or_empty(&bad_store.as_streams(), bad_id, &mut Budget::default())
+        .unwrap();
     let concat_with_undecoded = join.finish();
     let err = encode(
         bad_store.as_streams(),
