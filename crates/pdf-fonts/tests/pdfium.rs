@@ -334,3 +334,97 @@ fn every_case_reads_as_pdfium_reads_it() {
         wrong.join("\n")
     );
 }
+
+/// Where a code of a case whose base encoding is PDFDocEncoding draws another glyph than
+/// PDFium's, each code the case shows. PDFium finds each code's glyph by the code's name
+/// in a table of its own of the encoding, which has none here, and so draws another at:
+/// 0x18, which it names the breve, where no code below the space has a name here, but
+/// where both look the code up; 0x80 and 0xAB, which it gives names no glyph has
+/// (bullet3, guillemotleft4) and draws `.notdef` for, but 0xAB in a symbol `cmap`, which
+/// it looks up by the code; 0xAD, which it names nothing and draws by the code, but from
+/// a Type 1 program's Unicode charmap, which it draws nothing from; and 0xA0 in a
+/// symbolic Type 1 program whose own encoding has another glyph than the Euro there,
+/// which it finds by the Euro's name.
+#[cfg(feature = "programs")]
+const PDF_DOC_OTHERWISE: [(&str, &[u8]); 6] = [
+    ("program-t1-pdfdoc-codes", &[0x18, 0x80, 0xab]),
+    ("program-t1-pdfdoc-codes-symbolic", &[0x80, 0xab, 0xad]),
+    ("program-t1-pdfdoc-nbsp-symbolic", &[0x80, 0xa0, 0xab, 0xad]),
+    (
+        "program-t1-pdfdoc-latin1-symbolic",
+        &[0x18, 0x80, 0xab, 0xad],
+    ),
+    ("program-tt-pdfdoc-codes", &[0x18, 0x80, 0xab, 0xad]),
+    ("program-tt-pdfdoc-codes-symbol", &[0x80, 0xad]),
+];
+
+/// A font whose base encoding is PDFDocEncoding, which pdf-fonts has no table of glyph
+/// names of, says no box of its codes' glyphs ([`Font::char_box`]), but draws each code
+/// with the glyph it finds for it ([`Font::outline_unhinted`]): held here to the glyph
+/// PDFium draws, which its box in the case's answer says (each glyph of the cases'
+/// programs a box of its own, `.notdef`'s among them, and a box from -1 none), but for
+/// the codes [`PDF_DOC_OTHERWISE`] lists. 0xA0 is the Euro's, as PDFDocEncoding has it
+/// (ISO 32000-2, Annex D.2), where the program is looked up by code point.
+#[cfg(feature = "programs")]
+#[test]
+fn a_pdf_doc_code_draws_the_glyph_pdfium_draws() {
+    use pdf_fonts::{OutlineOutcome, OutlineVerb};
+    let recorded = recorded();
+    let cases: Vec<String> = (rows(&set().join("cases.tsv")).into_iter())
+        .map(|r| r[0].clone())
+        .filter(|name| {
+            ["program-t1-pdfdoc-", "program-tt-pdfdoc-"]
+                .iter()
+                .any(|p| name.starts_with(p))
+        })
+        .collect();
+    assert_eq!(cases.len(), PDF_DOC_OTHERWISE.len(), "{cases:?}");
+    let mut wrong = Vec::new();
+    for (name, otherwise) in PDF_DOC_OTHERWISE {
+        let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
+        let reading = Reading::open(&bytes[..], &Options::DEFAULT).expect("a case opens");
+        let dict = (&reading).resolve(ObjectId::new(10, 0)).ok().flatten();
+        let dict = dict.and_then(|o| o.as_dict()).expect("its font");
+        let mut budget = Bounds::DEFAULT.with_memory(1 << 25).budget();
+        let font = Font::read(&reading, dict, Rules::Pdfium, &mut budget, &mut ()).unwrap();
+        let codes = [
+            0x09, 0x0a, 0x0d, 0x18, 0x80, 0xa0, 0xa1, 0xa9, 0xab, 0xad, 0xff,
+        ];
+        let answers: Vec<&str> = recorded[name].split(" ; ").collect();
+        assert_eq!(answers.len(), codes.len(), "{name}: a character a code");
+        for (code, answer) in codes.into_iter().zip(answers) {
+            let words: Vec<&str> = answer.split(' ').collect();
+            let pdfium: Vec<f32> = words[4..8].iter().map(|w| w.parse().unwrap()).collect();
+            let mut verbs = Vec::new();
+            let ours = match font.outline_unhinted(u32::from(code), &mut verbs) {
+                OutlineOutcome::Drawn => {
+                    let points = verbs.iter().filter_map(|v| match *v {
+                        OutlineVerb::MoveTo(x, y) | OutlineVerb::LineTo(x, y) => Some((x, y)),
+                        _ => None,
+                    });
+                    let mut extent = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+                    for (x, y) in points {
+                        extent = [
+                            extent[0].min(x),
+                            extent[1].min(y),
+                            extent[2].max(x),
+                            extent[3].max(y),
+                        ];
+                    }
+                    Some(extent.to_vec())
+                }
+                _ => None,
+            };
+            let alike = match &ours {
+                Some(extent) => *extent == pdfium,
+                None => pdfium[..2] == [-1.0, -1.0],
+            };
+            if alike == otherwise.contains(&code) {
+                wrong.push(format!(
+                    "{name} {code:#04x}: here {ours:?}, PDFium {pdfium:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

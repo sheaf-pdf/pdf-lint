@@ -1163,6 +1163,33 @@ def programs():
                                                b"dup 98 /a73 put readonly def")
     font("t1-own-dingbat", b"Type1", b"FontFile", dingbat, sym, b"", b"(Ab)")
     font("t1-std-symbolic", b"Type1", b"FontFile", t1, sym, b"", b"(Ag \x01)")
+    # PDFDocEncoding's codes, each a glyph of its own in the program for each code point
+    # it may be read as, or its code (programs/type1-pdf-doc and truetype-pdf-doc, each
+    # glyph a box of its own): what each draws says how PDFium maps it, which is by its
+    # name in PDFium's own table of the encoding (GetAdobeCharName: 0xA0 the Euro, 0x80
+    # bullet3, none below 0x18), as a charmap takes a name: by the name's code point
+    # (a TrueType program's Unicode charmap, a Type 1 program's), by the code (a
+    # TrueType program's symbol charmap), or by the glyph's own name (a symbolic Type 1
+    # program). Tab, LF and CR; 0x18; 0x80; 0xA0; four of 0xA1 to 0xFF. The Type 1
+    # program's own encoding has each glyph at the code PDFDocEncoding names it at, the
+    # Euro at 0xA0; in `-nbsp-`, the no-break space there; in `-latin1-`, it's
+    # ISOLatin1Encoding, which FreeType maps by the glyphs' names' code points.
+    pdf_doc = b"<090A0D1880A0A1A9ABADFF>"
+    every = b"/FirstChar 0 /LastChar 255 /Widths [" + b" ".join([b"500"] * 256) + b"] "
+    base_pdf_doc = b"/Encoding << /BaseEncoding /PDFDocEncoding >> "
+    t1_pdf_doc, tt_pdf_doc = program("type1-pdf-doc"), program("truetype-pdf-doc")
+    nbsp = t1_pdf_doc.replace(b"dup 160 /Euro put", b"dup 160 /uni00A0 put")
+    own = t1_pdf_doc[t1_pdf_doc.index(b"/Encoding 256 array"):t1_pdf_doc.index(b"/FontBBox")]
+    latin1 = t1_pdf_doc.replace(own, b"/Encoding ISOLatin1Encoding def\n")
+    for name, sub, key, data, descriptor in [
+        ("t1-pdfdoc-codes", b"Type1", b"FontFile", t1_pdf_doc, non),
+        ("t1-pdfdoc-codes-symbolic", b"Type1", b"FontFile", t1_pdf_doc, sym),
+        ("t1-pdfdoc-nbsp-symbolic", b"Type1", b"FontFile", nbsp, sym),
+        ("t1-pdfdoc-latin1-symbolic", b"Type1", b"FontFile", latin1, sym),
+        ("tt-pdfdoc-codes", b"TrueType", b"FontFile2", tt_pdf_doc, non),
+        ("tt-pdfdoc-codes-symbol", b"TrueType", b"FontFile2", charmap(tt_pdf_doc, 3, 0), non),
+    ]:
+        font(name, sub, key, data, descriptor, base_pdf_doc, pdf_doc, widths=every)
     # A Type 1 program's tokens, as FreeType's parser reads them: nothing here keeps its
     # glyphs from it, however a reader's lookahead or depth might.
     def holding(clear):

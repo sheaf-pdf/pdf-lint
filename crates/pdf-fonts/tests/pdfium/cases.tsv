@@ -922,6 +922,12 @@ program-t1-own-diff	fonts-boxes	program-t1-own-diff.pdf
 program-t1-own-win	fonts-boxes	program-t1-own-win.pdf
 program-t1-own-dingbat	fonts-boxes	program-t1-own-dingbat.pdf
 program-t1-std-symbolic	fonts-boxes	program-t1-std-symbolic.pdf
+program-t1-pdfdoc-codes	fonts-boxes	program-t1-pdfdoc-codes.pdf
+program-t1-pdfdoc-codes-symbolic	fonts-boxes	program-t1-pdfdoc-codes-symbolic.pdf
+program-t1-pdfdoc-nbsp-symbolic	fonts-boxes	program-t1-pdfdoc-nbsp-symbolic.pdf
+program-t1-pdfdoc-latin1-symbolic	fonts-boxes	program-t1-pdfdoc-latin1-symbolic.pdf
+program-tt-pdfdoc-codes	fonts-boxes	program-tt-pdfdoc-codes.pdf
+program-tt-pdfdoc-codes-symbol	fonts-boxes	program-tt-pdfdoc-codes-symbol.pdf
 program-t1-tokens-proc-spaced	fonts-boxes	program-t1-tokens-proc-spaced.pdf
 program-t1-tokens-proc-tight	fonts-boxes	program-t1-tokens-proc-tight.pdf
 program-t1-tokens-proc-deep	fonts-boxes	program-t1-tokens-proc-deep.pdf

@@ -5666,8 +5666,8 @@ fn streams_go_on_the_type_and_a_font_is_read_over_a_reference() {
 fn programs_written() -> Vec<(&'static str, Vec<u8>)> {
     use crate::fixture::{
         OpenType, cff_program, cid_cff_program, cid_cff_with, composite_of_program,
-        moving_cff_program, opentype_cid_program, opentype_program, truetype_program, type1_of,
-        type1_program,
+        moving_cff_program, opentype_cid_program, opentype_program, pdf_doc_truetype_program,
+        pdf_doc_type1_program, truetype_program, type1_of, type1_program,
     };
     let of = |post_names, cmap| OpenType { post_names, cmap };
     let thousandth = ["0.001", "0", "0", "0.001", "0", "0"];
@@ -5709,6 +5709,8 @@ fn programs_written() -> Vec<(&'static str, Vec<u8>)> {
         ("cid-otto", opentype_cid_program(of(false, true))),
         ("cid-otto-post-names", opentype_cid_program(of(true, true))),
         ("cid-otto-no-cmap", opentype_cid_program(of(false, false))),
+        ("type1-pdf-doc", pdf_doc_type1_program()),
+        ("truetype-pdf-doc", pdf_doc_truetype_program()),
     ]
 }
 

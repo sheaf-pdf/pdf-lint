@@ -820,25 +820,37 @@ pub fn type1_of(g: &str) -> Vec<u8> {
             ),
         ),
     ];
-    let mut private = b"dup /Private 8 dict dup begin\n\
-        /RD{string currentfile exch readstring pop}executeonly def\n\
-        /ND{noaccess def}executeonly def\n\
-        /NP{noaccess put}executeonly def\n\
-        /BlueValues [] def\n/MinFeature {16 16} def\n/password 5839 def\n/lenIV 4 def\n\
-        2 index /CharStrings 4 dict dup begin\n"
-        .to_vec();
+    type1_encrypted("/Encoding StandardEncoding def", "0 -200 600 750", &glyphs)
+}
+
+/// A Type 1 program made as [`type1_program`] is: `encoding` and its `/FontBBox`, `bbox`,
+/// in its clear text, and `glyphs`, each its name and its charstring, encrypted
+/// (`lenIV` 4), in its private dictionary, which is encrypted too.
+fn type1_encrypted(encoding: &str, bbox: &str, glyphs: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut private = format!(
+        "dup /Private 8 dict dup begin\n\
+         /RD{{string currentfile exch readstring pop}}executeonly def\n\
+         /ND{{noaccess def}}executeonly def\n\
+         /NP{{noaccess put}}executeonly def\n\
+         /BlueValues [] def\n/MinFeature {{16 16}} def\n/password 5839 def\n/lenIV 4 def\n\
+         2 index /CharStrings {} dict dup begin\n",
+        glyphs.len()
+    )
+    .into_bytes();
     for (name, data) in glyphs {
         private.extend(format!("/{name} {} RD ", data.len()).bytes());
         private.extend(data);
         private.extend(b" ND\n");
     }
     private.extend(b"end\nend\nreadonly put\nnoaccess put\ndup/FontName get exch definefont pop\nmark currentfile closefile\n");
-    let clear = b"%!PS-AdobeFont-1.0: Fix 001.000\n\
-        11 dict begin\n/FontName /Fix def\n/PaintType 0 def\n/FontType 1 def\n\
-        /FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding StandardEncoding def\n\
-        /FontBBox {0 -200 600 750} readonly def\ncurrentdict end\ncurrentfile eexec\n";
+    let clear = format!(
+        "%!PS-AdobeFont-1.0: Fix 001.000\n\
+         11 dict begin\n/FontName /Fix def\n/PaintType 0 def\n/FontType 1 def\n\
+         /FontMatrix [0.001 0 0 0.001 0 0] readonly def\n{encoding}\n\
+         /FontBBox {{{bbox}}} readonly def\ncurrentdict end\ncurrentfile eexec\n"
+    );
     [
-        &clear[..],
+        clear.as_bytes(),
         &encrypt(&[&[0u8; 4][..], &private].concat(), 55665),
     ]
     .concat()
@@ -944,6 +956,131 @@ pub fn type1_accents_program(glyphs: usize, accents: usize) -> Vec<u8> {
             .chain(rest)
             .chain(ends),
     )
+}
+
+/// The glyphs of [`pdf_doc_type1_program`] and [`pdf_doc_truetype_program`] after
+/// `.notdef`, glyph 1 the first, each by its name and the code point it's for: what a
+/// code of PDFDocEncoding may draw, by its name in PDFium's table of the encoding, by
+/// the code point that table's name or the code's character stands for, or by the code
+/// itself.
+#[cfg(test)]
+pub const PDF_DOC_GLYPHS: [(&str, u16); 12] = [
+    ("uni0009", 0x09),
+    ("uni000A", 0x0a),
+    ("uni000D", 0x0d),
+    ("breve", 0x02d8),
+    ("bullet", 0x2022),
+    ("uni00A0", 0xa0),
+    ("Euro", 0x20ac),
+    ("exclamdown", 0xa1),
+    ("copyright", 0xa9),
+    ("guillemotleft", 0xab),
+    ("uni00AD", 0xad),
+    ("ydieresis", 0xff),
+];
+
+/// Glyph `glyph`'s box in [`pdf_doc_type1_program`] and [`pdf_doc_truetype_program`],
+/// left, bottom, right and top: each glyph's its own, `.notdef`'s (glyph 0) among them,
+/// so a box says which glyph a code draws.
+#[cfg(test)]
+pub fn pdf_doc_box(glyph: usize) -> [i16; 4] {
+    let g = glyph as i16;
+    [10 * g, 0, 10 * g + 300, 100 + 40 * g]
+}
+
+/// A Type 1 program of 1000 units an em, as [`type1_program`] is made: `.notdef` and
+/// [`PDF_DOC_GLYPHS`], each a box ([`pdf_doc_box`]) and 500 wide, its own encoding giving
+/// each glyph the code PDFDocEncoding has it at (a control code its own, 0x18 the breve,
+/// 0x80 the bullet, 0xA0 the Euro), the no-break space none.
+#[cfg(test)]
+pub fn pdf_doc_type1_program() -> Vec<u8> {
+    let boxed = |glyph: usize| {
+        let [x0, y0, x1, y1] = pdf_doc_box(glyph).map(i32::from);
+        let (w, h) = (x1 - x0, y1 - y0);
+        let ops = [
+            cs(&[x0, y0]),
+            vec![21],
+            cs(&[w, 0]),
+            vec![5],
+            cs(&[0, h]),
+            vec![5],
+            cs(&[-w, 0]),
+            vec![5, 9],
+        ];
+        let plain = [vec![0; 4], cs(&[0, 500]), vec![13], ops.concat(), vec![14]].concat();
+        encrypt(&plain, 4330)
+    };
+    // Each glyph's code, the no-break space's none: 0xA0 is the Euro's.
+    let codes = [
+        Some(0x09),
+        Some(0x0a),
+        Some(0x0d),
+        Some(0x18),
+        Some(0x80),
+        None,
+        Some(0xa0),
+        Some(0xa1),
+        Some(0xa9),
+        Some(0xab),
+        Some(0xad),
+        Some(0xff),
+    ];
+    let mut encoding =
+        String::from("/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\n");
+    for ((name, _), code) in PDF_DOC_GLYPHS.iter().zip(codes) {
+        if let Some(code) = code {
+            encoding.push_str(&format!("dup {code} /{name} put\n"));
+        }
+    }
+    encoding.push_str("readonly def");
+    let glyphs: Vec<(&str, Vec<u8>)> = std::iter::once((".notdef", boxed(0)))
+        .chain((PDF_DOC_GLYPHS.iter().enumerate()).map(|(i, &(name, _))| (name, boxed(i + 1))))
+        .collect();
+    type1_encrypted(&encoding, "0 0 420 580", &glyphs)
+}
+
+/// A TrueType program of 1000 units an em: `.notdef` and [`PDF_DOC_GLYPHS`], each a box
+/// ([`pdf_doc_box`]) and 500 wide, its `cmap` (3,1) mapping each glyph's code point to
+/// it, and naming no glyph (`post` 3).
+#[cfg(test)]
+pub fn pdf_doc_truetype_program() -> Vec<u8> {
+    let glyphs = PDF_DOC_GLYPHS.len() + 1;
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    for glyph in 0..glyphs {
+        let [x0, y0, x1, y1] = pdf_doc_box(glyph);
+        loca.extend((glyf.len() as u32).to_be_bytes());
+        glyf.extend(simple_glyph(&[
+            (x0, y0, true),
+            (x1, y0, true),
+            (x1, y1, true),
+            (x0, y1, true),
+        ]));
+        glyf.resize(glyf.len().next_multiple_of(4), 0);
+    }
+    loca.extend((glyf.len() as u32).to_be_bytes());
+    let mut points: Vec<(u16, u16)> = (PDF_DOC_GLYPHS.iter().zip(1..))
+        .map(|(&(_, point), glyph)| (point, glyph))
+        .collect();
+    points.sort();
+    let maxp = [
+        &0x0001_0000u32.to_be_bytes()[..],
+        &be(&[glyphs as i16, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ]
+    .concat();
+    let hmtx: Vec<u8> = (0..glyphs)
+        .flat_map(|glyph| be(&[500, pdf_doc_box(glyph)[0]]))
+        .collect();
+    sfnt(&mut [
+        (*b"cmap", cmap(&points)),
+        (*b"glyf", glyf),
+        (*b"head", head()),
+        (*b"hhea", hhea(glyphs as i16)),
+        (*b"hmtx", hmtx),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+        (*b"post", post_3()),
+    ])
 }
 
 /// An OpenType program of [`truetype_program`]'s tables but `glyf`, [`cff_program`]
