@@ -72,8 +72,8 @@ impl fmt::Debug for OutputIntent<'_> {
 /// ([`limits::decoded_charged`]). One whose data the file broke, or that's
 /// through a filter the reader doesn't take, or past that limit, its
 /// `stream_bytes` or what's left of its memory, is gone without, kept in
-/// [`OutputIntent::passed`] with why, and the next entry is looked at. The entries looked at are few, so looking charges no
-/// work.
+/// [`OutputIntent::passed`] with why, and the next entry is looked at. The
+/// entries looked at are few, so looking charges no work.
 ///
 /// ```
 /// use pdf_color::pdf_objects::limits::Budget;

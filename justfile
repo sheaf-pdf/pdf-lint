@@ -142,6 +142,7 @@ clippy:
     cargo clippy --locked -p pdfs --no-default-features --features images --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --features raster --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --features embed --all-targets -- -D warnings
+    cargo clippy --locked -p pdfs --no-default-features --features text-layout --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --features pdfium --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing,insecure-test-writer --all-targets -- -D warnings
     cargo clippy --locked -p pdf-lint --no-default-features --all-targets -- -D warnings

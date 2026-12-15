@@ -302,6 +302,9 @@ impl<E: Encrypt + ?Sized> Encrypt for Arc<E> {
 /// Combined serialization or encryption error returned by `*_with` and `*_renumbered` writers.
 ///
 /// Exhaustive on purpose: each variant delegates extensibility to its inner error type.
+///
+/// Another type than [`limits::Refused`](crate::limits::Refused), why stream data isn't given
+/// within a budget; each is named by its module.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refused<E> {
     /// Serialization error ([`Error`]): its words and its `source()`.

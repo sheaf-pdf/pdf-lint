@@ -16,8 +16,10 @@
 //! a stream past a cap of what gives it is
 //! ([`Why::Limit`]), and one past what's left of its
 //! memory is the budget's running out ([`Error::Budget`]).
-//! [`shown`](fn@crate::shown) spends a unit of work each form it draws, and the
-//! form's content's bytes of memory each time it's drawn.
+//! [`shown`](fn@crate::shown) spends a unit of work each time a form is drawn
+//! and each step of it walked; what it holds while it walks, each form's content,
+//! once a call, and the steps it keeps, charged to memory and given back as it
+//! returns; and the strings it keeps, which stay charged, being the caller's.
 //!
 //! What nests or chains stops at a constant: [`CMAPS`], [`COMPOSITE_GLYPHS`] and
 //! [`COMPOSITE_DEPTH`], and a form drawn

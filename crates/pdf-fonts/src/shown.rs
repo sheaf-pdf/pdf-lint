@@ -65,8 +65,9 @@ const GIVEN: ObjectId = ObjectId::new(0, 0);
 /// are the caller's. Forms that each draw another twice are drawn 2 to the 40
 /// times, each little work, but not so many: past what's left of `budget`'s work, a
 /// form isn't drawn, and past what's left of its memory, a string isn't kept, nor
-/// anything shown after it, and the steps of content stop at the operation past it. A Type 3 font's glyphs, which
-/// are content, aren't walked: a string in one is its codes' text, as for any font.
+/// anything shown after it, and the steps of content stop at the operation past
+/// it. A Type 3 font's glyphs, which are content, aren't walked: a string in one is
+/// its codes' text, as for any font.
 /// Nor is anything an annotation draws: only `content` and the forms it draws. Nor is
 /// any position, size or order on the page: strings are given as the content shows
 /// them, so where PDFium's text orders them by where they are, or leaves out what it

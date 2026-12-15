@@ -990,19 +990,19 @@ impl<'p> Document<'p> {
     /// [`Error::Semantics`], pdf-semantics'
     /// [`Unreadable`](pdf_semantics::Error::Unreadable), where its catalog,
     /// or its page tree's root, `/Count` or `/Kids`, doesn't read for the
-    /// caller's reason (pdf-semantics' [`pages::append`]); `Error::Embed` (with `embed`) where a font
-    /// embedded in it isn't written, its program not cut to the glyphs drawn
-    /// in it (pdf-fonts' `embed::write`), which it has no reason to be of a
-    /// program `embed_font` took: a CFF program whose cut would hold a
-    /// charstring past the 65,535 bytes it may be, its subroutines' numbers
-    /// written anew for the cut, is written whole. But a CFF program cut whole,
-    /// as `embed_font_with`'s options asked or as a cut was too long, is past
-    /// the 256 MiB pdf-fonts' default budget gives a stream
-    /// (`embed::Error::Limit`), or, so written after the cut, past the work it
-    /// has left, which only a program whose opening took half of it can be
-    /// (`embed::Error::Budget`); and [`Error::Write`]
-    /// where pdf-structure's writer refuses, its file changed since it was
-    /// read among it ([`write::Error::Changed`]).
+    /// caller's reason (pdf-semantics' [`pages::append`]); `Error::Embed`
+    /// (with `embed`) where a font embedded in it isn't written, its program
+    /// not cut to the glyphs drawn in it (pdf-fonts' `embed::write`), which
+    /// it has no reason to be of a program `embed_font` took: a CFF program
+    /// whose cut would hold a charstring past the 65,535 bytes it may be, its
+    /// subroutines' numbers written anew for the cut, is written whole. But a
+    /// CFF program cut whole, as `embed_font_with`'s options asked or as a
+    /// cut was too long, is past the 256 MiB pdf-fonts' default budget gives
+    /// a stream (`embed::Error::Limit`), or, so written after the cut, past
+    /// the work it has left, which only a program whose opening took half of
+    /// it can be (`embed::Error::Budget`); and [`Error::Write`] where
+    /// pdf-structure's writer refuses, its file changed since it was read
+    /// among it ([`write::Error::Changed`]).
     pub fn save_with_to(
         &mut self,
         out: &mut Vec<u8>,

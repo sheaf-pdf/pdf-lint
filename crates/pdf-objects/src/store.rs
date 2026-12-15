@@ -395,10 +395,11 @@ impl<'o, O: Resolve<'o>> Overlay<'o, O> {
     /// A store over `base` with nothing put, new numbers found by search as
     /// [`Overlay::searching`] finds them, but from above `after` rather than from 1: for a caller
     /// that wants its new objects apart from a range of numbers. One above
-    /// [`limits::NUMBERS`](crate::limits::NUMBERS), the most objects a file may hold, numbers
-    /// objects that no reference of a file written to the standard names, and each number tried
-    /// is still asked of `base`, so an object a damaged file holds up there isn't shadowed; past
-    /// the largest number, they're found from 1 again, as [`Overlay::searching`]'s are.
+    /// [`limits::NUMBERS`](crate::limits::NUMBERS), below which the family's writer numbers what
+    /// it writes, numbers objects apart from those of a file it wrote, and each number tried is
+    /// still asked of `base`, so an object a file holds up there (ISO 32000-2 sets no limit on
+    /// the numbers) isn't shadowed; past the largest number, they're found from 1 again, as
+    /// [`Overlay::searching`]'s are.
     ///
     /// ```
     /// use std::collections::BTreeMap;
@@ -407,7 +408,7 @@ impl<'o, O: Resolve<'o>> Overlay<'o, O> {
     /// use pdf_objects::store::{ObjectStore, Overlay};
     /// use pdf_objects::{Object, ObjectId};
     ///
-    /// // A damaged file's object past the most a file may hold.
+    /// // A file's object above the numbers the family's writer uses.
     /// let base = BTreeMap::from([(ObjectId::new(NUMBERS + 1, 0), Object::from(1))]);
     /// let mut overlay = Overlay::searching_from(&base, NUMBERS);
     /// assert_eq!(overlay.reserve(), ObjectId::new(NUMBERS + 2, 0));

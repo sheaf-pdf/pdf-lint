@@ -38,10 +38,10 @@ impl Made {
     /// `needs` bound into a resources dictionary of their own ([`ResourceNeeds::bound`]), each
     /// resource written into an overlay over `objects`: at the numbers given it before, where
     /// `objects` still holds nothing at them, or else at numbers of its own, the first free
-    /// above every number given before and above the most objects a file may hold
-    /// ([`NUMBERS`]), which no reference of a file written to the standard names and which are
-    /// asked of `objects`, so that what a damaged file holds there isn't shadowed. A resource
-    /// already written ([`ResBody::Written`]) is the file's object, and is bound by its number.
+    /// above every number given before and above those a writer of the family's numbers
+    /// ([`NUMBERS`]), each asked of `objects`, so that what a file holds there isn't shadowed.
+    /// A resource already written ([`ResBody::Written`]) is the file's object, and is bound by
+    /// its number.
     pub(crate) fn bound<'o, O: Resolve<'o>>(
         &mut self,
         objects: O,

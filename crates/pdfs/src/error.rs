@@ -89,7 +89,8 @@ pub enum Error {
     /// - `Unreadable`, an object a write into the document read doesn't
     ///   read for the caller's reason: the catalog, its `/Names`, its
     ///   embedded files' tree, its `/AF`, or the page tree's root, its
-    ///   `/Count` or its `/Kids` ([`Document::add_embedded_file`](crate::Document::add_embedded_file),
+    ///   `/Count` or its `/Kids`
+    ///   ([`Document::add_embedded_file`](crate::Document::add_embedded_file),
     ///   a page added to a file's document, the catalog's writes); and
     ///   `Budget`, the embedded files' tree's walk ran out of the call's
     ///   budget. A catalog or a page tree those writes find none of, and

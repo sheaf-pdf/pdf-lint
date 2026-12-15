@@ -143,7 +143,7 @@ struct FallbackMemo {
 ///
 /// Its fonts are kept by object number, so it also numbers what a made
 /// appearance draws with (a field's font the form's default resources don't
-/// hold, an annotation's opacity), above the most objects a file may hold:
+/// hold, an annotation's opacity), above the numbers a writer numbers below:
 /// each such resource at numbers of its own for the cache's life, given the
 /// first time it's drawn and again each time after, so that a made font is
 /// drawn as itself, never as another made appearance's at the same number. It

@@ -75,10 +75,12 @@ pub const LOOP_HOPS: usize = 1024;
 /// interpreted, re-read, or searched for an inline image's end.
 pub const WORK_BYTES: u64 = 64;
 
-/// The most indirect objects a file may hold, 8,388,607 (ISO 32000-1, Annex C), so the largest
-/// object number a file written to the standard uses: where ISO 32000 stops (kind 3). A writer
-/// numbers what it writes below it, and a reader that numbers objects of its own beside a
-/// file's, which no reference of the file's is meant to name, numbers them above it
+/// ISO 32000-1's limit on the indirect objects a file holds, 8,388,607 (Annex C), which
+/// ISO 32000-2 doesn't keep: where ISO 32000 stops (kind 3). The family's writer numbers
+/// what it writes below it, so that a written file's cross-reference section, which lists every
+/// number from 0, has at most that many rows. A file may hold objects above it all the same, so
+/// a reader that numbers objects of its own beside a file's numbers them above it and asks the
+/// file for each number it tries
 /// ([`Overlay::searching_from`](crate::store::Overlay::searching_from)).
 pub const NUMBERS: u32 = 8_388_607;
 
@@ -462,6 +464,9 @@ impl Budget {
 /// shape (a budget's running out its own `Budget`, a stream past the budget's `stream_bytes`
 /// its own refusal of one item), so an arm added later should fail to build at each of them,
 /// not fall to a wildcard that would make a cap, or nothing, of it.
+///
+/// Another type than [`serialize::Refused`](crate::serialize::Refused), why an object isn't
+/// written; each is named by its module.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum Refused {
     /// The stream alone doesn't read, as its [`Unreadable`] says why: past the budget's
