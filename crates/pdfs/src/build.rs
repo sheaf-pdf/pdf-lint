@@ -610,7 +610,7 @@ pub fn flatten_page(
         return Ok(plan);
     }
     let mut store = Deflating::new(doc, deflate);
-    let applied = plan.clone().apply(&mut store, page, rules);
+    let applied = plan.apply(&mut store, page, rules);
     store.finish(&mut HashMap::new())?;
     applied.map_err(annots_error)?;
     Ok(plan)

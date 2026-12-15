@@ -44,7 +44,9 @@ impl SynthesizedAp {
     /// [`resources`](Self::resources) and all.
     ///
     /// It reads nothing, so it can't fail. The content is put as it's held,
-    /// uncompressed.
+    /// uncompressed, moved into the store, not copied: so the appearance is
+    /// taken whole, where [`FlattenPlan::apply`] borrows its plan, which its
+    /// caller gives back.
     ///
     /// [`ResourceNeeds::bound`]: pdf_content_streams::ResourceNeeds::bound
     ///
@@ -144,8 +146,10 @@ impl BuiltAnnot {
     /// than [`HOPS`](pdf_objects::limits::HOPS) references among them), behind
     /// a password, through a filter not taken, or whose source didn't give its
     /// bytes, which is never read as none. The annotation is given up either
-    /// way, as its appearances are moved into the store whole: a caller that
-    /// would try again (with the file unlocked, say) applies a clone.
+    /// way, as its appearances are moved into the store whole, not copied, as
+    /// [`FlattenPlan::apply`] copies what it puts of a plan its caller gives
+    /// back: a caller that would try again (with the file unlocked, say)
+    /// applies a clone.
     pub fn apply<S: ObjectStore + ?Sized>(
         mut self,
         store: &mut S,
@@ -194,6 +198,12 @@ impl FlattenPlan {
     /// annotations kept, or none where none is. A plan that changes nothing
     /// writes nothing.
     ///
+    /// The plan is borrowed, as its caller may give it back (pdfs'
+    /// `flatten_page` does, for what it says of the page), and what's put of
+    /// it copied: the overlay and the annotations kept. An appearance's and
+    /// an annotation's applies take theirs whole, as what they put is moved
+    /// into the store.
+    ///
     /// - `/Resources` is the page's own, made from the one it has or
     ///   inherits up its `/Parent`s, as the page tree's walk by `rules` gives
     ///   it the page (pdf-semantics' [`pages::inherited`]), and its `/XObject`
@@ -226,7 +236,7 @@ impl FlattenPlan {
     /// chain deeper than pdf-semantics' `PAGE_DEPTH`, and
     /// [`Error::Semantics`] for one that loops by PDFium's rules.
     pub fn apply<S: ObjectStore + ?Sized>(
-        self,
+        &self,
         store: &mut S,
         page: ObjectId,
         rules: Rules,
@@ -262,7 +272,7 @@ impl FlattenPlan {
             let mut stream =
                 |data: Vec<u8>| store.add(Object::from(Stream::new(Dict::new(), data)));
             if existing.is_empty() {
-                return Object::from(stream(self.overlay_content));
+                return Object::from(stream(self.overlay_content.clone()));
             }
             let push = stream(b"q\n".to_vec());
             let mut pop = Vec::with_capacity(self.overlay_content.len() + 3);
@@ -285,7 +295,7 @@ impl FlattenPlan {
             if self.kept_annots.is_empty() {
                 dict.remove(b"Annots");
             } else {
-                dict.set("Annots", self.kept_annots);
+                dict.set("Annots", self.kept_annots.clone());
             }
         }
         store.put(page, object);
