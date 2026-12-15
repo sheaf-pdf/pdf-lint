@@ -1951,11 +1951,15 @@ pub enum WriteError {
     },
 }
 
-/// Appends `pages`, each a page's dictionary, to the page tree of the
-/// document whose catalog is object `catalog` in `store`, and gives their
-/// numbers, in order: each an object of its own, a kid of the tree's root
-/// after the kids it has, its `/Parent` the root, and the root's `/Count`
-/// that many more (ISO 32000-2, 7.7.3.2, 7.7.3.3).
+/// Appends `pages`, each a page's dictionary and the number it's put at,
+/// to the page tree of the document whose catalog is object `catalog` in
+/// `store`: each an object of its own, a kid of the tree's root after the
+/// kids it has, in order, its `/Parent` the root, and the root's `/Count`
+/// that many more (ISO 32000-2, 7.7.3.2, 7.7.3.3). A page's number is its
+/// caller's, reserved as it makes the page ([`ObjectStore::reserve`]), so
+/// that what each page is made of, its content and its resources, is
+/// numbered before it and the next page's after it, as a document written
+/// a page at a time numbers them.
 ///
 /// The root is the node the catalog's `/Pages` names by reference, as a
 /// page's `/Parent` must: a dictionary that isn't a page, whose `/Count` is
@@ -1991,10 +1995,11 @@ pub enum WriteError {
 ///     (page, Object::from(dict! { "Type" => Object::name("Page"), "Parent" => root })),
 /// ]);
 /// let mut store = Overlay::new(&file, 3);
-/// let added = pages::append(&mut store, catalog, vec![dict! { "Type" => Object::name("Page") }]).unwrap();
-/// assert_eq!(added, [ObjectId::new(4, 0)]);
+/// let added = store.reserve();
+/// pages::append(&mut store, catalog, vec![(added, dict! { "Type" => Object::name("Page") })]).unwrap();
+/// assert_eq!(added, ObjectId::new(4, 0));
 /// let node = store.lookup(root).unwrap().unwrap().as_dict().unwrap();
-/// assert_eq!(node.get(b"Kids"), Some(&Object::from(vec![Object::from(page), Object::from(added[0])])));
+/// assert_eq!(node.get(b"Kids"), Some(&Object::from(vec![Object::from(page), Object::from(added)])));
 /// assert_eq!(node.get(b"Count"), Some(&Object::from(2)));
 /// ```
 ///
@@ -2013,8 +2018,8 @@ pub enum WriteError {
 pub fn append<S: ObjectStore + ?Sized>(
     store: &mut S,
     catalog: ObjectId,
-    pages: Vec<Dict>,
-) -> Result<Vec<ObjectId>, crate::Error> {
+    pages: Vec<(ObjectId, Dict)>,
+) -> Result<(), crate::Error> {
     let (root, mut node, count, mut kids) = {
         let Some((_, dict)) = store::dict_at(&*store, catalog)? else {
             return Err(crate::Error::NoCatalog(catalog));
@@ -2053,21 +2058,19 @@ pub fn append<S: ObjectStore + ?Sized>(
     let count = added.and_then(|added| count.checked_add(added));
     let count = count.ok_or(crate::Error::NoPageTree)?;
     if pages.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let mut ids = Vec::with_capacity(pages.len());
-    for mut page in pages {
+    for (id, mut page) in pages {
         page.set("Parent", root);
-        let id = store.add(Object::from(page));
+        store.put(id, Object::from(page));
         kids.push(Object::from(id));
-        ids.push(id);
     }
     if let Some(held) = node.as_dict_mut() {
         held.set("Kids", kids);
         held.set("Count", count);
     }
     store.put(root, node);
-    Ok(ids)
+    Ok(())
 }
 
 /// A page tree's nodes, in the order the tree is walked: the root first, each

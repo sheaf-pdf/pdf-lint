@@ -689,8 +689,8 @@ mod tests {
                     .map(|_| ())
             }),
             ("append", |store, catalog| {
-                let page = dict! { "Type" => Object::name("Page") };
-                pages::append(store, catalog, vec![page]).map(|_| ())
+                let page = (store.reserve(), dict! { "Type" => Object::name("Page") });
+                pages::append(store, catalog, vec![page])
             }),
             ("claim", |store, catalog| {
                 let claims = xmp::Claims {

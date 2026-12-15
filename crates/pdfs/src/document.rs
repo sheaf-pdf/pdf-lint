@@ -1250,12 +1250,14 @@ impl<'p> Document<'p> {
     /// An edited document's pages written in, each a kid of its page tree's
     /// root after those it has, its `/Count` one more each, and with every
     /// attribute a page inherits its own: pdf-semantics' [`pages::append`],
-    /// which finds the root and reads it by the read triage. A tree no page
-    /// can be added to, or whose catalog or root doesn't read for the
-    /// caller's reason, is refused before any page is made. A page that
-    /// isn't made leaves those made before it written in, and it and the
-    /// rest waiting; a `/Count` that can't count those made is refused with
-    /// none of them written in, all waiting.
+    /// which finds the root and reads it by the read triage. Each page is
+    /// numbered as it's made, after its content and its resources and
+    /// before the next page's, as a new document's are. A tree no page can
+    /// be added to, or whose catalog or root doesn't read for the caller's
+    /// reason, is refused before any page is made. A page that isn't made
+    /// leaves those made before it written in, and it and the rest waiting;
+    /// a `/Count` that can't count those made is refused with none of them
+    /// written in, all waiting.
     fn place_edited(&mut self, deflate: Deflate) -> Result<(), Error> {
         if self.added.is_empty() {
             return Ok(());
@@ -1274,7 +1276,7 @@ impl<'p> Document<'p> {
                     page.set("Parent", Object::null());
                     page.set("CropBox", build::rect(added.media_box));
                     page.set("Rotate", 0);
-                    made.push(page);
+                    made.push((self.doc.new_id(), page));
                 }
                 Err(error) => {
                     failed = Some(error);

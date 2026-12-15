@@ -3711,26 +3711,32 @@ fn pages_are_appended_under_the_root_and_its_kids_are_its_own() {
     let placed =
         dict! { "Type" => Object::name("Page"), "Parent" => Object::null(), "Rotate" => 0 };
     let after = dict! { "Type" => Object::name("Page"), "Rotate" => 90 };
-    let added = append(&mut store, id(1), vec![placed, after]).unwrap();
-    assert_eq!(added, [id(11), id(12)]);
+    // Each page at the number its caller reserved as it made it, what the
+    // second is made of between them.
+    let first = store.reserve();
+    let content = store.add(Object::from(0));
+    let second = store.reserve();
+    assert_eq!([first, content, second], [id(11), id(12), id(13)]);
+    append(&mut store, id(1), vec![(first, placed), (second, after)]).unwrap();
 
-    let kids: Vec<Object> = [10, 11, 12].map(|n| Object::from(id(n))).into();
+    let kids: Vec<Object> = [10, 11, 13].map(|n| Object::from(id(n))).into();
     let root = dict! { "Type" => Object::name("Pages"), "Kids" => kids, "Count" => 3 };
     assert_eq!(store.lookup(id(2)), Ok(Some(&Object::from(root))));
     let placed = dict! { "Type" => Object::name("Page"), "Parent" => id(2), "Rotate" => 0 };
     let after = dict! { "Type" => Object::name("Page"), "Rotate" => 90, "Parent" => id(2) };
     assert_eq!(store.lookup(id(11)), Ok(Some(&Object::from(placed))));
-    assert_eq!(store.lookup(id(12)), Ok(Some(&Object::from(after))));
+    assert_eq!(store.lookup(id(13)), Ok(Some(&Object::from(after))));
     let puts: Vec<ObjectId> = store.into_puts().into_keys().collect();
-    assert_eq!(puts, [id(2), id(11), id(12)]);
+    assert_eq!(puts, [id(2), id(11), id(12), id(13)]);
 
     // A root without `/Kids` takes the pages as its first.
     let mut file = file;
     file.objects
         .insert(id(2), Object::from(dict! { "Count" => 0 }));
     let mut store = Overlay::new(&file, 10);
-    let added = append(&mut store, id(1), vec![Dict::new()]).unwrap();
-    let root = dict! { "Count" => 1, "Kids" => vec![Object::from(added[0])] };
+    let added = store.reserve();
+    append(&mut store, id(1), vec![(added, Dict::new())]).unwrap();
+    let root = dict! { "Count" => 1, "Kids" => vec![Object::from(added)] };
     assert_eq!(store.lookup(id(2)), Ok(Some(&Object::from(root))));
 }
 
@@ -3751,7 +3757,7 @@ fn a_tree_no_page_can_be_added_to_is_refused_with_nothing_put() {
     };
     let none = || Object::from(Vec::<Object>::new());
     let catalog = |pages: Object| Object::from(dict! { "Pages" => pages });
-    let refused = |root: Object, pages: Vec<Dict>, error: crate::Error| {
+    let refused = |root: Object, pages: Vec<(ObjectId, Dict)>, error: crate::Error| {
         let objects = BTreeMap::from([
             (id(1), catalog(Object::from(id(2)))),
             (id(2), root),
@@ -3772,7 +3778,7 @@ fn a_tree_no_page_can_be_added_to_is_refused_with_nothing_put() {
         );
         assert!(store.into_puts().is_empty(), "{error:?}: nothing put");
     };
-    let one = || vec![Dict::new()];
+    let one = || vec![(id(20), Dict::new())];
     let no_tree = crate::Error::NoPageTree;
     let locked = |n: u32, why: Why| {
         crate::Error::Unreadable(Unreadable::new(
@@ -3829,7 +3835,7 @@ fn a_tree_no_page_can_be_added_to_is_refused_with_nothing_put() {
         unread: BTreeMap::new(),
     };
     let mut store = Overlay::new(&file, 9);
-    assert_eq!(append(&mut store, id(1), Vec::new()), Ok(Vec::new()));
+    assert_eq!(append(&mut store, id(1), Vec::new()), Ok(()));
     assert!(store.into_puts().is_empty());
 
     // A `/Pages` written in the catalog, naming no object, of the file's

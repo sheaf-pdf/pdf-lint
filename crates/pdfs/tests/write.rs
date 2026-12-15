@@ -2024,6 +2024,44 @@ fn what_an_edit_adds_is_written_as_it_always_was() {
     assert_eq!(filter, Some(&b"FlateDecode"[..]));
 }
 
+/// Pages added to a file's document together are each numbered after what
+/// it's made of and before the next page's, as a new document's are: the
+/// first page's content, the first page, the second's content, the second;
+/// so a save writes them where it always has, and `page_ids` gives the
+/// numbers it always gave.
+#[test]
+fn pages_added_together_are_each_numbered_after_their_content() {
+    let numbers = |doc: &mut Document<'_>, from: usize| {
+        let ids = doc.page_ids().unwrap();
+        let pages: Vec<ObjectId> = ids[from..].iter().map(|id| id.unwrap()).collect();
+        let content = |page: ObjectId| {
+            let dict = doc.structure().get_dict(page).unwrap();
+            dict.get(b"Contents")
+                .and_then(Object::as_reference)
+                .unwrap()
+        };
+        let mut order = Vec::new();
+        for page in pages {
+            order.extend([content(page).number, page.number]);
+        }
+        order
+    };
+    let (mut new, _) = new_document(2);
+    let made = numbers(&mut new, 0);
+    let file = new_document(1).0.to_bytes().unwrap();
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let mut doc = pdf.edit().unwrap();
+    for i in 0..2 {
+        draw(doc.add_page(PdfBox([0.0, 0.0, 200.0 + i as f64, 300.0])), i);
+    }
+    let edited = numbers(&mut doc, 1);
+    for order in [&made, &edited] {
+        assert!(order.is_sorted(), "{order:?}");
+        assert_eq!(order[1] - order[0], made[1] - made[0], "{order:?}");
+        assert_eq!(order[3] - order[2], made[3] - made[2], "{order:?}");
+    }
+}
+
 /// A page added to a file's document whose page tree's `/Count` can't
 /// count it is refused once it's made, none placed, the tree as it was and
 /// the page still to be placed, which it is once the count can take it.
