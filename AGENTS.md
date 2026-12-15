@@ -168,6 +168,8 @@ Run development checks via [`just`](justfile):
 | `just fuzz <target>` | Run libFuzzer target on nightly (see `fuzz/Cargo.toml`). |
 | `just ci` | Full local CI suite (requires `cargo-nextest`, Rust 1.92, nightly `rust-src`, cross targets, and `pdfium-oracle` at the version `pdfium-oracle.lock` names, with Python 3). |
 
+Every recipe builds without incremental state, as CI does: the justfile exports `CARGO_INCREMENTAL=0` unless it's set (`CARGO_INCREMENTAL=1 just …` keeps it). Every build of the workspace, a recipe's or cargo's by hand, keeps line tables alone of its debug info in the dev and test profiles (`[profile.dev]` in `Cargo.toml`; `CARGO_PROFILE_DEV_DEBUG=full` for a debugger). A build with other settings is a second set of artifacts beside the first, not a rebuild of it.
+
 ## 4. Repository & Test Invariants (Watch Out!)
 
 Several automated tests enforce strict consistency across code and documentation:

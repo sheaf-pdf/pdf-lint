@@ -2,6 +2,15 @@
 # what CI checks, but pdf-structure's tests on Windows (CI's
 # `structure-windows` job), which no recipe runs.
 
+# Every recipe's cargo builds without incremental state, as CI's does: a
+# recipe builds each crate under many feature sets, and the incremental
+# state each of those builds would keep (tens of gigabytes after a `just
+# ci`) is written by every one and read only where that same build runs
+# again after an edit. CARGO_INCREMENTAL set by the caller wins
+# (`CARGO_INCREMENTAL=1 just test-unit -p pdf-objects` keeps it). The dev
+# profile's debug info is line tables alone (Cargo.toml's `[profile.dev]`).
+export CARGO_INCREMENTAL := env("CARGO_INCREMENTAL", "0")
+
 # The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, cff-font,
 # pdf-objects, pdf-structure, pdf-content-streams, pdf-semantics, pdf-color,
 # pdf-images, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
