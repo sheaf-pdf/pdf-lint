@@ -1,7 +1,8 @@
 //! What the fuzz target checks, which unit tests check too: the promises
 //! the walks and the writers of trees make, the page tree's, a lookup of
 //! what one page inherits', dates', XMP's
-//! and the document information dictionary's, on any input. It's compiled only for tests and under cargo-fuzz's
+//! and the document information dictionary's, and the writes into a
+//! store's, on any input. It's compiled only for tests and under cargo-fuzz's
 //! `--cfg fuzzing`.
 
 use std::collections::BTreeMap;
@@ -833,11 +834,176 @@ pub struct Over<'o> {
     pub info: Option<[Informed; 2]>,
 }
 
+/// The promises of the writes into a store, each made into an overlay of
+/// `objects` ([`Overlay::searching`]) and given the number `trailer`'s
+/// `/Root` names, whatever's there: an embedded file
+/// ([`files::NewEmbeddedFile::apply`], with a relationship, under the
+/// default bounds and under two units of work), two pages
+/// ([`pages::append`](crate::pages::append)), claims ([`xmp::claim`]),
+/// metadata ([`xmp::set_metadata`]), an outline
+/// ([`outlines::set`](crate::outlines::set)), page labels
+/// ([`labels::set`](crate::labels::set)) and the catalog's view
+/// ([`viewer::set`]):
+///
+/// - one that fails has put nothing, as each reads all it reads before its
+///   first put;
+/// - one that writes puts nothing at a number the file holds but the
+///   catalog, or for pages the root its `/Pages` names, so a dictionary or
+///   an array other objects name is never changed: the embedded file's
+///   tree, in the catalog's `/Names`, and its `/AF`, are the catalog's own,
+///   the file listed in each;
+/// - the pages appended are the root's last kids, in the order given, each
+///   its `/Parent` the root;
+/// - and the embedded file's walk of the tree gives back the budget it was
+///   given, its bounds as they were, however it ends.
+///
+/// The names of those that wrote.
+pub fn writes<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Vec<&'static str> {
+    use pdf_objects::limits::Bounds;
+    use pdf_objects::store::{ObjectStore, Overlay};
+
+    use crate::files::{AfRelationship, NewEmbeddedFile};
+    use crate::labels::{self, LabelRange};
+    use crate::outlines::{self, OutlineNode};
+    use crate::viewer::CatalogView;
+
+    type Write = fn(&mut dyn ObjectStore, ObjectId) -> Result<(), crate::Error>;
+
+    let Some(catalog) = trailer.get(b"Root").and_then(Object::as_reference) else {
+        return Vec::new();
+    };
+    let held = |id: &ObjectId| !matches!(objects.resolve(*id), Ok(None));
+    let mut wrote = Vec::new();
+    for (name, bounds) in [
+        ("embedded file", Bounds::DEFAULT),
+        ("embedded file, two units", Bounds::DEFAULT.with_work(2)),
+    ] {
+        let spec = NewEmbeddedFile::new("a.txt", 0).with_relationship(AfRelationship::Data);
+        let mut budget = bounds.budget();
+        let mut store = Overlay::searching(objects);
+        let written = spec.apply(&mut store, catalog, b"a".to_vec(), &mut budget);
+        let given = (budget.work_limit(), budget.memory_limit());
+        assert_eq!(
+            given,
+            (bounds.work, bounds.memory),
+            "{name}: the budget given back"
+        );
+        let Ok(filespec) = written else {
+            assert!(
+                store.puts().is_empty(),
+                "{name}: one that fails puts nothing"
+            );
+            continue;
+        };
+        wrote.push(name);
+        let puts = store.puts();
+        let files: Vec<&ObjectId> = puts.keys().filter(|id| held(id)).collect();
+        assert_eq!(
+            files,
+            [&catalog],
+            "{name}: nothing of the file's but the catalog"
+        );
+        let Some(written) = puts.get(&catalog).and_then(Object::as_dict) else {
+            panic!("{name}: the catalog is put a dictionary");
+        };
+        let listed = (written.get(b"Names").and_then(Object::as_dict))
+            .and_then(|names| names.get(b"EmbeddedFiles")?.as_dict())
+            .and_then(|tree| tree.get(b"Names")?.as_array());
+        let Some(listed) = listed else {
+            panic!("{name}: the tree is the catalog's own");
+        };
+        let named = Object::from(filespec);
+        assert!(
+            listed.chunks(2).any(|entry| entry.get(1) == Some(&named)),
+            "{name}: the file is listed"
+        );
+        let af = written.get(b"AF").and_then(Object::as_array);
+        assert_eq!(af.and_then(<[Object]>::last), Some(&named), "{name}: /AF");
+    }
+    let writes: [(&str, Write); 6] = [
+        ("append", |store, catalog| {
+            let page = || dict! { "Type" => Object::name("Page") };
+            let pages = vec![(store.reserve(), page()), (store.reserve(), page())];
+            crate::pages::append(store, catalog, pages)
+        }),
+        ("claim", |store, catalog| {
+            let claims = Claims {
+                pdfua_part: Some("1".into()),
+                ..Claims::default()
+            };
+            xmp::claim(store, catalog, &claims).map(|_| ())
+        }),
+        ("metadata", |store, catalog| {
+            xmp::set_metadata(store, catalog, &xmp::Metadata::default()).map(|_| ())
+        }),
+        ("outlines", |store, catalog| {
+            let items = [OutlineNode::new("One").with_children([OutlineNode::new("Two")])];
+            outlines::set(store, catalog, &items).map(|_| ())
+        }),
+        ("labels", |store, catalog| {
+            labels::set(store, catalog, &[LabelRange::new(0, None)])
+        }),
+        ("view", |store, catalog| {
+            let view = CatalogView {
+                lang: Some("en".into()),
+                ..CatalogView::default()
+            };
+            viewer::set(store, catalog, &view)
+        }),
+    ];
+    for (name, write) in writes {
+        let mut store = Overlay::searching(objects);
+        if write(&mut store, catalog).is_err() {
+            assert!(
+                store.puts().is_empty(),
+                "{name}: one that fails puts nothing"
+            );
+            continue;
+        }
+        wrote.push(name);
+        let puts = store.puts();
+        let (files, made): (Vec<ObjectId>, Vec<ObjectId>) = puts.keys().partition(|id| held(id));
+        if name != "append" {
+            assert_eq!(
+                files,
+                [catalog],
+                "{name}: nothing of the file's but the catalog"
+            );
+            continue;
+        }
+        let [root] = files[..] else {
+            panic!("{name}: nothing of the file's but the root: {files:?}");
+        };
+        let kids = (puts.get(&root).and_then(Object::as_dict))
+            .and_then(|node| node.get(b"Kids")?.as_array());
+        let Some(kids) = kids else {
+            panic!("{name}: the root's /Kids are its own");
+        };
+        let added: Vec<Object> = made.iter().map(|&page| Object::from(page)).collect();
+        assert!(
+            kids.ends_with(&added),
+            "{name}: the pages are the last kids"
+        );
+        for page in &made {
+            let parent =
+                (puts.get(page).and_then(Object::as_dict)).and_then(|page| page.get(b"Parent"));
+            assert_eq!(
+                parent,
+                Some(&Object::from(root)),
+                "{name}: {page}'s /Parent"
+            );
+        }
+    }
+    wrote
+}
+
 /// Every tree the catalog `trailer` leads to holds, walked and held to its
 /// promises ([`a_tree`]), its page tree ([`both_tables`]), and its `/Info`
 /// ([`an_info`]): what each gave, for a caller to set beside the same file
-/// through another resolver.
+/// through another resolver; and each write into a store, held to its
+/// promises ([`writes`]).
 pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o> {
+    writes(objects, trailer);
     let info = trailer.get(b"Info").map(|info| an_info(objects, info));
     let Ok(Some(catalog)) = catalog(objects, trailer) else {
         return Over {
@@ -1828,6 +1994,31 @@ mod tests {
                 xmp(&data);
             }
         }
+    }
+
+    /// The seeds' objects reach each write into a store where it writes, so
+    /// the fuzz body holds what each puts, and not only that one that fails
+    /// puts nothing.
+    #[test]
+    fn the_seeds_reach_every_write() {
+        let mut wrote = std::collections::BTreeSet::new();
+        for seed in fixtures() {
+            let objects = values(&seed);
+            if let Some(trailer) = objects.get(&ObjectId::new(1, 0)).and_then(Object::as_dict) {
+                wrote.extend(writes(&objects, trailer));
+            }
+        }
+        let every = [
+            "append",
+            "claim",
+            "embedded file",
+            "embedded file, two units",
+            "labels",
+            "metadata",
+            "outlines",
+            "view",
+        ];
+        assert_eq!(wrote, every.into(), "the writes the seeds reach");
     }
 
     #[test]
