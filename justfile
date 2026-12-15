@@ -40,17 +40,18 @@ fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 # again.
 api_toolchain := env("API_TOOLCHAIN", "nightly-2026-10-16")
 
-# The PDFium build the readers that follow PDFium's rules are held to
-# (`_pdfium`, oracle/README.md).
-pdfium_build := "8152"
+# The pdfium-oracle the PDFium recipes run (`_pdfium`, `test-pdfium`,
+# `pdfium-answers`): the one PDFIUM_ORACLE names, or the one on PATH, which
+# `_pdfium` holds to the version pdfium-oracle.lock's `tool` names (read as
+# the tool's action reads it, which CI installs it through). The build it
+# asks is the lock's.
+pdfium_oracle := env("PDFIUM_ORACLE", "pdfium-oracle")
+pdfium_oracle_version := `sed -n 's/^tool[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' pdfium-oracle.lock | head -n 1`
 
 # The crates that read no file (AGENTS.md's zero-io class, which the
 # layering test, crates/pdf-fixtures/tests/layers.rs, holds this list to),
 # whose libraries `zero-io` lints.
 zero_io := "pdf-tokenizer pdf-filters pdf-crypt cff-font pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
-
-# The crates' PDFium cases, each a crate's tests/pdfium.
-pdfium_sets := "crates/pdf-tokenizer/tests/pdfium crates/pdf-objects/tests/pdfium crates/pdf-structure/tests/pdfium crates/pdf-content-streams/tests/pdfium crates/pdf-semantics/tests/pdfium crates/pdf-color/tests/pdfium crates/pdf-fonts/tests/pdfium crates/pdf-gfx/tests/pdfium crates/pdf-annots/tests/pdfium crates/pdf-forms/tests/pdfium crates/pdf-linearize/tests/pdfium"
 
 # List the recipes.
 default:
@@ -323,72 +324,73 @@ test-qpdf: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize-lopdf --test qpdf -- --ignored
 
-# PDFium, the oracle of the readers that follow PDFium's rules: a
-# development snapshot, PDFium as of chromium/8152, pdfium-binaries' Linux
-# x86_64 build at that tag, at a pinned SHA-256 and, where `gh` can,
-# its build provenance attested; kept in target/. To bump it, as
-# oracle/README.md says: verify the new build's attestation, take its
-# SHA-256, ask every case of it (`PDF_LINT_PDFIUM=... just test-pdfium`),
-# read each answer that moved against PDFium's changes, then the tag and
-# checksum here and `just pdfium-answers`.
+# PDFium, the oracle of the readers that follow PDFium's rules: the build
+# pdfium-oracle.lock pins (pdfium-binaries' Linux x86_64 build of
+# chromium/N), fetched by pdfium-oracle into target/pdfium-N/, held to the
+# lock's SHA-256s and, where gh can, its build provenance attested; its
+# library's path printed. The tool must be the version the lock's `tool`
+# names. PDFIUM_ORACLE_LIB names a library in the build's place, which the
+# tool's `check` and `cmyk-lut` bind too, and refuse unless it's a build the
+# tool fetched and verified: so after `pdfium-oracle fetch --build N`,
+# `PDFIUM_ORACLE_LIB=target/pdfium-N/lib/libpdfium.so just test-pdfium` asks
+# build N every case, the CMYK grid and the live suites, each answer held to
+# the record. To bump it: `pdfium-oracle check --build N` lists each answer
+# that moves at build N; read each against PDFium's changes, then lock the
+# build (`pdfium-oracle fetch --build N` gives its SHA-256s), name it
+# wherever a crate says which build it reads as (`pdfium-oracle pins` names
+# each that says another), and run `just pdfium-answers`.
 _pdfium:
     #!/usr/bin/env bash
     set -euo pipefail
-    build={{ pdfium_build }}
-    if [ "$(rustc -vV | sed -n 's/^host: //p')" != x86_64-unknown-linux-gnu ]; then
-        echo "PDFium chromium/$build is fetched for Linux x86_64 only: name another in PDF_LINT_PDFIUM" >&2
+    version="{{ pdfium_oracle_version }}"
+    if [ -z "$version" ]; then
+        echo "pdfium-oracle.lock names no pdfium-oracle version (tool = \"X.Y.Z\")" >&2
         exit 2
     fi
-    dir=$PWD/target/pdfium-$build
-    if [ ! -f "$dir/lib/libpdfium.so" ]; then
-        tgz=pdfium-linux-x64.tgz
-        mkdir -p target
-        work=$(mktemp -d "$PWD/target/pdfium-fetch.XXXXXX")
-        trap 'rm -rf "$work"' EXIT
-        curl -fsSL --retry 3 -o "$work/$tgz" \
-            "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/$build/$tgz"
-        echo "384ab5c51882408a143a21f9c14dcd2caf1f75280ae41c554d0489b46c3dba9f  $work/$tgz" \
-            | sha256sum --check --quiet
-        if gh attestation verify --help >/dev/null 2>&1 \
-            && { [ -n "${GH_TOKEN:-}" ] || gh auth status >/dev/null 2>&1; }; then
-            gh attestation verify "$work/$tgz" --repo bblanchon/pdfium-binaries >/dev/null
-        else
-            echo "no gh to verify its attestation: chromium/$build checked by its SHA-256 alone" >&2
-        fi
-        rm -rf "$dir"
-        mkdir -p "$dir"
-        tar -xzf "$work/$tgz" -C "$dir"
+    install="cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag v$version"
+    if ! command -v "{{ pdfium_oracle }}" >/dev/null; then
+        echo "no pdfium-oracle: install it with \`$install\`, or name one in PDFIUM_ORACLE" >&2
+        exit 2
+    fi
+    have=$("{{ pdfium_oracle }}" --version)
+    echo "pdfium-oracle: $(command -v "{{ pdfium_oracle }}"), $have" >&2
+    if [ "$have" != "pdfium-oracle $version" ]; then
+        echo "pdfium-oracle.lock names pdfium-oracle $version: install it with \`$install\`, or name one in PDFIUM_ORACLE" >&2
+        exit 2
+    fi
+    if [ -n "${PDF_LINT_PDFIUM:-}" ]; then
+        echo "PDF_LINT_PDFIUM is no longer read: name a build's library in PDFIUM_ORACLE_LIB (\`pdfium-oracle fetch --build N\` fetches one)" >&2
+        exit 2
+    fi
+    if [ -n "${PDFIUM_ORACLE_LIB:-}" ]; then
+        realpath -e -- "$PDFIUM_ORACLE_LIB"
+    else
+        "{{ pdfium_oracle }}" fetch
     fi
 
-# The crates' PDFium cases: each generator writing the cases committed
-# beside it, then every case asked of PDFium, its answer held to the one
-# recorded at the pin, and each that moved listed. The library is the one
-# PDF_LINT_PDFIUM names, or the pinned build. A token for gh, which the
-# fetch alone uses, is kept from the process that loads the library.
+# The crates' PDFium cases, each set pdfium-oracle.toml names: each
+# generator writing the cases committed beside it and every pin naming the
+# locked build, then every case asked of PDFium and its answer held to the
+# one recorded, pdf-color's CMYK grid held to PDFium's, and
+# pdf-raster-oracle's live suites. A token for gh, which the fetch alone
+# uses, reaches no process that loads the library.
 test-pdfium:
     #!/usr/bin/env bash
     set -euo pipefail
-    python3 -I -B oracle/pdfium.py cases {{ pdfium_sets }}
-    if [ -n "${PDF_LINT_PDFIUM:-}" ]; then
-        lib="$PDF_LINT_PDFIUM"
-        env -u GH_TOKEN -u GITHUB_TOKEN python3 -I -B oracle/pdfium.py check "$lib" {{ pdfium_sets }}
-    else
-        "{{ just_executable() }}" _pdfium
-        lib="$PWD/target/pdfium-{{ pdfium_build }}/lib/libpdfium.so"
-        env -u GH_TOKEN -u GITHUB_TOKEN python3 -I -B oracle/pdfium.py check \
-            "$lib" {{ pdfium_sets }} --build {{ pdfium_build }}
-    fi
-    env -u GH_TOKEN -u GITHUB_TOKEN python3 -I -B oracle/cmyk_lut.py check "$lib"
+    lib=$("{{ just_executable() }}" _pdfium)
+    "{{ pdfium_oracle }}" cases
+    "{{ pdfium_oracle }}" check
+    "{{ pdfium_oracle }}" cmyk-lut
     env -u GH_TOKEN -u GITHUB_TOKEN PDF_RASTER_PDFIUM="$lib" cargo nextest run --locked \
         --run-ignored only -E 'test(pdfium)' -p pdf-raster-oracle
 
 # Write the crates' PDFium cases anew from their generators, and their
-# answers from the pinned build: when cases are added, and at a bump, once
-# each answer that moved has been read.
+# answers at the locked build (chromium-N.txt), for `git diff` to show what
+# moved: when cases are added, and at a bump, once each answer that moved
+# has been read.
 pdfium-answers: _pdfium
-    python3 -I -B oracle/pdfium.py cases --write {{ pdfium_sets }}
-    env -u GH_TOKEN -u GITHUB_TOKEN python3 -I -B oracle/pdfium.py record \
-        "$PWD/target/pdfium-{{ pdfium_build }}/lib/libpdfium.so" {{ pdfium_sets }} --build {{ pdfium_build }}
+    "{{ pdfium_oracle }}" cases --write
+    "{{ pdfium_oracle }}" record
 
 # Write the files qpdf makes from the tests' clean file anew, into
 # crates/pdf-structure/tests/files, which the tests read: only when the

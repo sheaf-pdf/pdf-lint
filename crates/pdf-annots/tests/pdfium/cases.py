@@ -1,7 +1,7 @@
 """pdf-annots's PDFium oracle cases (`annots`).
 
-Written using Python's standard library alone; `oracle/pdfium.py cases --write`
-materializes `cases/*.pdf` and `cases.tsv`, and `oracle/pdfium.py record`
+Written using Python's standard library alone; `pdfium-oracle cases --write`
+materializes `cases/*.pdf` and `cases.tsv`, and `pdfium-oracle record`
 records `chromium-8152.txt`."""
 
 ROWS = []

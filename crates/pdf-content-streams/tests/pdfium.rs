@@ -5,8 +5,8 @@
 //! the `contents` kind, a page's `/Contents` as written (`.contents`) and
 //! the objects it may name (`.objects`), joined by [`Join::push_contents`];
 //! with PDFium's answer for it recorded beside it at the pinned build
-//! (`chromium-N.txt`, by the repository's `oracle/pdfium.py`, which
-//! `oracle/README.md` describes): the page objects PDFium makes of it, in
+//! (`chromium-N.txt`, by pdfium-oracle (`just pdfium-answers`), whose
+//! README describes the kinds): the page objects PDFium makes of it, in
 //! order. Here the same objects are made from the crate's operations by a
 //! small interpreter, and the two must agree, but for the cases
 //! `differ.tsv` names, which must still differ. Each case is read each way

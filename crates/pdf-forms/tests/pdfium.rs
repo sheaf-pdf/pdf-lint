@@ -48,7 +48,7 @@ fn read_tsv<const N: usize>(name: &str) -> Vec<[String; N]> {
         .collect()
 }
 
-/// Bytes as one word, as `oracle/pdfium.py`'s `esc` writes them: printable
+/// Bytes as one word, as pdfium-oracle writes them in an answer: printable
 /// ASCII as it is but `%`, any other byte `%XX`, none `%` alone, and past 64
 /// bytes (its `LONG`) `#`, the length, `:` and the bytes' FNV-1a 64 hash.
 fn esc(data: &[u8]) -> String {
@@ -360,7 +360,10 @@ struct Painted {
 }
 
 /// A `Tj` in the `/Tx` sequence: its font's resource name (`%` where no `Tf`
-/// came first), size, origin, and codes as `esc` writes them.
+/// came first), size (0 where no `Tf` came first), origin (the `td`s since
+/// its text object's `bt`, summed in f32), and codes as `esc` writes them.
+/// Under a `cm` of a `forms-ap-all` record, the origin is moved by it and the
+/// size scaled, as `Words` reads them.
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
     font: String,
@@ -387,11 +390,50 @@ struct Made {
     tx: Option<Tx>,
 }
 
-/// A record's words, read in the order `oracle/pdfium.py`'s `ap_record` and
-/// `forms_ap` write them; a word out of place panics, naming the record.
+/// The CTM of a stream before any `cm`.
+const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// A record's words, read in the order pdfium-oracle's `forms-ap` and
+/// `forms-ap-all` kinds write them, each number as the file writes it; a
+/// word out of place panics, naming the record.
+///
+/// Each number is read as an f32, a line cap or join as a byte, and a size
+/// of `%` (a `Tj` before any `Tf`), 0 or -0 as 0. A `Tj`'s origin is the
+/// `td`s since its text object's `bt`, summed in f32, and each `bt` puts it
+/// back at (0, 0). In a `forms-ap-all` record, each `cm` is applied to what
+/// it's in force for, until its `]cm`: each point of a path or a clip is
+/// moved by the CTM and a `re` becomes its four corners moved, a stroke's
+/// width, dashes and phase are scaled by how far the CTM stretches a length,
+/// and a text's origin is moved and its size scaled, each product and sum
+/// rounded to an f32. So each part is placed in the form's own space, as the
+/// comparisons place what the crate draws. A CTM other than a turn, a move
+/// or an even scale has no one length to scale by, and panics where a
+/// stroke or a text asks for one.
 struct Words<'a> {
     words: std::iter::Peekable<std::str::SplitWhitespace<'a>>,
     record: &'a str,
+    /// Where the `td`s since the last `bt` put the text origin; none before
+    /// the stream's first `bt`.
+    origin: Option<[f32; 2]>,
+    /// The CTM the stream's `cm`s make, and the one before each `cm` that
+    /// its `]cm` puts back.
+    ctm: [f32; 6],
+    saved: Vec<[f32; 6]>,
+}
+
+/// The CTM a `cm` of `m` makes of `ctm`: `m` then `ctm`, each product and
+/// sum rounded to an f32.
+fn concat(m: [f32; 6], ctm: [f32; 6]) -> [f32; 6] {
+    let [a, b, c, d, e, f] = m;
+    let [ra, rb, rc, rd, re, rf] = ctm;
+    [
+        a * ra + b * rc,
+        a * rb + b * rd,
+        c * ra + d * rc,
+        c * rb + d * rd,
+        e * ra + f * rc + re,
+        e * rb + f * rd + rf,
+    ]
 }
 
 impl<'a> Words<'a> {
@@ -399,7 +441,17 @@ impl<'a> Words<'a> {
         Self {
             words: record.split_whitespace().peekable(),
             record,
+            origin: None,
+            ctm: IDENTITY,
+            saved: Vec::new(),
         }
+    }
+
+    /// Begins a content stream: no text object yet, and no `cm`.
+    fn stream(&mut self) {
+        self.origin = None;
+        self.ctm = IDENTITY;
+        self.saved.clear();
     }
 
     fn word(&mut self) -> &'a str {
@@ -435,6 +487,48 @@ impl<'a> Words<'a> {
         std::array::from_fn(|_| self.num())
     }
 
+    /// A line cap or join: PDFium writes 0, 1 or 2 in the appearances it
+    /// makes, and a word that is no byte panics, naming it.
+    fn line_style(&mut self) -> u8 {
+        let word = self.word();
+        word.parse()
+            .unwrap_or_else(|_| panic!("{word} isn't a line cap or join in {}", self.record))
+    }
+
+    /// A text's size: 0 where it is `%` (no `Tf` came first), 0 or -0.
+    fn size(&mut self) -> f32 {
+        if self.eat("%") {
+            return 0.0;
+        }
+        let size = self.num();
+        if size == 0.0 { 0.0 } else { size }
+    }
+
+    /// How far the CTM stretches a length: the square root of its
+    /// determinant's size, worked out in f64 and rounded to an f32, where
+    /// it is a turn, a move, an even scale or one of them mirrored, to
+    /// within 1e-6; any other CTM panics.
+    fn scale(&self) -> f32 {
+        let [a, b, c, d, _, _] = self.ctm.map(f64::from);
+        let even = (a - d).abs() < 1e-6 && (b + c).abs() < 1e-6;
+        let mirrored = (a + d).abs() < 1e-6 && (b - c).abs() < 1e-6;
+        assert!(
+            even || mirrored,
+            "a cm that isn't a turn, a move or an even scale in {}",
+            self.record
+        );
+        (a * d - b * c).abs().powf(0.5) as f32
+    }
+
+    /// A point as the CTM moves it, each product and sum an f32's.
+    fn moved(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        if self.ctm == IDENTITY {
+            return [x, y];
+        }
+        let [a, b, c, d, e, f] = self.ctm;
+        [a * x + c * y + e, b * x + d * y + f]
+    }
+
     fn color(&mut self) -> Color {
         let op = self.word().to_string();
         let count = match op.as_str() {
@@ -456,9 +550,9 @@ impl<'a> Words<'a> {
                 self.expect("w");
                 let width = self.num();
                 self.expect("cap");
-                let cap = self.word().parse().unwrap();
+                let cap = self.line_style();
                 self.expect("join");
-                let join = self.word().parse().unwrap();
+                let join = self.line_style();
                 self.expect("dash");
                 let mut dash = Vec::new();
                 if !self.eat("none") {
@@ -467,40 +561,110 @@ impl<'a> Words<'a> {
                     }
                 }
                 self.expect("phase");
+                let phase = self.num();
+                // A stroke's lengths are stretched as the CTM stretches
+                // them: by 1 under none.
+                let k = self.scale();
                 Paint::Stroke {
-                    width,
+                    width: width * k,
                     cap,
                     join,
-                    dash,
-                    phase: self.num(),
+                    dash: dash.into_iter().map(|v| v * k).collect(),
+                    phase: phase * k,
                 }
             }
         };
-        let mut segments = Vec::new();
-        loop {
-            let segment = match self.peek() {
-                Some("re") => Segment::Rect(self.after_word()),
-                Some("m") => Segment::Move(self.after_word()),
-                Some("l") => Segment::Line(self.after_word()),
-                Some("c") => Segment::Curve(self.after_word()),
-                Some("h") => {
-                    self.word();
-                    Segment::Close
-                }
-                _ => break,
-            };
-            segments.push(segment);
-        }
         Painted {
             paint,
             color,
-            segments,
+            segments: self.segments(),
+        }
+    }
+
+    /// A path's segments, each point moved by the CTM, and a `re` under a
+    /// CTM other than none its four corners, from its origin round.
+    fn segments(&mut self) -> Vec<Segment> {
+        let mut segments = Vec::new();
+        loop {
+            match self.peek() {
+                Some("re") => {
+                    let [x, y, w, h] = self.after_word();
+                    if self.ctm == IDENTITY {
+                        segments.push(Segment::Rect([x, y, w, h]));
+                    } else {
+                        let (right, top) = (x + w, y + h);
+                        segments.extend([
+                            Segment::Move(self.moved([x, y])),
+                            Segment::Line(self.moved([right, y])),
+                            Segment::Line(self.moved([right, top])),
+                            Segment::Line(self.moved([x, top])),
+                            Segment::Close,
+                        ]);
+                    }
+                }
+                Some("m") => {
+                    let point = self.after_word();
+                    segments.push(Segment::Move(self.moved(point)));
+                }
+                Some("l") => {
+                    let point = self.after_word();
+                    segments.push(Segment::Line(self.moved(point)));
+                }
+                Some("c") => {
+                    let [x1, y1, x2, y2, x3, y3] = self.after_word();
+                    let ([x1, y1], [x2, y2], [x3, y3]) = (
+                        self.moved([x1, y1]),
+                        self.moved([x2, y2]),
+                        self.moved([x3, y3]),
+                    );
+                    segments.push(Segment::Curve([x1, y1, x2, y2, x3, y3]));
+                }
+                Some("h") => {
+                    self.word();
+                    segments.push(Segment::Close);
+                }
+                _ => return segments,
+            }
         }
     }
 
     fn after_word<const N: usize>(&mut self) -> [f32; N] {
         self.word();
         self.nums()
+    }
+
+    /// A `Tj`'s words after `font`: its font, `size`, `bt` where it is its
+    /// text object's first, each `td X Y` since then or since the `Tj`
+    /// before it, and `codes`.
+    fn shown(&mut self) -> Shown {
+        let font = self.word().to_string();
+        self.expect("size");
+        let mut size = self.size();
+        if self.eat("bt") {
+            self.origin = Some([0.0, 0.0]);
+        }
+        while self.eat("td") {
+            let [dx, dy] = self.nums();
+            let [x, y] = self
+                .origin
+                .unwrap_or_else(|| panic!("a td with no bt before it in {}", self.record));
+            self.origin = Some([x + dx, y + dy]);
+        }
+        self.expect("codes");
+        let codes = self.word().to_string();
+        let at = self
+            .origin
+            .unwrap_or_else(|| panic!("a Tj with no bt before it in {}", self.record));
+        let at = self.moved(at);
+        if self.ctm != IDENTITY {
+            size *= self.scale();
+        }
+        Shown {
+            font,
+            size,
+            at,
+            codes,
+        }
     }
 
     fn tx(&mut self) -> Option<Tx> {
@@ -522,19 +686,7 @@ impl<'a> Words<'a> {
         let color = self.color();
         let mut shown = Vec::new();
         while self.eat("font") {
-            let font = self.word().to_string();
-            self.expect("size");
-            let size = self.num();
-            self.expect("at");
-            let at = self.nums();
-            self.expect("codes");
-            let codes = self.word().to_string();
-            shown.push(Shown {
-                font,
-                size,
-                at,
-                codes,
-            });
+            shown.push(self.shown());
         }
         assert!(
             !shown.is_empty(),
@@ -691,14 +843,19 @@ fn forms_ap_answers_read() {
     assert!(read > 0, "no forms-ap case");
 }
 
-/// The reader takes each part as the recorder writes it, and nothing else.
+/// The reader takes each part as the recorder writes it, and nothing else:
+/// each number as the file writes it, read as an f32; a `Tj`'s origin the
+/// `td`s since its text object's `bt`, summed in f32 across the `Tj`s
+/// between; `font % size %` as no font at size 0.
 #[test]
 fn forms_ap_records_are_read_by_part() {
     let made = made_appearances(
         "idx 0 bbox 0 0 100 20 matrix 0 1 -1 0 20 0 paint fill rg 1 1 0 re 0 0 100 20 stroke RG 0 0 1 \
-         w 2 cap 0 join 0 dash 3 3 phase 0 m 1 1 l 1 19 h clip 1 1 98 18 color k 0 0 0 1 font Helv \
-         size 12 at 2 5.5 codes Hi font % size 0 at 0 0 codes %2A ; idx 1 none ; idx 2 bbox 0 0 4 4 \
-         matrix 1 0 0 1 0 0 paint none tx none",
+         w 2 cap 0 join 1 dash 3 3 phase .5 m 1 1 l 1 19 h clip 1 1 98 18 color k 0 0 0 1 \
+         font Helv size 12 bt td 2 5.5 codes Hi font Helv size 12 td 0 -4.25 td 1 .5 codes Ho \
+         font Helv size 12 bt codes Hu font Helv size 9 bt td 100000000 0 td 1 0 td -100000000 0 \
+         codes Ha font Helv size -0 codes Hz font % size % bt td 2 3 codes %2A ; idx 1 none ; \
+         idx 2 bbox 0 0 4 4 matrix 1 0 0 1 0 0 paint none tx none",
     );
     assert_eq!(made.len(), 3);
     let first = made[0].as_ref().unwrap();
@@ -713,9 +870,9 @@ fn forms_ap_records_are_read_by_part() {
         Paint::Stroke {
             width: 2.0,
             cap: 0,
-            join: 0,
+            join: 1,
             dash: vec![3.0, 3.0],
-            phase: 0.0
+            phase: 0.5
         }
     );
     assert_eq!(
@@ -730,21 +887,100 @@ fn forms_ap_records_are_read_by_part() {
     assert_eq!(tx.clip, Some([1.0, 1.0, 98.0, 18.0]));
     let (color, shown) = tx.text.as_ref().unwrap();
     assert_eq!(color.components, [0.0, 0.0, 0.0, 1.0]);
-    assert_eq!(shown[1].font, "%");
+    let runs: Vec<_> = shown
+        .iter()
+        .map(|run| (run.font.as_str(), run.size, run.at, run.codes.as_str()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("Helv", 12.0, [2.0, 5.5], "Hi"),
+            // The `td`s since the `Tj` before, from where it was shown.
+            ("Helv", 12.0, [3.0, 1.75], "Ho"),
+            // A `bt` puts the origin back at (0, 0).
+            ("Helv", 12.0, [0.0, 0.0], "Hu"),
+            // Summed in f32, where a hundred million and 1 is a hundred
+            // million.
+            ("Helv", 9.0, [0.0, 0.0], "Ha"),
+            ("Helv", 0.0, [0.0, 0.0], "Hz"),
+            ("%", 0.0, [2.0, 3.0], "%2A"),
+        ]
+    );
+    // A size of -0 is 0, as one of `%` is.
+    assert_eq!(shown[4].size.to_bits(), 0);
     assert!(made[1].is_none());
     assert_eq!(made[2].as_ref().unwrap().tx, None);
-    for wrong in [
-        "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint none",
-        "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint none tx none extra",
-        "idx 1 none",
-        "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint fill q 1 re 0 0 1 1 tx none",
-        "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint none clip none color g 0",
+    let text = "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint none clip none color g 0";
+    let later = text.replacen("idx 0", "idx 2", 1);
+    for (wrong, says) in [
+        (
+            "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint none".to_string(),
+            "ends early",
+        ),
+        (
+            "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint none tx none extra".to_string(),
+            "past the record's end",
+        ),
+        ("idx 1 none".to_string(), "in idx 1 none"),
+        (
+            "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint fill q 1 re 0 0 1 1 tx none".to_string(),
+            "q isn't a color operator",
+        ),
+        (text.to_string(), "text with nothing shown"),
+        // A `Tj` or a `td` with no `bt` before it in its record, which
+        // another widget's record doesn't give it.
+        (
+            format!("{text} font Helv size 12 codes Hi"),
+            "a Tj with no bt",
+        ),
+        (
+            format!("{text} font Helv size 12 td 1 2 codes Hi"),
+            "a td with no bt",
+        ),
+        (
+            format!(
+                "{text} font Helv size 1 bt codes A ; idx 1 none ; {later} font Helv size 1 codes B"
+            ),
+            "a Tj with no bt",
+        ),
+        // An origin the recorder summed, as pdfium-oracle 0.1 wrote it.
+        (
+            format!("{text} font Helv size 12 at 2 5.5 codes Hi"),
+            "\"at\"",
+        ),
+        (
+            format!("{text} font Helv size 12 bt at 2 5.5 codes Hi"),
+            "\"at\"",
+        ),
+        (
+            format!("{text} font Helv size 12 bt td 1 codes Hi"),
+            "codes isn't a number",
+        ),
+        (
+            "idx 0 bbox 0 0 1 1 matrix 1 0 0 1 0 0 paint stroke G 0 w 1 cap 300 join 0 dash none \
+             phase 0 m 0 0 l 1 1 tx none"
+                .to_string(),
+            "300 isn't a line cap or join",
+        ),
     ] {
+        let refused = refusal(|| made_appearances(&wrong));
         assert!(
-            std::panic::catch_unwind(|| made_appearances(wrong)).is_err(),
-            "read: {wrong}"
+            refused.as_deref().is_some_and(|why| why.contains(says)),
+            "read: {wrong}: {refused:?}"
         );
     }
+}
+
+/// What a reader's panic says, none where it reads.
+fn refusal<T>(read: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<String> {
+    let payload = std::panic::catch_unwind(read).err()?;
+    Some(
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|why| (*why).to_string()))
+            .unwrap_or_default(),
+    )
 }
 
 /// `esc` writes a long string as the oracle does, by its length and hash.
@@ -753,7 +989,7 @@ fn esc_writes_long_strings_by_their_hash() {
     assert_eq!(esc(b""), "%");
     assert_eq!(esc(b"a b%"), "a%20b%25");
     assert_eq!(esc(&[b'a'; 64]), "a".repeat(64));
-    // FNV-1a 64 of 65 bytes of `a`, as `oracle/pdfium.py`'s `fnv` gives it.
+    // FNV-1a 64 of 65 bytes of `a`, as pdfium-oracle writes it.
     assert_eq!(esc(&[b'a'; 65]), "#65:8087e9a889f8a14c");
 }
 
@@ -849,7 +1085,8 @@ const COMPARED: &[(&str, &str)] = &[
 /// What a `forms-ap-all` record gives of an appearance's content, in the
 /// order the content has it: a path painted, a clip set and where it ends,
 /// where the `/Tx` sequence begins and ends, and each string shown with its
-/// own color.
+/// own color (`text`, its color and its words as `Words::shown` reads them).
+/// Each is as the `cm`s it is under place it, which `Words` applies.
 #[derive(Debug, Clone, PartialEq)]
 enum Item {
     Painted(Painted),
@@ -888,63 +1125,51 @@ struct WidgetRecord {
 }
 
 impl Words<'_> {
-    fn segments(&mut self) -> Vec<Segment> {
-        let mut segments = Vec::new();
-        loop {
-            let segment = match self.peek() {
-                Some("re") => Segment::Rect(self.after_word()),
-                Some("m") => Segment::Move(self.after_word()),
-                Some("l") => Segment::Line(self.after_word()),
-                Some("c") => Segment::Curve(self.after_word()),
-                Some("h") => {
-                    self.word();
-                    Segment::Close
-                }
-                _ => return segments,
-            };
-            segments.push(segment);
-        }
-    }
-
     /// The items of a stream, up to the record's next appearance or its end.
+    /// A `cm` and its `]cm` are no items: each is applied to the items
+    /// between them, as `Words` says.
     fn items(&mut self) -> Vec<Item> {
+        self.stream();
         let mut items = Vec::new();
         if self.eat("none") {
             return items;
         }
+        let mut read = false;
         while let Some(word) = self.peek().filter(|word| *word != "ap") {
             self.word();
+            read = true;
             let item = match word {
                 "fill" | "eofill" | "stroke" => Item::Painted(self.painted(word)),
                 "clip" => Item::Clip(self.segments()),
                 "]clip" => Item::EndClip,
+                "cm" => {
+                    let m = self.nums();
+                    self.saved.push(self.ctm);
+                    self.ctm = concat(m, self.ctm);
+                    continue;
+                }
+                "]cm" => {
+                    self.ctm = self
+                        .saved
+                        .pop()
+                        .unwrap_or_else(|| panic!("a ]cm with no cm in {}", self.record));
+                    continue;
+                }
                 "tx[" => Item::TxBegin,
                 "]tx" => Item::TxEnd,
                 "text" => {
                     let color = self.color();
                     self.expect("font");
-                    let font = self.word().to_string();
-                    self.expect("size");
-                    let size = self.num();
-                    self.expect("at");
-                    let at = self.nums();
-                    self.expect("codes");
-                    let codes = self.word().to_string();
                     Item::Text {
                         color,
-                        shown: Shown {
-                            font,
-                            size,
-                            at,
-                            codes,
-                        },
+                        shown: self.shown(),
                     }
                 }
                 _ => panic!("{word} isn't an item in {}", self.record),
             };
             items.push(item);
         }
-        assert!(!items.is_empty(), "items with none: {}", self.record);
+        assert!(read, "items with none: {}", self.record);
         items
     }
 }
@@ -1233,17 +1458,27 @@ fn every_case_is_compared() {
     }
 }
 
-/// The readers take each part as the recorder writes it, and nothing else.
+/// The readers take each part as the recorder writes it, and nothing else:
+/// each number as the file writes it, read as an f32; a `Tj`'s origin the
+/// `td`s since its text object's `bt`; and each `cm` applied to what it's in
+/// force for until its `]cm`, from none at each stream's start.
 #[test]
 fn forms_ap_all_and_press_records_are_read_by_part() {
     let records = widget_records(
         "idx 0 as (Off) ap N/Off bbox 0 0 12 12 matrix 1 0 0 1 0 0 items none ap N/Yes bbox 0 0 12 12 \
          matrix 0 1 -1 0 12 0 items fill g 0 m 1 1 c 1 2 3 4 5 6 h stroke RG 1 0 0 w 2 cap 0 join 0 \
          dash none phase 0 m 0 0 l 1 1 ap D/Off none ; idx 1 as none ap none ; idx 2 as /On ap N \
-         bbox 0 0 50 20 matrix 1 0 0 1 0 0 items tx[ clip re 1 1 48 18 text g 1 font Helv size 10 at \
-         1 6.5 codes Hi ]clip ]tx eofill k 0 0 0 1 re 0 0 50 20 re 1 1 48 18",
+         bbox 0 0 50 20 matrix 1 0 0 1 0 0 items tx[ clip re 1 1 48 18 text g 1 font Helv size 10 bt \
+         td 1 6.5 codes Hi ]clip ]tx eofill k 0 0 0 1 re 0 0 50 20 re 1 1 48 18 ; idx 3 as /On ap N \
+         bbox 0 0 12 12 matrix 1 0 0 1 0 0 items cm 0 1 -1 0 12 0 fill g 0 re 1 1 2 3 stroke G 0 w 2 \
+         cap 1 join 2 dash 3 1 phase 1 m 1 0 l 2 0 clip m 0 0 l 1 0 l 0 1 h cm 2 0 0 2 0 0 stroke G 0 \
+         w 1 cap 0 join 0 dash 3 phase 1 m 1 0 l 1 1 text g 0 font Helv size 5 bt td 1 1 codes A ]cm \
+         text g 0 font Helv size 5 bt td 2 1 codes B ]cm fill g 0 re 1 1 2 3 ap D bbox 0 0 12 12 \
+         matrix 1 0 0 1 0 0 items cm 1 0 1 1 0 0 fill g 0 m 0 1 ap R bbox 0 0 12 12 matrix 1 0 0 1 0 0 \
+         items fill g 0 m 0 1 ; idx 4 as none ap N bbox 0 0 1 1 matrix 1 0 0 1 0 0 items \
+         cm 2 0 0 2 0 0 ]cm",
     );
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 5);
     let first = records[0].appearances.as_ref().unwrap();
     assert_eq!(records[0].state, "(Off)");
     assert_eq!(first.len(), 3);
@@ -1283,18 +1518,156 @@ fn forms_ap_all_and_press_records_are_read_by_part() {
         ([1.0].as_slice(), [1.0, 6.5])
     );
     assert_eq!(&items[3..5], [Item::EndClip, Item::TxEnd]);
-    for wrong in [
-        "idx 0 as (Off) ap N bbox 0 0 1 1 matrix 1 0 0 1 0 0",
-        "idx 0 as (Off) ap N bbox 0 0 1 1 matrix 1 0 0 1 0 0 items",
-        "idx 0 as (Off) ap N bbox 0 0 1 1 matrix 1 0 0 1 0 0 items none extra",
-        "idx 0 as (Off) ap X bbox 0 0 1 1 matrix 1 0 0 1 0 0 items none",
-        "idx 0 as (Off) ap N bbox 0 0 1 1 matrix 1 0 0 1 0 0 items q",
-        "idx 0 as (Off)",
-        "idx 1 as none ap none",
+
+    // Under a quarter turn, a `re` is its four corners moved, a point is
+    // moved and a stroke's lengths are as they were; under a scale by 2
+    // within it, the two together, and the lengths and a text's size twice
+    // as long; past each `]cm`, the CTM before its `cm`.
+    let turned = records[3].appearances.as_ref().unwrap();
+    let drawn: Vec<&Vec<Item>> = turned
+        .iter()
+        .map(|a| &a.drawn.as_ref().unwrap().items)
+        .collect();
+    let fill = |segments: Vec<Segment>| {
+        Item::Painted(Painted {
+            paint: Paint::Fill,
+            color: Color {
+                op: "g".into(),
+                components: vec![0.0],
+            },
+            segments,
+        })
+    };
+    let stroke = |paint, segments| {
+        Item::Painted(Painted {
+            paint,
+            color: Color {
+                op: "G".into(),
+                components: vec![0.0],
+            },
+            segments,
+        })
+    };
+    let text = |size, at, codes: &str| Item::Text {
+        color: Color {
+            op: "g".into(),
+            components: vec![0.0],
+        },
+        shown: Shown {
+            font: "Helv".into(),
+            size,
+            at,
+            codes: codes.into(),
+        },
+    };
+    assert_eq!(
+        *drawn[0],
+        [
+            fill(vec![
+                Segment::Move([11.0, 1.0]),
+                Segment::Line([11.0, 3.0]),
+                Segment::Line([8.0, 3.0]),
+                Segment::Line([8.0, 1.0]),
+                Segment::Close,
+            ]),
+            stroke(
+                Paint::Stroke {
+                    width: 2.0,
+                    cap: 1,
+                    join: 2,
+                    dash: vec![3.0, 1.0],
+                    phase: 1.0
+                },
+                vec![Segment::Move([12.0, 1.0]), Segment::Line([12.0, 2.0])]
+            ),
+            Item::Clip(vec![
+                Segment::Move([12.0, 0.0]),
+                Segment::Line([12.0, 1.0]),
+                Segment::Line([11.0, 0.0]),
+                Segment::Close,
+            ]),
+            stroke(
+                Paint::Stroke {
+                    width: 2.0,
+                    cap: 0,
+                    join: 0,
+                    dash: vec![6.0],
+                    phase: 2.0
+                },
+                vec![Segment::Move([12.0, 2.0]), Segment::Line([10.0, 2.0])]
+            ),
+            text(10.0, [10.0, 2.0], "A"),
+            text(5.0, [11.0, 2.0], "B"),
+            fill(vec![Segment::Rect([1.0, 1.0, 2.0, 3.0])]),
+        ]
+    );
+    // A fill under a skew is moved, which a stroke or a text couldn't be;
+    // and the next stream begins with no `cm`, though this one left its
+    // own in force.
+    assert_eq!(*drawn[1], [fill(vec![Segment::Move([1.0, 1.0])])]);
+    assert_eq!(*drawn[2], [fill(vec![Segment::Move([0.0, 1.0])])]);
+    // A stream of a `cm` alone draws nothing.
+    let only = records[4].appearances.as_ref().unwrap();
+    assert_eq!(only[0].drawn.as_ref().unwrap().items, []);
+
+    let stream = "idx 0 as (Off) ap N bbox 0 0 1 1 matrix 1 0 0 1 0 0 items";
+    for (wrong, says) in [
+        (
+            "idx 0 as (Off) ap N bbox 0 0 1 1 matrix 1 0 0 1 0 0".to_string(),
+            "ends early",
+        ),
+        (stream.to_string(), "items with none"),
+        (format!("{stream} none extra"), "past the record's end"),
+        (
+            "idx 0 as (Off) ap X bbox 0 0 1 1 matrix 1 0 0 1 0 0 items none".to_string(),
+            "X in idx 0",
+        ),
+        (format!("{stream} q"), "q isn't an item"),
+        ("idx 0 as (Off)".to_string(), "ends early"),
+        (
+            "idx 1 as none ap none".to_string(),
+            "in idx 1 as none ap none",
+        ),
+        // A stroke or a text under a skew, which has no one length.
+        (
+            format!(
+                "{stream} cm 1 0 1 1 0 0 stroke G 0 w 1 cap 0 join 0 dash none phase 0 m 0 0 l 1 1"
+            ),
+            "a cm that isn't a turn",
+        ),
+        (
+            format!("{stream} cm 1 0 1 1 0 0 text g 0 font Helv size 1 bt codes A"),
+            "a cm that isn't a turn",
+        ),
+        (format!("{stream} ]cm fill g 0 m 0 0"), "a ]cm with no cm"),
+        (
+            format!("{stream} cm 1 0 0 1 0 fill g 0 m 0 0"),
+            "fill isn't a number",
+        ),
+        // A `Tj` with no `bt` before it in its stream, which another
+        // stream's doesn't give it.
+        (
+            format!("{stream} text g 0 font Helv size 1 codes A"),
+            "a Tj with no bt",
+        ),
+        (
+            format!(
+                "{stream} text g 0 font Helv size 1 bt codes A ap D bbox 0 0 1 1 \
+                 matrix 1 0 0 1 0 0 items text g 0 font Helv size 1 td 1 1 codes B"
+            ),
+            "a td with no bt",
+        ),
+        // An origin the recorder summed and moved, as pdfium-oracle 0.1
+        // wrote it.
+        (
+            format!("{stream} text g 0 font Helv size 1 at 1 1 codes A"),
+            "\"at\"",
+        ),
     ] {
+        let refused = refusal(|| widget_records(&wrong));
         assert!(
-            std::panic::catch_unwind(|| widget_records(wrong)).is_err(),
-            "read: {wrong}"
+            refused.as_deref().is_some_and(|why| why.contains(says)),
+            "read: {wrong}: {refused:?}"
         );
     }
 

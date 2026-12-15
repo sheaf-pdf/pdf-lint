@@ -1,8 +1,8 @@
 //! pdf-semantics' page tree by PDFium's rules held to PDFium's own, case by
 //! case. Each case is in `tests/pdfium` (`cases.tsv`, its bytes in `cases/`,
 //! written by `cases.py`), with PDFium's answer for it recorded beside it at
-//! the pinned build (`chromium-N.txt`, by the repository's `oracle/pdfium.py`,
-//! which `oracle/README.md` describes); here the same answer is made from the
+//! the pinned build (`chromium-N.txt`, by pdfium-oracle (`just pdfium-answers`),
+//! whose README describes the kinds); here the same answer is made from the
 //! table [`pages`] gives, and the two must agree, but for the cases `differ.tsv`
 //! names, which must still differ.
 //!
@@ -32,7 +32,7 @@ use pdf_semantics::pages::{Error, FANOUT, Origin, Page, Pages, PdfBox, counted, 
 use pdf_semantics::{Fault, catalog, files, labels, outlines, viewer};
 use pdf_structure::read::{self, Options, Reading};
 
-/// How many pages of a file the oracle asks for, as `oracle/pdfium.py` has it.
+/// How many pages of a file the oracle asks for, as its `pages` kind has it.
 const PAGES: usize = 64;
 
 /// How many bytes of an embedded file are read.
@@ -145,7 +145,7 @@ fn answer(table: &Pages) -> String {
     format!("count {count} : {}", each.join(" ; "))
 }
 
-/// Encodes bytes as one word matching `oracle/pdfium.py`'s `esc(data)`.
+/// Encodes bytes as one word, as pdfium-oracle writes bytes in an answer.
 fn esc(data: &[u8]) -> String {
     if data.is_empty() {
         return "%".to_string();
@@ -453,8 +453,9 @@ fn ours_page_mode(bytes: &[u8]) -> String {
 }
 
 /// What `FPDF_GetMetaText` gives for the information dictionary's `tag` as
-/// the reading by PDFium's rules has it: `/Trapped`'s name, empty where
-/// there's none.
+/// the reading by PDFium's rules has it, in pdfium-oracle's words: no text
+/// at all (`no-text`, PDFium's reply of 0) where there's no dictionary, else
+/// `/Trapped`'s name, empty where there's none.
 fn ours_meta(bytes: &[u8], tag: &[u8]) -> String {
     let Ok(reading) = Reading::open(bytes, &Options::DEFAULT) else {
         return "no-document".to_string();
@@ -464,13 +465,30 @@ fn ours_meta(bytes: &[u8], tag: &[u8]) -> String {
         Some(written) => info::read(&reading, written, Rules::Pdfium, &mut ()).unwrap(),
         None => None,
     };
-    let trapped = match info.and_then(|info| info.trapped) {
+    let Some(info) = info else {
+        return "no-text".to_string();
+    };
+    let trapped = match info.trapped {
         Some(Trapped::True) => "True",
         Some(Trapped::False) => "False",
         Some(Trapped::Unknown) => "Unknown",
         None => "",
     };
     format!("text {}", esc(trapped.as_bytes()))
+}
+
+/// A file with no `/Info` has no text at all, which pdfium-oracle's `meta`
+/// answers `no-text` (its own set's `meta-no-info` is this set's
+/// `pagemode-absent` file), told apart from an entry that's none in a
+/// dictionary there, the empty text, `text %`.
+#[test]
+fn a_file_with_no_information_dictionary_has_no_text() {
+    let file = |name: &str| fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
+    assert_eq!(ours_meta(&file("pagemode-absent"), b"Trapped"), "no-text");
+    assert_eq!(
+        ours_meta(&file("trapped-chain-of-two"), b"Trapped"),
+        "text %"
+    );
 }
 
 #[test]

@@ -869,7 +869,7 @@ mod tests {
 
     use super::{OutlineFlags, OutlineItem, OutlineNode, WriteError, read, write};
     use crate::Fault;
-    use crate::dest::Dest;
+    use crate::dest::{Dest, DestFit, ExplicitDest, PageTarget};
 
     #[test]
     fn round_trip_outlines_and_debug_hygiene() {
@@ -1149,6 +1149,64 @@ mod tests {
                 id: ObjectId::new(2, 0)
             }
         );
+    }
+
+    /// An item's FitR destination is written with its four numbers in their
+    /// places, a rectangle inverted too, and read back as it was given, by
+    /// either rules.
+    #[test]
+    fn a_fit_r_dest_is_written_as_given_and_reads_back() {
+        let page = ObjectId::new(1, 0);
+        let dest = Dest::Explicit(ExplicitDest {
+            page: PageTarget::PageRef(page),
+            fit: DestFit::FitR {
+                left: 100.0,
+                bottom: 200.0,
+                right: 10.0,
+                top: 20.0,
+            },
+        });
+        let tree = [OutlineNode::new("FitR").with_dest(dest.clone())];
+        let mut next = 10u32;
+        let written = write(&tree, || {
+            let id = ObjectId::new(next, 0);
+            next += 1;
+            id
+        })
+        .unwrap();
+
+        let item = written
+            .nodes
+            .iter()
+            .find_map(|(_, d)| d.get(b"Dest"))
+            .unwrap();
+        let arr = item.as_array().unwrap();
+        assert_eq!(arr[0].as_reference(), Some(page));
+        assert_eq!(arr[1].as_name(), Some(&b"FitR"[..]));
+        let numbers: Vec<_> = arr[2..].iter().map(Object::as_number).collect();
+        assert_eq!(numbers, [Some(100.0), Some(200.0), Some(10.0), Some(20.0)]);
+
+        let mut objects: BTreeMap<ObjectId, Object> = written
+            .nodes
+            .into_iter()
+            .map(|(id, d)| (id, Object::from(d)))
+            .collect();
+        objects.insert(page, Object::from(dict! { "Type" => Object::name("Page") }));
+        let catalog = dict! { "Outlines" => written.root };
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut faults = Vec::new();
+            let items = read(
+                &objects,
+                &catalog,
+                rules,
+                &mut Budget::default(),
+                &mut faults,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(faults.is_empty(), "{rules:?}: {faults:?}");
+            assert_eq!(items[0].dest.as_ref(), Some(&dest), "{rules:?}");
+        }
     }
 
     /// A `/C` with a component out of 0 to 1 is none, told at the component

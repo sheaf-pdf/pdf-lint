@@ -1,4 +1,4 @@
-# PDFium's answer for each case, as chromium/8152 gives it (oracle/pdfium.py record)
+# PDFium's answer for each case, as chromium/8152 gives it (pdfium-oracle record)
 mediabox-two-points	98.8000031 100
 mediabox-two-minus-real	105 100
 mediabox-plus-minus-point	100.5 100
@@ -77,15 +77,15 @@ info-text-be-odd	text A
 info-text-be-nul	text A%00B
 info-text-be-mark-inside	text %EF%BB%BFA%EF%BF%BEB
 info-text-be-pair	text %F0%9F%98%80
-info-text-be-lone-high	text %EF%BF%BDA
-info-text-be-lone-high-last	text A%EF%BF%BD
-info-text-be-lone-low	text %EF%BF%BDA
-info-text-be-high-high-low	text %EF%BF%BD%F0%90%80%80
+info-text-be-lone-high	text %ED%A0%80A
+info-text-be-lone-high-last	text A%ED%A0%80
+info-text-be-lone-low	text %ED%B0%80A
+info-text-be-high-high-low	text %ED%A0%80%F0%90%80%80
 info-text-le	text A%C3%A9
 info-text-le-empty	text %
 info-text-le-odd	text A
 info-text-le-pair	text %F0%9F%98%80
-info-text-le-lone-high	text %EF%BF%BDA
+info-text-le-lone-high	text %ED%A0%80A
 info-text-utf8	text caf%C3%A9
 info-text-utf8-empty	text %
 info-text-utf8-four-bytes	text %F0%9F%98%80
@@ -119,7 +119,7 @@ info-text-bad-utf8-overlong-nul	text a%00b
 info-text-bad-utf8-overlong-a	text A
 info-text-bad-utf8-overlong-three	text A
 info-text-bad-utf8-overlong-escape	text ab
-info-text-bad-utf8-surrogate	text %EF%BF%BDA
+info-text-bad-utf8-surrogate	text %ED%A0%80A
 info-text-bad-utf8-surrogates-paired	text %F0%9F%98%80
 info-text-bad-utf8-past-unicode	text %
 info-text-bad-utf8-past-unicode-escape	text A

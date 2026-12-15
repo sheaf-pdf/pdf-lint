@@ -1,10 +1,10 @@
 """pdf-structure's PDFium cases: files whose cross-reference sections or the
 objects they list aren't where they say, or that don't give their pages as
-written, read as PDFium reads a file, by the kind oracle/README.md
+written, read as PDFium reads a file, by the kind pdfium-oracle's README
 describes: a whole file, asked for its count and each page's size and
 turns. A page's width is its object's number, so an answer names the pages
 it found, and its height tells two objects of one number apart. Every
-case's bytes are written here, from literals; oracle/pdfium.py's `cases`
+case's bytes are written here, from literals; pdfium-oracle's `cases`
 writes them into cases/ and cases.tsv."""
 
 import zlib

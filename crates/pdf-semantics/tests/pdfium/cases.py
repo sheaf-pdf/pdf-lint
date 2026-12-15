@@ -1,8 +1,8 @@
 """pdf-semantics' PDFium cases: page trees as PDFium walks them, by the kind
-oracle/README.md describes: a whole file, asked for its count and each page's
-size and turns. A page's width is its object's number, so an answer names the
-pages it found. Every case's bytes are written here, from literals;
-oracle/pdfium.py's `cases` writes them into cases/ and cases.tsv."""
+pdfium-oracle's README describes: a whole file, asked for its count and each
+page's size and turns. A page's width is its object's number, so an answer
+names the pages it found. Every case's bytes are written here, from literals;
+pdfium-oracle's `cases` writes them into cases/ and cases.tsv."""
 
 
 def build(objects, info=None):

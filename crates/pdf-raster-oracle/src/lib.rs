@@ -1,10 +1,11 @@
 //! Internal workspace PDFium (`as of chromium/8152`) oracle helpers, library
 //! discovery, and `0–100` visual/ISO conformance rubric.
 //!
-//! This crate is `publish = false`: it keeps test-only `target/pdfium-8152`
-//! discovery, custom-reader oracle helpers, and the differential scoring rubric
-//! out of published [`pdf_raster`], while avoiding dev-dependency cycles from
-//! `pdf-color` and `pdf-images` upward into `pdf-raster`.
+//! This crate is `publish = false`: it keeps test-only `target/pdfium-N`
+//! discovery (N the build `pdfium-oracle.lock` pins), custom-reader oracle
+//! helpers, and the differential scoring rubric out of published
+//! [`pdf_raster`], while avoiding dev-dependency cycles from `pdf-color` and
+//! `pdf-images` upward into `pdf-raster`.
 
 use std::env;
 use std::io::{Cursor, Read, Seek};
@@ -21,8 +22,86 @@ pub mod rubric;
 
 use rubric::{RgbaImage, RgbaImageExt};
 
-/// Pinned Chromium branch number for the workspace PDFium oracle (`as of chromium/8152`).
-pub const PINNED_CHROMIUM_BUILD: u32 = 8152;
+/// Pinned Chromium branch number for the workspace PDFium oracle (`as of chromium/8152`):
+/// the `build` the workspace's `pdfium-oracle.lock` names, read from it when the
+/// crate is built, so the two can't disagree.
+pub const PINNED_CHROMIUM_BUILD: u32 = locked_build(include_str!("../../../pdfium-oracle.lock"));
+
+/// The build a `pdfium-oracle.lock` pins: its top-level `build = "N"`, before
+/// any table, comment lines passed over.
+///
+/// # Panics
+///
+/// Panics where the lock has no such line, or its `N` isn't one to nine digits
+/// alone: at compile time, for [`PINNED_CHROMIUM_BUILD`].
+const fn locked_build(lock: &str) -> u32 {
+    let b = lock.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        i = past_blanks(b, i);
+        if i < b.len() && b[i] == b'[' {
+            // The first table: no top-level key follows it.
+            break;
+        }
+        if holds_at(b, i, b"build") {
+            let j = past_blanks(b, i + b"build".len());
+            if j < b.len() && b[j] == b'=' {
+                return quoted_number(b, past_blanks(b, j + 1));
+            }
+        }
+        while i < b.len() && b[i] != b'\n' {
+            i += 1;
+        }
+        i += 1;
+    }
+    panic!("pdfium-oracle.lock names no build")
+}
+
+/// Where the spaces and tabs from `i` on end.
+const fn past_blanks(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    i
+}
+
+/// Whether `b` holds `word` at `at`.
+const fn holds_at(b: &[u8], at: usize, word: &[u8]) -> bool {
+    if at + word.len() > b.len() {
+        return false;
+    }
+    let mut k = 0;
+    while k < word.len() {
+        if b[at + k] != word[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// The number quoted at `at`: `"N"`, N one to nine digits.
+const fn quoted_number(b: &[u8], at: usize) -> u32 {
+    assert!(
+        at < b.len() && b[at] == b'"',
+        "pdfium-oracle.lock's build isn't quoted"
+    );
+    let mut j = at + 1;
+    let mut n: u32 = 0;
+    while j < b.len() && b[j] != b'"' {
+        assert!(
+            b[j].is_ascii_digit() && j - at <= 9,
+            "pdfium-oracle.lock's build isn't one to nine digits"
+        );
+        n = n * 10 + (b[j] - b'0') as u32;
+        j += 1;
+    }
+    assert!(
+        j < b.len() && j > at + 1,
+        "pdfium-oracle.lock's build isn't one to nine digits, quoted"
+    );
+    n
+}
 
 /// Errors returned by [`Pdfium`] oracle helpers.
 #[derive(Debug, thiserror::Error)]
@@ -117,11 +196,13 @@ impl RenderOptions {
 }
 
 /// Discovers and binds [`PdfiumBackend`] for workspace tests, checking:
-/// 1. `$PDF_RASTER_PDFIUM` (explicit library file path)
-/// 2. `$PDF_LINT_PDFIUM` (explicit library file path used by `just test-pdfium`)
-/// 3. `$PDFIUM_LIB_DIR` (directory containing platform `libpdfium`)
-/// 4. `<workspace_root>/target/pdfium-8152/lib/<libpdfium>` (unpacked by `just _pdfium`)
-/// 5. OS dynamic library search path
+/// 1. `$PDF_RASTER_PDFIUM` (explicit library file path; `just test-pdfium` names
+///    the one `pdfium-oracle fetch` prints, or `$PDFIUM_ORACLE_LIB`'s)
+/// 2. `$PDFIUM_LIB_DIR` (directory containing platform `libpdfium`)
+/// 3. `<workspace_root>/target/pdfium-N/lib/<libpdfium>`, N being
+///    [`PINNED_CHROMIUM_BUILD`] (where `pdfium-oracle fetch`, `just _pdfium`,
+///    puts it)
+/// 4. OS dynamic library search path
 ///
 /// # Panics
 ///
@@ -146,12 +227,10 @@ pub fn require_pdfium() -> Pdfium {
 }
 
 fn try_discover_pdfium_backend() -> Result<PdfiumBackend, pdfium::Error> {
-    for var in ["PDF_RASTER_PDFIUM", "PDF_LINT_PDFIUM"] {
-        if let Some(val) = env::var_os(var)
-            && !val.is_empty()
-        {
-            return PdfiumBackend::bind_to_library(PathBuf::from(val));
-        }
+    if let Some(val) = env::var_os("PDF_RASTER_PDFIUM")
+        && !val.is_empty()
+    {
+        return PdfiumBackend::bind_to_library(PathBuf::from(val));
     }
     if let Some(dir) = env::var_os("PDFIUM_LIB_DIR")
         && !dir.is_empty()
@@ -275,5 +354,82 @@ impl Pdfium {
                 .map_err(|err| Error::Render(err.to_string()))?;
         }
         Ok(RgbaImage::from_rgba(opts.width, opts.height, buf)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PINNED_CHROMIUM_BUILD, locked_build};
+
+    #[test]
+    fn the_build_is_the_locks_top_level_build_alone() {
+        let lock = concat!(
+            "# The build the answers are recorded at; chromium/8100 before it.\n",
+            "# build = \"8100\"\n",
+            "\n",
+            "builder = \"7000\"\n",
+            "  build\t=  \"8152\"  # chromium/8152\r\n",
+            "tool = \"0.2.1\"\n",
+            "\n",
+            "[archive.linux-x64]\n",
+            "build = \"1\"\n",
+        );
+        assert_eq!(locked_build(lock), 8152);
+        assert_eq!(locked_build("build=\"999999999\""), 999_999_999);
+    }
+
+    #[test]
+    fn the_workspaces_lock_is_read_when_the_crate_is_built() {
+        let lock = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pdfium-oracle.lock"),
+        )
+        .unwrap();
+        assert_eq!(locked_build(&lock), PINNED_CHROMIUM_BUILD);
+    }
+
+    /// pdfium-oracle.toml names each crate's PDFium set, every folder
+    /// `crates/<crate>/tests/pdfium`, and nothing else: a set it left out
+    /// would pass `just test-pdfium` asked of PDFium by nothing.
+    #[test]
+    fn the_config_names_every_crates_pdfium_set() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = std::fs::read_to_string(root.join("pdfium-oracle.toml")).unwrap();
+        let mut named: Vec<String> = (config.lines())
+            .filter_map(|line| line.trim().strip_prefix("path = \"")?.strip_suffix('"'))
+            .map(str::to_owned)
+            .collect();
+        named.sort();
+        let mut sets: Vec<String> = (std::fs::read_dir(root.join("crates")).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(|krate| format!("crates/{krate}/tests/pdfium"))
+            .filter(|set| root.join(set).is_dir())
+            .collect();
+        sets.sort();
+        assert!(!sets.is_empty());
+        assert_eq!(named, sets, "pdfium-oracle.toml's [[set]]s");
+    }
+
+    #[test]
+    #[should_panic(expected = "names no build")]
+    fn a_build_in_a_table_alone_is_none() {
+        locked_build("tool = \"0.2.1\"\n[archive.linux-x64]\nbuild = \"8152\"\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "one to nine digits")]
+    fn a_build_of_other_than_digits_is_refused() {
+        locked_build("build = \"8152a\"\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "one to nine digits")]
+    fn a_build_of_ten_digits_is_refused() {
+        locked_build("build = \"1234567890\"\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "isn't quoted")]
+    fn a_build_unquoted_is_refused() {
+        locked_build("build = 8152\n");
     }
 }

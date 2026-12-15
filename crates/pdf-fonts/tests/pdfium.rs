@@ -1,7 +1,7 @@
 //! pdf-fonts' reading of a font held to PDFium's own, case by case. Each case is in
 //! `tests/pdfium` (`cases.tsv`, its bytes in `cases/`, written by `cases.py`), with
 //! PDFium's answer for it recorded beside it at the pinned build (`chromium-N.txt`,
-//! by the repository's `oracle/pdfium.py`, which `oracle/README.md` describes); here
+//! by pdfium-oracle (`just pdfium-answers`), whose README describes the kinds); here
 //! the same answer is made from [`Font`] over a reading of the file, and the two must
 //! agree, but for the cases `differ.tsv` names, which must still differ.
 //!

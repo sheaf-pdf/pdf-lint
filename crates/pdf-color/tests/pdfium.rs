@@ -1,8 +1,8 @@
 //! pdf-color's count of a color space's components held to PDFium's own, case by
 //! case. Each case is in `tests/pdfium` (`cases.tsv`, its bytes in `cases/`,
 //! written by `cases.py`), with PDFium's answer for it recorded beside it at
-//! the pinned build (`chromium-N.txt`, by the repository's `oracle/pdfium.py`,
-//! which `oracle/README.md` describes); here the same answer is made from
+//! the pinned build (`chromium-N.txt`, by pdfium-oracle (`just pdfium-answers`),
+//! whose README describes the kind); here the same answer is made from
 //! [`components`] over [`Spaces`], and the two must agree, but for the cases
 //! `differ.tsv` names, which must still differ.
 //!

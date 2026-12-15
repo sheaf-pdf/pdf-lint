@@ -862,7 +862,7 @@ fn written_cases() -> Vec<(&'static str, Vec<u8>)> {
     cases
 }
 
-/// A character of a case's answer as PDFium's text page gives it (`oracle/pdfium.py`'s
+/// A character of a case's answer as PDFium's text page gives it (pdfium-oracle's
 /// `fonts-boxes`): its UTF-16 unit, its origin, and its box and loose box from it.
 #[derive(Debug, PartialEq)]
 struct Answered {
