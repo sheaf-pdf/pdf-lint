@@ -434,9 +434,9 @@ where
 /// having gone without the stream data it uses by the use rule already (a
 /// value's text stream, a font's program); a widget with no box to draw in
 /// is nothing to draw, untold; and every other reason, one pdf-forms adds
-/// later among them, is told at the widget ([`Fault::SkippedWidget`]) and
-/// the render marked approximated whatever the sink, as the page shows
-/// nothing where the widget is.
+/// later among them, is told at the widget with why
+/// ([`Fault::SkippedWidget`]) and the render marked approximated whatever
+/// the sink, as the page shows nothing where the widget is.
 #[cfg(feature = "text-layout")]
 fn unmade<S: Sink<Fault> + ?Sized>(
     unmade: &pdf_forms::appearance::Unmade,
@@ -457,7 +457,10 @@ fn unmade<S: Sink<Fault> + ?Sized>(
     match unmade {
         Unmade::NoBox => Ok(()),
         _ => {
-            sink.fault(Place::new(widget, None), Fault::SkippedWidget);
+            if sink.wants() {
+                let skipped = Fault::SkippedWidget(unmade.clone());
+                sink.fault(Place::new(widget, None), skipped);
+            }
             *approximated = true;
             Ok(())
         }
@@ -578,7 +581,8 @@ mod tests {
                 if why == Why::Damaged {
                     assert!(routed.is_ok(), "{made:?}");
                     assert!(approximated, "{made:?}");
-                    assert_eq!(told, [(Place::new(widget, None), Fault::SkippedWidget)]);
+                    let skipped = Fault::SkippedWidget(made.clone());
+                    assert_eq!(told, [(Place::new(widget, None), skipped)]);
                 } else {
                     assert!(
                         matches!(&routed, Err(Error::Unreadable(u)) if *u == unreadable(why)),
@@ -616,7 +620,8 @@ mod tests {
                 assert!(routed.is_ok(), "{made:?}");
                 assert!(approximated, "{made:?}");
                 if !quiet {
-                    assert_eq!(told, [(Place::new(widget, None), Fault::SkippedWidget)]);
+                    let skipped = Fault::SkippedWidget(made.clone());
+                    assert_eq!(told, [(Place::new(widget, None), skipped)]);
                 }
             }
         }

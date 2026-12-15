@@ -14,7 +14,7 @@ use pdf_filters::{Backend, Level};
 use pdf_fonts::embed;
 use pdf_linearize::family::{self, Linearized};
 use pdf_objects::limits::Bounds;
-use pdf_objects::store::ObjectStore;
+use pdf_objects::store::{self, ObjectStore};
 use pdf_objects::version::Version;
 use pdf_objects::{Object, ObjectId, Rules, Streams, Unreadable, dict};
 use pdf_semantics::pages::{self, PdfBox};
@@ -406,10 +406,16 @@ impl<'p> Document<'p> {
     /// # Errors
     ///
     /// Returns [`Error`] if flushing added pages fails or the catalog/page tree
-    /// cannot be walked.
+    /// cannot be walked: the catalog is read by the read triage, as an edit
+    /// reads it, so one that doesn't read for the caller's reason (past the
+    /// reading's bounds, behind a password) is [`Error::Unreadable`], and one
+    /// the file damaged [`Error::NoCatalog`].
     pub fn page_ids(&mut self) -> Result<Vec<Option<ObjectId>>, Error> {
         self.place_pages(deflate())?;
-        let catalog = self.doc.catalog().ok_or(Error::NoCatalog)?;
+        let catalog = build::catalog_at(&self.doc)?.ok_or(Error::NoCatalog)?;
+        let Some((_, catalog)) = store::dict_at(&self.doc, catalog)? else {
+            return Err(Error::NoCatalog);
+        };
         let table = pages::pages(
             &self.doc,
             catalog,

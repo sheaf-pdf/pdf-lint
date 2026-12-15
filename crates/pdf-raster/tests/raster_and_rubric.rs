@@ -1149,13 +1149,14 @@ fn a_widget_whose_appearance_cant_be_made_is_told_and_approximated() {
     let summary = drawn.unwrap();
     assert_eq!(summary.forms_drawn, 0);
     assert!(summary.approximated);
+    // Told with why: a font the appearance's resources can't name.
     let skipped = (
         Place::new(Some(ObjectId::new(4, 0)), None),
-        pdf_raster::Fault::SkippedWidget,
+        pdf_raster::Fault::SkippedWidget(pdf_forms::appearance::Unmade::FontNotBindable),
     );
     assert_eq!(
         told.iter()
-            .filter(|(_, fault)| *fault == skipped.1)
+            .filter(|(_, fault)| matches!(fault, pdf_raster::Fault::SkippedWidget(_)))
             .collect::<Vec<_>>(),
         [&skipped]
     );

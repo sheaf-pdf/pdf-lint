@@ -420,8 +420,10 @@ impl Budget {
     /// call's memory, where what's left of it was the lesser of the two, or as much, at least a
     /// byte more than what's left asked for ([`BudgetExhausted::Memory`]); none where the item is
     /// past [`Self::stream_bytes`] alone, which refuses that item alone and leaves the call to
-    /// read on. A reader that decodes or joins an item itself, within that limit, tells the two
-    /// apart by this, as [`decoded`] does a stream.
+    /// read on, nor where nothing can be past what's left (`usize::MAX` bytes, as an unlimited
+    /// budget has). So a budget whose memory is no more than its `stream_bytes` from the start
+    /// answers with the memory for the first item past them. A reader that decodes or joins an
+    /// item itself, within that limit, tells the two apart by this, as [`decoded`] does a stream.
     ///
     /// ```
     /// use pdf_objects::limits::{Bounds, BudgetExhausted};
@@ -433,11 +435,14 @@ impl Budget {
     ///     budget.past_memory(),
     ///     Some(BudgetExhausted::Memory { used: 40, requested: 61, limit: 100 })
     /// );
+    /// // Nothing is past an unlimited budget's memory.
+    /// assert_eq!(pdf_objects::limits::Budget::unlimited().past_memory(), None);
     /// ```
     #[must_use]
     pub const fn past_memory(&self) -> Option<BudgetExhausted> {
         let room = self.memory_remaining();
-        if room > self.stream_bytes {
+        // No item comes to more than `usize::MAX` bytes.
+        if room > self.stream_bytes || room == usize::MAX {
             return None;
         }
         Some(BudgetExhausted::Memory {
@@ -476,8 +481,9 @@ pub enum Refused {
 
 impl Refused {
     /// Why stream `id`, asked for within `budget`'s [`Budget::stream_limit`], isn't given where
-    /// it came to more: the budget's memory, where what's left of it was the lesser, or as much
-    /// ([`Budget::past_memory`]); else the stream past the budget's `stream_bytes` alone, as
+    /// it came to more: the budget's memory, where what's left of it was the lesser, or as much,
+    /// and could be past ([`Budget::past_memory`]: never an unlimited budget's); else the stream
+    /// past the budget's `stream_bytes` alone, as
     /// `unreadable` says ([`Why::Limit`], what gave it said so), or in the family's words where
     /// none's given, what gave it having given more than it was asked for. A reader that joins
     /// streams within that limit, or decodes one itself, says why it stopped by this.
@@ -785,6 +791,29 @@ mod tests {
                 requested: 1,
                 limit: 100,
             })
+        );
+        // A budget whose memory is as much as its stream limit from the
+        // start answers with the memory; an unlimited one, whose memory
+        // nothing can be past, never does.
+        let even = Bounds::DEFAULT
+            .with_stream_bytes(40)
+            .with_memory(40)
+            .budget();
+        assert_eq!(
+            even.past_memory(),
+            Some(BudgetExhausted::Memory {
+                used: 0,
+                requested: 41,
+                limit: 40,
+            })
+        );
+        let unlimited = Budget::unlimited();
+        assert_eq!(unlimited.past_memory(), None);
+        let id = ObjectId::new(7, 0);
+        let past = Unreadable::new(id, Why::Limit, "7 0 R is past its limit");
+        assert_eq!(
+            Refused::past(&unlimited, id, Some(past.clone())),
+            Refused::Unreadable(past)
         );
     }
 

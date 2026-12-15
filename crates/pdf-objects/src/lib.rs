@@ -248,9 +248,9 @@ impl<'o, S: BuildHasher> Resolve<'o> for &'o HashMap<ObjectId, Object, S> {
 /// Beside which object doesn't read and why, a stream's failure says what its decode wrote
 /// before it failed ([`Unreadable::spent`]), for the caller to charge as the decode's work
 /// ([`Budget::charge_failed`]). That's an account of one call, not what the failure is, so
-/// equality, the hash and `Debug` leave it out, written by hand for that alone: two failures
-/// of the same object, for the same reason, in the same words, are the same failure.
-#[derive(Clone, thiserror::Error)]
+/// equality and the hash leave it out, written by hand for that alone: two failures of the
+/// same object, for the same reason, in the same words, are the same failure.
+#[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 #[error("{message}")]
 pub struct Unreadable {
@@ -275,18 +275,6 @@ impl Eq for Unreadable {}
 impl core::hash::Hash for Unreadable {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         (self.id, self.why, &self.message).hash(state);
-    }
-}
-
-impl core::fmt::Debug for Unreadable {
-    /// The object, why and the reader's words, as the failure is compared; not what its decode
-    /// spent ([`Unreadable::spent`]).
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Unreadable")
-            .field("id", &self.id)
-            .field("why", &self.why)
-            .field("message", &self.message)
-            .finish()
     }
 }
 
@@ -320,7 +308,6 @@ impl Unreadable {
     /// assert_eq!(failed, spent);
     /// let hashes = RandomState::new();
     /// assert_eq!(hashes.hash_one(&failed), hashes.hash_one(&spent));
-    /// assert_eq!(format!("{failed:?}"), format!("{spent:?}"));
     /// ```
     #[must_use]
     pub fn with_spent(self, spent: usize) -> Unreadable {

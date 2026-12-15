@@ -383,8 +383,10 @@ where
     O: Resolve<'o> + Streams + Copy,
 {
     phase!(DEBUG, "text");
-    phase!(DEBUG, "content");
-    let concat = streams(objects, page, rules, budget)?;
+    let concat = {
+        phase!(DEBUG, "content");
+        streams(objects, page, rules, budget)?
+    };
     // The joined content is held while what it shows is read, and given back
     // after, failing or not.
     let held = concat.bytes().len();

@@ -2024,6 +2024,38 @@ fn what_an_edit_adds_is_written_as_it_always_was() {
     assert_eq!(filter, Some(&b"FlateDecode"[..]));
 }
 
+/// A document's pages are listed from its catalog read by the read triage,
+/// as its edits read it: one that doesn't read for the caller's reason is
+/// why, which a reading with larger bounds or the password reads, and one
+/// the file damaged is no catalog.
+#[test]
+fn page_ids_read_the_catalog_by_the_triage() {
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_structure::Unread;
+
+    let file = new_document(1).0.to_bytes().unwrap();
+    for (unread, why) in [
+        (Unread::ContainerCapped { stream: 9 }, Some(Why::Bounds)),
+        (Unread::Undecodable { stream: 9 }, Some(Why::Locked)),
+        (Unread::Other("damaged".into()), None),
+    ] {
+        let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        let mut doc = pdf.edit().unwrap();
+        let structure = doc.structure_mut();
+        let root = structure.trailer().dict().get(b"Root").cloned();
+        let catalog = root.and_then(|root| root.as_reference()).unwrap();
+        structure.set_unread(catalog, unread);
+        let listed = doc.page_ids().unwrap_err();
+        match why {
+            Some(why) => assert_eq!(
+                listed.unreadable().map(|u| (u.id, u.why)),
+                Some((catalog, why))
+            ),
+            None => assert!(matches!(listed, Error::NoCatalog), "{listed:?}"),
+        }
+    }
+}
+
 /// Pages added to a file's document together are each numbered after what
 /// it's made of and before the next page's, as a new document's are: the
 /// first page's content, the first page, the second's content, the second;

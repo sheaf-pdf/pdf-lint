@@ -247,10 +247,10 @@ pub enum Unmade {
 impl Unmade {
     /// The caller's budget running out, where that's why the appearance
     /// wasn't made: its own ([`Unmade::Budget`]) or that of an error of a
-    /// crate below it holds, `pdf-annots`' ([`Unmade::Annots`], its
-    /// destinations' among it) or `pdf-fonts`' ([`Unmade::Fonts`]). So a
-    /// caller tells the budget it gave running out, which a larger one may
-    /// not, from what the widget lacks.
+    /// crate below it holds, `pdf-annots`' ([`Unmade::Annots`],
+    /// pdf-semantics' and its destinations' among it) or `pdf-fonts`'
+    /// ([`Unmade::Fonts`]). So a caller tells the budget it gave running
+    /// out, which a larger one may not, from what the widget lacks.
     ///
     /// ```
     /// use pdf_forms::appearance::Unmade;
@@ -260,6 +260,9 @@ impl Unmade {
     /// assert_eq!(Unmade::Budget(spent).budget(), Some(&spent));
     /// let below = Unmade::Fonts(pdf_forms::pdf_fonts::Error::Budget(spent));
     /// assert_eq!(below.budget(), Some(&spent));
+    /// let semantics = pdf_forms::pdf_semantics::Error::Budget(spent);
+    /// let below = Unmade::Annots(pdf_forms::pdf_annots::Error::Semantics(semantics));
+    /// assert_eq!(below.budget(), Some(&spent));
     /// assert_eq!(Unmade::NoBox.budget(), None);
     /// ```
     #[must_use]
@@ -268,9 +271,10 @@ impl Unmade {
             Unmade::Budget(spent)
             | Unmade::Annots(
                 pdf_annots::Error::Budget(spent)
-                | pdf_annots::Error::Semantics(pdf_semantics::Error::Dest(
-                    pdf_semantics::dest::Error::Budget(spent),
-                )),
+                | pdf_annots::Error::Semantics(
+                    pdf_semantics::Error::Budget(spent)
+                    | pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Budget(spent)),
+                ),
             )
             | Unmade::Fonts(pdf_fonts::Error::Budget(spent)) => Some(spent),
             _ => None,
@@ -280,9 +284,9 @@ impl Unmade {
     /// The object or stream that doesn't read, where that's why the
     /// appearance wasn't made, and why it doesn't, as the reading says it:
     /// its own ([`Unmade::Unreadable`]) or that of an error of a crate below
-    /// it holds, `pdf-annots`' ([`Unmade::Annots`], its page tree's,
-    /// outline's, destinations' and actions' among it) or `pdf-fonts`'
-    /// ([`Unmade::Fonts`]). So a caller goes by the read triage
+    /// it holds, `pdf-annots`' ([`Unmade::Annots`], pdf-semantics' and its
+    /// page tree's, outline's, destinations' and actions' among it) or
+    /// `pdf-fonts`' ([`Unmade::Fonts`]). So a caller goes by the read triage
     /// ([`Unreadable::triage`]) whichever crate met it: a maker has gone
     /// without the stream data it uses where the use rule has it already.
     ///
@@ -294,6 +298,9 @@ impl Unmade {
     /// assert_eq!(Unmade::Unreadable(broken.clone()).unreadable(), Some(&broken));
     /// let below = Unmade::Annots(pdf_forms::pdf_annots::Error::Unreadable(broken.clone()));
     /// assert_eq!(below.unreadable(), Some(&broken));
+    /// let semantics = pdf_forms::pdf_semantics::Error::Unreadable(broken.clone());
+    /// let below = Unmade::Annots(pdf_forms::pdf_annots::Error::Semantics(semantics));
+    /// assert_eq!(below.unreadable(), Some(&broken));
     /// assert_eq!(Unmade::NotText.unreadable(), None);
     /// ```
     #[must_use]
@@ -304,7 +311,8 @@ impl Unmade {
             | Unmade::Annots(
                 pdf_annots::Error::Unreadable(unreadable)
                 | pdf_annots::Error::Semantics(
-                    pdf_semantics::Error::Pages(pages::Error::Unreadable(unreadable))
+                    pdf_semantics::Error::Unreadable(unreadable)
+                    | pdf_semantics::Error::Pages(pages::Error::Unreadable(unreadable))
                     | pdf_semantics::Error::Outlines(outlines::Error::Unreadable(unreadable))
                     | pdf_semantics::Error::Dest(dest::Error::Unreadable(unreadable))
                     | pdf_semantics::Error::Action(action::Error::Unreadable(unreadable)),
