@@ -24,7 +24,7 @@ use pdf_gfx::{
 use pdf_objects::access;
 use pdf_objects::limits::Budget;
 use pdf_objects::object::{Data, Stream};
-use pdf_objects::store::ObjectStore;
+use pdf_objects::store::{self, ObjectStore};
 use pdf_objects::{
     DecodedStream, Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, dict, text,
 };
@@ -420,7 +420,7 @@ pub fn add_embedded_file(
     let mut existing_entries: Vec<(Vec<u8>, Object)> = Vec::new();
     let (mut names_dict, mut existing_af) = {
         let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
-        let names_d = owned(doc, catalog.get(b"Names"));
+        let names_d = store::copied(&*doc, catalog.get(b"Names"))?.into_dict();
         if let Some(ef_root) = names_d.get(b"EmbeddedFiles") {
             // The walk holds the budget while it reads, and gives back
             // what's left, however it ends.
@@ -433,12 +433,19 @@ pub fn add_embedded_file(
             *budget = walk.into_budget();
             read?;
         }
-        let af_vec = catalog
-            .get(b"AF")
-            .and_then(|v| doc.dereference(v))
-            .and_then(|(_, o)| o.as_array())
-            .map(<[Object]>::to_vec)
-            .unwrap_or_default();
+        // Read only where it's written, so a file whose `/AF` doesn't read
+        // takes a file it doesn't list.
+        let af = match spec.relationship {
+            Some(_) => catalog.get(b"AF"),
+            None => None,
+        };
+        let af_vec = match af {
+            Some(af) => access::follow(&*doc, af)?
+                .and_then(|reached| reached.object.as_array())
+                .map(<[Object]>::to_vec),
+            None => None,
+        };
+        let af_vec = af_vec.unwrap_or_default();
         (names_d, af_vec)
     };
 
@@ -517,7 +524,10 @@ pub fn add_embedded_file(
 ///
 /// With nothing changed: [`Error::NoPageTree`] if `page_id` is not a
 /// dictionary in `doc`, and [`Error::NoCatalog`] if there's a font to
-/// register and the trailer's `/Root` names no catalog. [`Error::Forms`]
+/// register and the trailer's `/Root` names no catalog; [`Error::Unreadable`]
+/// where the page, or that catalog, doesn't read for the caller's reason, at
+/// `page_id` or on the chain of references from it (or from `/Root`).
+/// [`Error::Forms`]
 /// and [`Error::Annots`], pdf-forms' and pdf-annots' `Unreadable`, where the
 /// form, its default resources or their fonts, or the page's `/Annots`, is a
 /// reference whose chain reaches an object that doesn't read for the
@@ -547,16 +557,18 @@ pub(crate) fn annotate(
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<ObjectId, Error> {
-    let (page, _) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+    let (page, _) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
     let catalog = match built.da_font {
         None => None,
         Some(_) => match catalog_at(doc) {
-            Some(catalog) => Some(catalog),
-            // A document with no catalog is refused where `/DA` names a font
-            // to register, as `register` refuses an object that holds none;
+            Ok(Some(catalog)) => Some(catalog),
+            // A document with no catalog, or one that doesn't read for the
+            // caller's reason, is refused where `/DA` names a font to
+            // register, as `register` refuses an object that holds none;
             // else there's nothing to register.
-            None if names_a_font(&built, budget) => return Err(Error::NoCatalog),
-            None => {
+            Ok(None) if names_a_font(&built, budget) => return Err(Error::NoCatalog),
+            Err(unreadable) if names_a_font(&built, budget) => return Err(unreadable.into()),
+            Ok(None) | Err(_) => {
                 built.da_font = None;
                 None
             }
@@ -616,7 +628,9 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// # Errors
 ///
 /// With nothing changed: [`Error::NoPageTree`] if `page_id` is not a
-/// dictionary in `doc`, [`Error::Semantics`] where its `/Parent`s fail the
+/// dictionary in `doc`, [`Error::Unreadable`] where it doesn't read for the
+/// caller's reason, at `page_id` or on the chain of references from it,
+/// [`Error::Semantics`] where its `/Parent`s fail the
 /// walk ([`pages::Error`]: a chain deeper than pdf-semantics'
 /// [`PAGE_DEPTH`](pdf_semantics::PAGE_DEPTH), one that loops by PDFium's
 /// rules, or an object on it that doesn't read for the caller's reason),
@@ -637,7 +651,8 @@ pub fn flatten_page(
 ) -> Result<pdf_annots::FlattenPlan, Error> {
     let rules = doc.rules();
     let (page, plan) = {
-        let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let (page, page_dict) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
+        let page_dict = &page_dict;
         let res = pages::inherited(&*doc, page_dict, Inheritable::Resources, rules)?;
         let res = res.map(|res| res.written);
         let plan =
@@ -713,8 +728,9 @@ pub struct ReplaceSummary {
 ///
 /// With nothing changed: [`Error::NoPageTree`] if `page_id` does not resolve
 /// to a page dictionary, [`Error::Semantics`] if walking `/Parent` inheritance
-/// fails, [`Error::Unreadable`] if `/Resources` or `/Contents` cannot be read
-/// for a caller-level reason, or [`Error::Write`] if stream deflation fails.
+/// fails, [`Error::Unreadable`] if the page, `/Resources` or `/Contents`
+/// cannot be read for a caller-level reason, or [`Error::Write`] if stream
+/// deflation fails.
 pub fn add_invisible_text(
     doc: &mut Document,
     page_id: ObjectId,
@@ -751,7 +767,8 @@ pub(crate) fn add_invisible_text_in(
 ) -> Result<AddedInvisibleText, Error> {
     let rules = doc.rules();
     let lines = {
-        let (_, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let (_, page_dict) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
+        let page_dict = &page_dict;
         let geom = page_geom_of(doc, page_dict, rules)?;
         pdf_gfx::group_words_into_lines(words, &geom, opts.space)
     };
@@ -768,7 +785,8 @@ pub(crate) fn add_invisible_text_lines_in(
 ) -> Result<AddedInvisibleText, Error> {
     let rules = doc.rules();
     let (page, mut page_obj, mut resources, existing_contents, layer) = {
-        let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let (page, page_dict) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
+        let page_dict = &page_dict;
         let geom = page_geom_of(doc, page_dict, rules)?;
         let inherited_res = pages::inherited(&*doc, page_dict, Inheritable::Resources, rules)?;
         let res_written = inherited_res.map(|found| found.written);
@@ -777,7 +795,7 @@ pub(crate) fn add_invisible_text_lines_in(
         if layer.is_empty() {
             return Ok(AddedInvisibleText::default());
         }
-        let resources = Object::from(owned_checked(&*doc, res_written)?);
+        let resources = Object::from(store::copied(&*doc, res_written)?.into_dict());
         let existing_contents = contents_as_written(&*doc, page_dict.get(b"Contents"))?;
         let page_obj = doc.lookup(page)?.cloned().ok_or(Error::NoPageTree)?;
         (page, page_obj, resources, existing_contents, layer)
@@ -834,7 +852,8 @@ pub(crate) fn add_invisible_text_lines_in(
 /// stripping fails or exhausts `budget`, or the content has a stream whose data
 /// doesn't decode, or an element whose object a filter hides
 /// ([`pdf_gfx::Error::PageStream`]), [`Error::Unreadable`] for caller-level read
-/// failures, or [`Error::Write`] if stream deflation fails.
+/// failures, the page's own among them, or [`Error::Write`] if stream deflation
+/// fails.
 pub fn strip_invisible_text(
     doc: &mut Document,
     page_id: ObjectId,
@@ -907,7 +926,8 @@ pub(crate) fn strip_invisible_text_with_streams(
             doc: &*doc,
             streams,
         };
-        let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let (page, page_dict) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
+        let page_dict = &page_dict;
         let mut join = Join::for_budget(budget);
         if let Some(contents) = page_dict.get(b"Contents") {
             (join.push_contents(view, contents, rules, budget))
@@ -1114,17 +1134,6 @@ fn page_geom_of(doc: &Document, page_dict: &Dict, rules: Rules) -> Result<PageGe
     Ok(geom)
 }
 
-/// Owned copy of the dictionary `value` is or names via a chain of references
-/// in `doc`, propagating caller-level [`Unreadable`] failures.
-fn owned_checked(doc: &Document, value: Option<&Object>) -> Result<Dict, Unreadable> {
-    let Some(value) = value else {
-        return Ok(Dict::new());
-    };
-    let reached = access::follow(doc, value)?;
-    let dict = reached.and_then(|r| r.object.as_dict());
-    Ok(dict.cloned().unwrap_or_default())
-}
-
 /// A page's `/Contents` as written (preserving indirect stream references
 /// without decompressing untouched streams).
 fn contents_as_written(
@@ -1145,21 +1154,42 @@ fn contents_as_written(
 }
 
 /// The number of the object whose dictionary object `id` is, or names
-/// through a chain of references, as [`Document::get_dict`] reads it and
-/// [`Document::get_dict_mut`] changes it, and the dictionary: the object an
-/// apply of pdf-annots' or pdf-forms' takes. None where
-/// [`Document::get_dict`] gives none.
-fn dict_at(doc: &Document, id: ObjectId) -> Option<(ObjectId, &Dict)> {
-    let object = doc.lookup(id).ok().flatten()?;
-    let (last, object) = doc.dereference(object)?;
-    Some((last.unwrap_or(id), object.as_dict()?))
+/// through a chain of references, and a copy of the dictionary: the object
+/// an apply of pdf-annots' or pdf-forms' takes. It's read as a reference to
+/// `id` is (pdf-objects' [`store::copied`]): by the read triage
+/// ([`Unreadable::triage`]), through 32 references at most (pdf-objects'
+/// [`HOPS`](pdf_objects::limits::HOPS)); none where it reaches no
+/// dictionary, a loop of references or an object the file damaged.
+///
+/// # Errors
+///
+/// [`Unreadable`] where the chain reaches an object that doesn't read for
+/// the caller's reason, or runs past [`HOPS`](pdf_objects::limits::HOPS),
+/// which is never read as none.
+fn dict_at(doc: &Document, id: ObjectId) -> Result<Option<(ObjectId, Dict)>, Unreadable> {
+    let copied = store::copied(doc, Some(&Object::from(id)))?;
+    if copied.dict().is_none() {
+        return Ok(None);
+    }
+    Ok(Some((copied.at.unwrap_or(id), copied.into_dict())))
 }
 
 /// The number of the object whose dictionary is `doc`'s catalog, the one
-/// its trailer's `/Root` names ([`Document::catalog`]).
-fn catalog_at(doc: &Document) -> Option<ObjectId> {
-    let root = doc.trailer().dict().get(b"Root")?.as_reference()?;
-    Some(dict_at(doc, root)?.0)
+/// its trailer's `/Root` names, as [`dict_at`] reads it.
+///
+/// # Errors
+///
+/// [`Unreadable`] where the catalog doesn't read for the caller's reason.
+fn catalog_at(doc: &Document) -> Result<Option<ObjectId>, Unreadable> {
+    let Some(root) = doc
+        .trailer()
+        .dict()
+        .get(b"Root")
+        .and_then(Object::as_reference)
+    else {
+        return Ok(None);
+    };
+    Ok(dict_at(doc, root)?.map(|(at, _)| at))
 }
 
 /// pdf-annots' error as this crate says it: a page that holds no
@@ -1266,16 +1296,6 @@ pub(crate) fn deflated(stream: &mut Stream, deflate: Deflate) -> Result<(), writ
     stream.dict.set("Filter", Object::name("FlateDecode"));
     stream.set_bytes(out);
     Ok(())
-}
-
-/// The dictionary `value` is, a copy of it to change: its own, or the one a
-/// chain of references from it names in `doc`; a new one for anything
-/// else, or for none.
-fn owned(doc: &Document, value: Option<&Object>) -> Dict {
-    let named = value.and_then(|value| doc.dereference(value));
-    (named.and_then(|(_, object)| object.as_dict()))
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// `rect` as written: each number an integer where it's whole and within 32

@@ -6,8 +6,7 @@
 
 use std::collections::HashMap;
 
-use pdf_objects::access;
-use pdf_objects::store::{ObjectStore, Stored};
+use pdf_objects::store::{self, ObjectStore};
 use pdf_objects::{Dict, Object, ObjectId, Unreadable};
 
 use crate::names::ResKind;
@@ -173,7 +172,7 @@ impl ResourceNeeds {
         if self.0.is_empty() {
             return Ok(());
         }
-        let mut bound = owned(&*store, resources)?;
+        let mut bound = store::copied(&*store, Some(resources))?.into_dict();
         let mut read: Vec<ResKind> = Vec::new();
         for need in &self.0 {
             if read.contains(&need.kind) {
@@ -181,7 +180,7 @@ impl ResourceNeeds {
             }
             let key = need.kind.key();
             let category = match bound.get(key) {
-                Some(category) => owned(&*store, category)?,
+                Some(category) => store::copied(&*store, Some(category))?.into_dict(),
                 None => Dict::new(),
             };
             bound.set(key, category);
@@ -214,18 +213,6 @@ impl ResourceNeeds {
             }
         }
     }
-}
-
-/// A copy of the dictionary `value` is, or of the one a chain of references from it names in
-/// `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row at most), to change; a new one for
-/// anything else: a value that's no dictionary, a reference to none, a loop of references,
-/// or one that ends at an object the file damaged. Where the chain reaches an object that
-/// doesn't read for the caller's reason, or runs past [`HOPS`](pdf_objects::limits::HOPS)
-/// (`Why::Capped`), why ([`Unreadable::triage`]).
-fn owned<S: ObjectStore + ?Sized>(store: &S, value: &Object) -> Result<Dict, Unreadable> {
-    let reached = access::follow(Stored::new(store), value)?;
-    let dict = reached.and_then(|reached| reached.object.as_dict());
-    Ok(dict.cloned().unwrap_or_default())
 }
 
 /// `object`, one of a resource's objects ([`ResBody::Objects`]), with each reference among them

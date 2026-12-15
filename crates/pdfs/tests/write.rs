@@ -1562,6 +1562,226 @@ fn an_edit_fails_on_what_doesnt_read_for_the_callers_reason() {
     assert_eq!(annots, Some(&Object::from(vec![Object::from(annot)])));
 }
 
+/// A page that doesn't read for the caller's reason, at the number given or
+/// at the end of the chain of references it holds, fails each edit of it
+/// with why, where it was read as no page; and so does a catalog an
+/// annotation's font is to be registered in, each with nothing changed. A
+/// catalog that doesn't read is never asked for where there's no font to
+/// register, and a page the file damaged is still no page.
+#[test]
+fn an_edit_fails_on_a_page_or_a_catalog_that_doesnt_read_for_the_callers_reason() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, FlattenOpts, PaintStyle, ShapeKind};
+    use pdfs::gfx::{InvisibleTextOpts, StripOpts};
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_structure::Unread;
+
+    let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+    let rect = pdfs::Rect::new(72.0, 500.0, 372.0, 560.0);
+    let square = || BuiltAnnot::shape(ShapeKind::Square, rect, &style);
+    let budget = &mut Budget::default();
+    for (unread, why) in [
+        (Unread::ContainerCapped { stream: 9 }, Why::Bounds),
+        (Unread::Undecodable { stream: 9 }, Why::Locked),
+    ] {
+        for chained in [false, true] {
+            let (mut doc, _) = placed_page();
+            let unreadable = doc.new_id();
+            doc.set_unread(unreadable, unread.clone());
+            let page = match chained {
+                true => doc.add(Object::from(unreadable)),
+                false => unreadable,
+            };
+            let held = doc.clone();
+            let refusals = [
+                pdfs::build::add_annot(&mut doc, page, square(), Deflate::DEFAULT, budget),
+                (pdfs::build::flatten_page(
+                    &mut doc,
+                    page,
+                    FlattenOpts::DEFAULT,
+                    Deflate::DEFAULT,
+                    budget,
+                ))
+                .map(|_| page),
+                (pdfs::build::strip_invisible_text(
+                    &mut doc,
+                    page,
+                    &StripOpts::default(),
+                    Deflate::DEFAULT,
+                    budget,
+                ))
+                .map(|_| page),
+                (pdfs::build::add_invisible_text_lines(
+                    &mut doc,
+                    page,
+                    &[],
+                    &InvisibleTextOpts::new(),
+                    Deflate::DEFAULT,
+                ))
+                .map(|_| page),
+            ];
+            for refused in refusals {
+                let refused = refused.unwrap_err();
+                assert!(matches!(refused, Error::Unreadable(_)), "{refused:?}");
+                assert_eq!(
+                    refused.unreadable().map(|u| (u.id, u.why)),
+                    Some((unreadable, why))
+                );
+            }
+            assert!(doc == held, "nothing changed");
+        }
+
+        // The catalog, where `/DA` names a font to register, and where it
+        // names none.
+        let (mut doc, page) = placed_page();
+        let catalog = doc
+            .trailer()
+            .dict()
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        doc.set_unread(catalog, unread);
+        let held = doc.clone();
+        let helv = pdfs::annots::DefaultAppearance::new("Helv", 12.0, None);
+        let refused =
+            pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget)
+                .unwrap_err();
+        assert_eq!(
+            refused.unreadable().map(|u| (u.id, u.why)),
+            Some((catalog, why))
+        );
+        assert!(doc == held, "nothing changed");
+        let nameless = in_courier(&pdfs::annots::DefaultAppearance::default());
+        pdfs::build::add_annot(&mut doc, page, nameless, Deflate::DEFAULT, budget).unwrap();
+    }
+
+    let (mut doc, _) = placed_page();
+    let damaged = doc.new_id();
+    doc.set_unread(damaged, Unread::Other("damaged".into()));
+    let refused =
+        pdfs::build::add_annot(&mut doc, damaged, square(), Deflate::DEFAULT, budget).unwrap_err();
+    assert!(matches!(refused, Error::NoPageTree), "{refused:?}");
+}
+
+/// A document of a page whose catalog names, by reference, a `/Names` of a
+/// `/Dests` tree and an `/EmbeddedFiles` tree of one file, and an `/AF` that
+/// lists that file.
+fn with_trees() -> pdfs::pdf_structure::Document {
+    let (mut doc, page) = placed_page();
+    let filespec = doc.add(dict! { "Type" => Object::name("Filespec") });
+    let fit = Object::from(vec![Object::from(page), Object::name("Fit")]);
+    let dests = dict! { "Names" => vec![Object::bytes(&b"there"[..]), fit] };
+    let files = dict! { "Names" => vec![Object::bytes(&b"old.txt"[..]), Object::from(filespec)] };
+    let names = doc.add(dict! { "Dests" => dests, "EmbeddedFiles" => files });
+    let af = doc.add(vec![Object::from(filespec)]);
+    let catalog = doc.catalog_mut().unwrap();
+    catalog.set("Names", names);
+    catalog.set("AF", af);
+    doc
+}
+
+/// An embedded file added to a catalog whose `/Names` reaches an object
+/// that doesn't read for the caller's reason, past the reading's bounds or
+/// behind a password, is refused with why, and nothing changed: the
+/// catalog's other trees are never written over with a tree of the new
+/// file alone. One the file damaged is read as none, and written over, as
+/// before.
+#[test]
+fn an_embedded_file_never_writes_over_names_that_dont_read_for_the_callers_reason() {
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_semantics::files::NewEmbeddedFile;
+    use pdfs::pdf_structure::Unread;
+
+    let spec = NewEmbeddedFile::new("new.txt", 0);
+    for (unread, why) in [
+        (Unread::ContainerCapped { stream: 9 }, Why::Bounds),
+        (Unread::Undecodable { stream: 9 }, Why::Locked),
+    ] {
+        let mut doc = with_trees();
+        let names = doc.new_id();
+        doc.set_unread(names, unread);
+        doc.catalog_mut().unwrap().set("Names", names);
+        let held = doc.clone();
+        let budget = &mut Budget::default();
+        let data = b"new".to_vec();
+        let refused =
+            pdfs::build::add_embedded_file(&mut doc, &spec, data, Deflate::DEFAULT, budget)
+                .unwrap_err();
+        assert_eq!(
+            refused.unreadable().map(|u| (u.id, u.why)),
+            Some((names, why))
+        );
+        assert!(doc == held, "nothing changed");
+    }
+
+    let mut doc = with_trees();
+    let damaged = doc.new_id();
+    doc.set_unread(damaged, Unread::Other("damaged".into()));
+    doc.catalog_mut().unwrap().set("Names", damaged);
+    let budget = &mut Budget::default();
+    let data = b"new".to_vec();
+    pdfs::build::add_embedded_file(&mut doc, &spec, data, Deflate::DEFAULT, budget).unwrap();
+    let names = doc
+        .catalog()
+        .unwrap()
+        .get(b"Names")
+        .and_then(Object::as_dict)
+        .unwrap();
+    assert!(names.has(b"EmbeddedFiles") && !names.has(b"Dests"));
+}
+
+/// An embedded file added with a relationship, to a catalog whose `/AF`
+/// reaches an object that doesn't read for the caller's reason, is refused
+/// with why, and nothing changed: the files the catalog lists are never
+/// written over with the new one alone. One the file damaged is read as
+/// none, and written over, as before; and one without a relationship
+/// leaves `/AF` unread.
+#[test]
+fn an_embedded_file_never_writes_over_an_af_that_doesnt_read_for_the_callers_reason() {
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_semantics::files::{AfRelationship, NewEmbeddedFile};
+    use pdfs::pdf_structure::Unread;
+
+    let related = NewEmbeddedFile::new("new.txt", 0).with_relationship(AfRelationship::Data);
+    for (unread, why) in [
+        (Unread::ContainerCapped { stream: 9 }, Why::Bounds),
+        (Unread::Undecodable { stream: 9 }, Why::Locked),
+    ] {
+        let mut doc = with_trees();
+        let af = doc.new_id();
+        doc.set_unread(af, unread);
+        doc.catalog_mut().unwrap().set("AF", af);
+        let held = doc.clone();
+        let budget = &mut Budget::default();
+        let data = b"new".to_vec();
+        let refused =
+            pdfs::build::add_embedded_file(&mut doc, &related, data, Deflate::DEFAULT, budget)
+                .unwrap_err();
+        assert_eq!(refused.unreadable().map(|u| (u.id, u.why)), Some((af, why)));
+        assert!(doc == held, "nothing changed");
+
+        let unrelated = NewEmbeddedFile::new("new.txt", 0);
+        let data = b"new".to_vec();
+        pdfs::build::add_embedded_file(&mut doc, &unrelated, data, Deflate::DEFAULT, budget)
+            .unwrap();
+        assert_eq!(doc.catalog().unwrap().get(b"AF"), Some(&Object::from(af)));
+    }
+
+    let mut doc = with_trees();
+    let damaged = doc.new_id();
+    doc.set_unread(damaged, Unread::Other("damaged".into()));
+    doc.catalog_mut().unwrap().set("AF", damaged);
+    let budget = &mut Budget::default();
+    let data = b"new".to_vec();
+    let filespec =
+        pdfs::build::add_embedded_file(&mut doc, &related, data, Deflate::DEFAULT, budget).unwrap();
+    let af = doc.catalog().unwrap().get(b"AF");
+    assert_eq!(af, Some(&Object::from(vec![Object::from(filespec)])));
+}
+
 /// A document is an object store of its structure's objects as they stand:
 /// a page added is in it once it's placed; a number it reserves is one
 /// nothing holds, past a font reserved for; a stream put is held as given;

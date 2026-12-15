@@ -23,8 +23,8 @@ use std::collections::HashMap;
 
 use pdf_content_streams::Res;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::store::{ObjectStore, Stored};
-use pdf_objects::{Dict, Object, ObjectId, Stream, Triage, Unreadable, access};
+use pdf_objects::store::{self, ObjectStore, Stored};
+use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, access};
 use pdf_semantics::pages::{self, Inheritable};
 
 use crate::build::{AnnotMut, BuiltAnnot};
@@ -241,8 +241,10 @@ impl FlattenPlan {
                 true => None,
                 false => {
                     let inherited = pages::inherited(stored, dict, Inheritable::Resources, rules)?;
-                    let mut resources = owned(stored, inherited.map(|found| found.written))?;
-                    let mut xobjects = owned(stored, resources.get(b"XObject"))?;
+                    let written = inherited.map(|found| found.written);
+                    let mut resources = store::copied(&*store, written)?.into_dict();
+                    let xobjects = store::copied(&*store, resources.get(b"XObject"))?;
+                    let mut xobjects = xobjects.into_dict();
                     for (name, form) in &self.xobject_bindings {
                         xobjects.set(name, *form);
                     }
@@ -292,46 +294,15 @@ impl FlattenPlan {
 }
 
 /// Object `page` of `store` and the dictionary it holds (its own, or its
-/// stream's): [`Error::NoPage`] where there's none, it's another kind of
-/// object, or the file damaged it, and [`Error::Unreadable`] where it doesn't
-/// read for the caller's reason.
+/// stream's), read by the triage (pdf-objects' [`store::dict_at`]):
+/// [`Error::NoPage`] where there's none, it's another kind of object, or the
+/// file damaged it, and [`Error::Unreadable`] where it doesn't read for the
+/// caller's reason.
 fn page_dict<S: ObjectStore + ?Sized>(
     store: &S,
     page: ObjectId,
 ) -> Result<(&Object, &Dict), Error> {
-    let object = match store.lookup(page) {
-        Ok(object) => object,
-        Err(unreadable) => match unreadable.triage() {
-            Triage::Damaged(_) => None,
-            Triage::Limit(unreadable) | Triage::Propagate(unreadable) => {
-                return Err(Error::Unreadable(unreadable));
-            }
-        },
-    };
-    match object.and_then(|object| Some((object, object.as_dict()?))) {
-        Some(found) => Ok(found),
-        None => Err(Error::NoPage(page)),
-    }
-}
-
-/// A copy of the dictionary `value` is, or of the one a chain of references
-/// from it names in `store` ([`HOPS`](pdf_objects::limits::HOPS) in a row
-/// at most), to change; a new one for anything else: none, a value that's
-/// no dictionary, a reference to none, a loop of references, or one that
-/// ends at an object the file damaged. Where the chain reaches an object
-/// that doesn't read for the caller's reason, or runs past
-/// [`HOPS`](pdf_objects::limits::HOPS) (`Why::Capped`), why
-/// ([`Unreadable::triage`]).
-fn owned<'s, S: ObjectStore + ?Sized>(
-    store: Stored<'s, S>,
-    value: Option<&'s Object>,
-) -> Result<Dict, Unreadable> {
-    let Some(value) = value else {
-        return Ok(Dict::new());
-    };
-    let reached = access::follow(store, value)?;
-    let dict = reached.and_then(|reached| reached.object.as_dict());
-    Ok(dict.cloned().unwrap_or_default())
+    store::dict_at(store, page)?.ok_or(Error::NoPage(page))
 }
 
 /// A page's content as written, `contents` its `/Contents`: the elements of

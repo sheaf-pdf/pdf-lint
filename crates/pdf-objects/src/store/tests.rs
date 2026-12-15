@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::{Stream, Why, dict, limits};
+use crate::{Dict, Stream, Why, dict, limits};
 
 /// A resolver that holds what a map does, and says why for each object it lists that doesn't
 /// read.
@@ -317,6 +317,129 @@ fn an_overlays_puts_commit_into_its_store() {
         let annots = store.lookup(page).unwrap().unwrap().as_array().unwrap();
         assert_eq!(annots[0].as_reference(), Some(note));
     }
+}
+
+/// The dictionary at a number is read whole by the triage: the object and its dictionary, a
+/// stream's among them; none where there's none, it's no dictionary, or the file damaged it;
+/// and why where it doesn't read for the caller's reason. A reference there isn't followed.
+#[test]
+fn the_dictionary_at_a_number_is_read_by_the_triage() {
+    let stream = Object::from(Stream::new(dict! { "Length" => 0 }, Vec::new()));
+    let base = BTreeMap::from([
+        (
+            id(1),
+            Object::from(dict! { "Type" => Object::name("Catalog") }),
+        ),
+        (id(2), stream.clone()),
+        (id(3), Object::from(3)),
+        (id(4), Object::from(id(1))),
+    ]);
+    let unreads = Unreads {
+        objects: &base,
+        unread: BTreeMap::from([
+            (id(5), Why::Damaged),
+            (id(6), Why::Locked),
+            (id(7), Why::Bounds),
+        ]),
+    };
+    let store = Overlay::new(&unreads, 7);
+    let (object, dict) = dict_at(&store, id(1)).unwrap().unwrap();
+    assert_eq!(
+        (object, dict.get(b"Type")),
+        (&base[&id(1)], Some(&Object::name("Catalog")))
+    );
+    let (object, dict) = dict_at(&store, id(2)).unwrap().unwrap();
+    assert_eq!(
+        (object, dict.get(b"Length")),
+        (&stream, Some(&Object::from(0)))
+    );
+    for none in [3, 4, 5, 8] {
+        assert_eq!(dict_at(&store, id(none)), Ok(None), "{none}");
+    }
+    for (at, why) in [(6, Why::Locked), (7, Why::Bounds)] {
+        let unreadable = dict_at(&store, id(at)).unwrap_err();
+        assert_eq!((unreadable.id, unreadable.why), (id(at), why));
+    }
+}
+
+/// A dictionary is copied out as its value is or names it, through a chain of references to the
+/// number at its end, a stream's with its data: none, a new one to change, for no value, one
+/// that's no dictionary, a reference to none, a loop or a damaged object; and why where the
+/// chain reaches an object that doesn't read for the caller's reason, or runs past `HOPS`.
+#[test]
+fn a_dictionary_is_copied_out_by_the_triage() {
+    let stream = Object::from(Stream::new(dict! { "Length" => 2 }, b"q\n".to_vec()));
+    let mut base = BTreeMap::from([
+        (id(1), Object::from(dict! { "F1" => Object::from(id(9)) })),
+        (id(2), Object::from(id(1))),
+        (id(3), stream.clone()),
+        (id(4), Object::from(4)),
+        (id(5), Object::from(id(6))),
+        (id(6), Object::from(id(5))),
+    ]);
+    // A chain of `HOPS` references to the dictionary from a reference to 100, and one of a
+    // reference more from a reference to 200.
+    let hops = limits::HOPS as u32;
+    for n in 0..hops - 2 {
+        base.insert(id(100 + n), Object::from(id(101 + n)));
+    }
+    base.insert(id(100 + hops - 2), Object::from(id(1)));
+    for n in 0..hops - 1 {
+        base.insert(id(200 + n), Object::from(id(201 + n)));
+    }
+    base.insert(id(200 + hops - 1), Object::from(id(1)));
+    let unreads = Unreads {
+        objects: &base,
+        unread: BTreeMap::from([
+            (id(7), Why::Damaged),
+            (id(8), Why::Locked),
+            (id(10), Why::Bounds),
+        ]),
+    };
+    let store = Overlay::new(&unreads, 300);
+
+    let chained = copied(&store, Some(&Object::from(id(2)))).unwrap();
+    assert_eq!(
+        (chained.at, chained.object.as_ref()),
+        (Some(id(1)), Some(&base[&id(1)]))
+    );
+    let far = copied(&store, Some(&Object::from(id(100)))).unwrap();
+    assert_eq!(far.at, Some(id(1)));
+    let streamed = copied(&store, Some(&Object::from(id(3)))).unwrap();
+    assert_eq!(
+        (streamed.at, streamed.object.as_ref()),
+        (Some(id(3)), Some(&stream))
+    );
+    assert_eq!(
+        streamed.dict().and_then(|dict| dict.get(b"Length")),
+        Some(&Object::from(2))
+    );
+    assert_eq!(streamed.into_dict(), dict! { "Length" => 2 });
+    let own = Object::from(dict! { "F2" => Object::from(id(9)) });
+    let direct = copied(&store, Some(&own)).unwrap();
+    assert_eq!((direct.at, direct.object.as_ref()), (None, Some(&own)));
+
+    let none = [
+        None,
+        Some(Object::from(4)),
+        Some(Object::from(id(4))),
+        Some(Object::from(id(5))),
+        Some(Object::from(id(7))),
+        Some(Object::from(id(11))),
+    ];
+    for value in &none {
+        let copy = copied(&store, value.as_ref()).unwrap();
+        assert_eq!(copy, Copied::default(), "{value:?}");
+        assert!(copy.dict().is_none());
+        assert_eq!(copy.into_dict(), Dict::new());
+    }
+
+    for (at, why) in [(8, Why::Locked), (10, Why::Bounds)] {
+        let unreadable = copied(&store, Some(&Object::from(id(at)))).unwrap_err();
+        assert_eq!((unreadable.id, unreadable.why), (id(at), why));
+    }
+    let past = copied(&store, Some(&Object::from(id(200)))).unwrap_err();
+    assert_eq!(past.why, Why::Capped);
 }
 
 /// The two `Debug`s print nothing of an object: an overlay its counts and next number, a view

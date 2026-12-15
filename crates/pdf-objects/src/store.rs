@@ -11,7 +11,7 @@
 //! what it limits it limits itself.
 //!
 //! [`Stored`] reads a store as a [`Resolve`], so a writer reads what it puts through every
-//! accessor ([`access`](crate::access)) a resolver has. [`Overlay`] is a store over any resolver,
+//! accessor ([`access`]) a resolver has. [`Overlay`] is a store over any resolver,
 //! its puts held beside it and never written into it: a writer's tests write into one, and a
 //! caller that wants a writer's puts all or none writes into one over its store
 //! (`Overlay::new(Stored::new(&store), largest)`, numbered past the largest number the store
@@ -51,8 +51,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use crate::object::{Object, ObjectId, Value};
-use crate::{DecodedStream, Resolve, Streams, Unreadable, Why};
+use crate::object::{Dict, Object, ObjectId, Value};
+use crate::{DecodedStream, Resolve, Streams, Triage, Unreadable, Why, access};
 
 /// Where a writer puts the objects it makes and the ones it changes, read back by number
 /// (the [module](self)'s doc says what it's for).
@@ -120,7 +120,7 @@ pub trait ObjectStore {
 
 /// A store read as a [`Resolve`]: each object as [`ObjectStore::lookup`] gives it. It's a
 /// reference, `Copy`, so a writer reads what's in its store through every reader and accessor
-/// ([`access`](crate::access)) that takes a resolver, between its puts.
+/// ([`access`]) that takes a resolver, between its puts.
 ///
 /// It's a view, not a blanket `Resolve` for every `&S`, which would be the second of two
 /// implementations for a store that's a resolver already.
@@ -171,6 +171,140 @@ impl<S: ?Sized> fmt::Debug for Stored<'_, S> {
     /// Nothing of its store, which holds a document's objects (the bounded-output rule).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stored").finish_non_exhaustive()
+    }
+}
+
+/// Object `id` of `store`, read whole, and the dictionary it is, or its stream's: the object a
+/// writer that targets number `id` (a page, a catalog) changes and puts back whole there. None
+/// where `store` holds no object at `id`, one that's no dictionary or stream, or one the file
+/// damaged ([`Why::Damaged`]), which the caller says in its own words (a number that holds no
+/// page, no catalog). It follows no reference: the number is the object's own.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_objects::store::{self, Overlay};
+/// use pdf_objects::{Object, ObjectId, dict};
+///
+/// let (page, seven) = (ObjectId::new(3, 0), ObjectId::new(7, 0));
+/// let file = BTreeMap::from([
+///     (page, Object::from(dict! { "Type" => Object::name("Page") })),
+///     (seven, Object::from(7)),
+/// ]);
+/// let store = Overlay::new(&file, 7);
+/// let (_, dict) = store::dict_at(&store, page).unwrap().unwrap();
+/// assert!(dict.has(b"Type"));
+/// assert_eq!(store::dict_at(&store, seven), Ok(None));
+/// ```
+///
+/// # Errors
+///
+/// [`Unreadable`] where object `id` doesn't read for the caller's reason
+/// ([`Unreadable::triage`]): past a limit or a cap, behind a password, through a filter not
+/// taken, or whose source didn't give its bytes, which is never read as none.
+pub fn dict_at<S: ObjectStore + ?Sized>(
+    store: &S,
+    id: ObjectId,
+) -> Result<Option<(&Object, &Dict)>, Unreadable> {
+    let object = match store.lookup(id) {
+        Ok(object) => object,
+        Err(unreadable) => match unreadable.triage() {
+            Triage::Damaged(_) => None,
+            Triage::Limit(unreadable) | Triage::Propagate(unreadable) => return Err(unreadable),
+        },
+    };
+    Ok(object.and_then(|object| Some((object, object.as_dict()?))))
+}
+
+/// The dictionary `value` is, or that a chain of references from it names in `store`, copied
+/// out to change, with the number of the object it's in where a reference reached it
+/// ([`Copied`]). The chain is followed as ISO 32000-2 reads a value (7.3.10), through
+/// [`HOPS`](crate::limits::HOPS) references at most ([`access::follow`]), each object on it read
+/// by the read triage ([`Unreadable::triage`]). There's none for anything else: no value, one
+/// that's no dictionary, a reference to none, a loop of references, or one that ends at an
+/// object the file damaged; [`Copied::into_dict`] gives a new dictionary for it.
+///
+/// A writer that changes a dictionary a reference names puts the object back at its number, or
+/// sets the copy in the object that held the value, as its own, so a dictionary other objects
+/// name is never changed.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_objects::store::{self, Overlay};
+/// use pdf_objects::{Object, ObjectId, dict};
+///
+/// let (fonts, chained) = (ObjectId::new(5, 0), ObjectId::new(6, 0));
+/// let file = BTreeMap::from([
+///     (fonts, Object::from(dict! { "F1" => Object::reference(9) })),
+///     (chained, Object::from(fonts)),
+/// ]);
+/// let store = Overlay::new(&file, 9);
+///
+/// // Through a chain of references, the number at its end.
+/// let copied = store::copied(&store, Some(&Object::from(chained))).unwrap();
+/// assert_eq!(copied.at, Some(fonts));
+/// assert!(copied.dict().unwrap().has(b"F1"));
+/// // A dictionary of its own, and none, a new one to change.
+/// let own = Object::from(dict! { "F2" => Object::reference(9) });
+/// assert_eq!(store::copied(&store, Some(&own)).unwrap().at, None);
+/// assert!(store::copied(&store, None).unwrap().into_dict().is_empty());
+/// ```
+///
+/// # Errors
+///
+/// [`Unreadable`] where the chain reaches an object that doesn't read for the caller's reason
+/// ([`Unreadable::triage`]), or runs past [`HOPS`](crate::limits::HOPS) references
+/// ([`Why::Capped`]), which is never read as none.
+pub fn copied<S: ObjectStore + ?Sized>(
+    store: &S,
+    value: Option<&Object>,
+) -> Result<Copied, Unreadable> {
+    let Some(value) = value else {
+        return Ok(Copied::default());
+    };
+    let reached = access::follow(Stored::new(store), value)?;
+    Ok(
+        match reached.filter(|reached| reached.object.as_dict().is_some()) {
+            Some(reached) => Copied {
+                at: reached.owner,
+                object: Some(reached.object.clone()),
+            },
+            None => Copied::default(),
+        },
+    )
+}
+
+/// A dictionary copied out of a store to change ([`copied`]): the object it is, or whose
+/// stream's dictionary it is, a copy, whole, and that object's number where a chain of
+/// references reached it, at which a writer puts it back changed.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Copied {
+    /// The number of the object the dictionary is in, the last of the chain of references that
+    /// reached it: none where the value is the dictionary itself, or there's none.
+    pub at: Option<ObjectId>,
+    /// The object that is the dictionary, or the stream whose dictionary it is, a copy, its data
+    /// and all: none where the value is or names no dictionary.
+    pub object: Option<Object>,
+}
+
+impl Copied {
+    /// The dictionary: none where the value is or names none.
+    #[must_use]
+    pub fn dict(&self) -> Option<&Dict> {
+        self.object.as_ref()?.as_dict()
+    }
+
+    /// The dictionary, to change and set as the own of the object that held the value, or a new
+    /// one where the value is or names none.
+    #[must_use]
+    pub fn into_dict(self) -> Dict {
+        match self.object.map(Object::into_value) {
+            Some(Value::Dict(dict)) => dict,
+            Some(Value::Stream(stream)) => stream.dict,
+            _ => Dict::new(),
+        }
     }
 }
 
