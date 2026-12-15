@@ -10,6 +10,14 @@ on:
 permissions:
   contents: read
 
+# A pull request's run is cancelled when a newer push to it starts one:
+# its newest commit is the one checked to the end. Every other run, a push
+# to main's among them, is a group of its own, never cancelled or held back
+# by another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
