@@ -285,29 +285,42 @@ test:
     cargo nextest run --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing
     cargo test --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing --doc
 
-# qpdf, the tests' oracle: its official Linux x86_64 zip at 12.4.2, at a
-# pinned SHA-256 (from the release's qpdf-12.4.2.sha256), kept in target/.
+# qpdf, the tests' oracle: its official Linux x86_64 zip at 12.4.2, kept in
+# target/ beside what it unpacks to (nothing is done where that's there),
+# and held to its pinned SHA-256 (from the release's qpdf-12.4.2.sha256)
+# each time it's unpacked, so a zip kept from an earlier run or restored
+# from a cache is checked before it's used: one that isn't it fails, never
+# unpacked or fetched over (delete it to fetch it again). A download is
+# written beside the zip and renamed to it once its SHA-256 holds.
 _qpdf:
     #!/usr/bin/env bash
     set -euo pipefail
     version=12.4.2
+    sha256=db367d897829f22c4198ce1094143c9d467bd6ee7dfabc44ba6f02056b24f8b1
     if [ "$(rustc -vV | sed -n 's/^host: //p')" != x86_64-unknown-linux-gnu ]; then
         echo "qpdf $version is fetched for Linux x86_64 only: name another in PDF_LINT_QPDF" >&2
         exit 2
     fi
     dir=$PWD/target/qpdf-$version
-    if [ ! -x "$dir/bin/qpdf" ]; then
-        zip=qpdf-$version-bin-linux-x86_64.zip
-        work=$(mktemp -d)
-        trap 'rm -rf "$work"' EXIT
-        curl -fsSL --retry 3 -o "$work/$zip" \
-            "https://github.com/qpdf/qpdf/releases/download/v$version/$zip"
-        echo "db367d897829f22c4198ce1094143c9d467bd6ee7dfabc44ba6f02056b24f8b1  $work/$zip" \
-            | sha256sum --check --quiet
-        rm -rf "$dir"
-        mkdir -p "$dir"
-        unzip -q "$work/$zip" -d "$dir"
+    zip=$PWD/target/qpdf-$version-bin-linux-x86_64.zip
+    if [ -x "$dir/bin/qpdf" ]; then exit 0; fi
+    if [ ! -f "$zip" ]; then
+        mkdir -p "${zip%/*}"
+        part=$(mktemp "$zip.XXXXXX")
+        trap 'rm -f "$part"' EXIT
+        curl -fsSL --retry 3 -o "$part" \
+            "https://github.com/qpdf/qpdf/releases/download/v$version/${zip##*/}"
+        echo "$sha256  $part" | sha256sum --check --quiet
+        mv "$part" "$zip"
     fi
+    if ! echo "$sha256  $zip" | sha256sum --check --quiet --status; then
+        echo "$zip isn't qpdf $version's release zip (its SHA-256 isn't $sha256):" \
+            "delete it to fetch it again" >&2
+        exit 1
+    fi
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    unzip -q "$zip" -d "$dir"
 
 # The tests of qpdf as the tests run it, pdf-fixtures'; then the tests that
 # set the reader, and what the writer writes, beside qpdf, pdf-structure's,
