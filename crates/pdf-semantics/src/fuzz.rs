@@ -1811,6 +1811,9 @@ pub fn fixtures() -> Vec<Vec<u8>> {
          [8 0 R] \
          << /Type /Pages /Kids [] /Count 0 >> \
          << /Type /Filespec /F (a) >>",
+        // A root whose `/Count` can't count a page more.
+        "<< /Root 2 0 R >> << /Pages 3 0 R >> \
+         << /Type /Pages /Kids [] /Count 9223372036854775807 >>",
         // A page tree that's well formed, what it inherits at every level.
         "<< /Root 2 0 R >> << /Type /Catalog /Pages 3 0 R >> \
          << /Type /Pages /Kids [4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] /Resources 8 0 R >> \
