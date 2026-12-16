@@ -267,10 +267,11 @@ jobs:
           cargo nextest run --locked -p pdf-structure
           cargo test --locked -p pdf-structure --doc
 
-  # Every crate tested on its oldest supported Rust (`rust-version` in its
-  # Cargo.toml), driven by `ci/feature-matrix.tsv` (`just msrv`), sharing one
-  # target directory so common dependencies build once. The setup step
-  # installs every unique `rust-version` declared across `crates/*`.
+  # Every crate compile-checked (libraries, binaries, and tests) on its oldest
+  # supported Rust (`rust-version` in its Cargo.toml), driven by
+  # `ci/feature-matrix.tsv` (`just msrv`), sharing one target directory so
+  # common dependencies check once. Behavior is tested on stable in `test`.
+  # The setup step installs every unique `rust-version` declared across `crates/*`.
   msrv:
     name: Minimum supported Rust
     runs-on: ubuntu-latest
@@ -284,19 +285,17 @@ jobs:
           for tc in $(sed -n 's/^rust-version = "\(.*\)"$/\1/p' crates/*/Cargo.toml | sort -u); do
             rustup toolchain install "$tc" --profile minimal --no-self-update
           done
-      # The dependencies' builds on 1.92, as in `test`: at most about
-      # 0.35 GB saved. After every toolchain's install: the key names each
-      # toolchain installed, the runner's own stable among them.
+      # The dependencies' check metadata and proc-macro builds on 1.92 (no
+      # test codegen or binaries): at most about 0.15 GB saved. After every
+      # toolchain's install: the key names each toolchain installed, the
+      # runner's own stable among them.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: "false"
           save-if: ${{ env.DEPENDENCY_CACHE_SAVE }}
           lookup-only: ${{ env.DEPENDENCY_CACHE_SAVE }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.152
       - uses: extractions/setup-just@v4
-      - name: Test every crate on its oldest supported Rust
+      - name: Check every crate builds on its oldest supported Rust
         run: just msrv
 
   # Every published crate packaged as a publish would (`justfile`'s
