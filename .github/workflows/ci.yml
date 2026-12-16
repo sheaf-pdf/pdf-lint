@@ -303,10 +303,14 @@ jobs:
       - name: pdf-lint
         run: just lint-msrv
 
-  # Every published crate packaged as a publish would, each in an isolated
-  # target directory and CARGO_HOME (`justfile`'s `_package`), checking that
-  # the package builds against crates.io (and any unpublished alpha crates of
-  # the family beside it) and holds only its allowed files and no benchmarks.
+  # Every published crate packaged as a publish would (`justfile`'s
+  # `package`): crates whose published version satisfies their dependents
+  # (`package_alone`, today pdf-tokenizer) are verified alone so dependents
+  # resolve against crates.io, and the remaining published crates
+  # (`package_together`) are verified in one shared fresh target directory
+  # and CARGO_HOME so each crate and dependency builds once rather than up
+  # to nineteen times. Every crate is checked for its allowed files and no
+  # benchmarks in its packaged manifest.
   package:
     name: Published packages
     runs-on: ubuntu-latest
@@ -316,44 +320,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v4
-      - name: pdf-tokenizer
-        run: just tokenizer-package
-      - name: pdf-objects
-        run: just objects-package
-      - name: pdf-filters
-        run: just filters-package
-      - name: pdf-crypt
-        run: just crypt-package
-      - name: cff-font
-        run: just cff-font-package
-      - name: pdf-color
-        run: just color-package
-      - name: pdf-images
-        run: just images-package
-      - name: pdf-structure
-        run: just structure-package
-      - name: pdf-content-streams
-        run: just content-streams-package
-      - name: pdf-semantics
-        run: just semantics-package
-      - name: pdf-fonts
-        run: just fonts-package
-      - name: pdf-gfx
-        run: just gfx-package
-      - name: pdf-annots
-        run: just annots-package
-      - name: pdf-forms
-        run: just forms-package
-      - name: pdf-raster
-        run: just raster-package
-      - name: pdf-linearize
-        run: just linearize-package
-      - name: pdfs
-        run: just pdfs-package
-      - name: pdf-arlington
-        run: just arlington-package
-      - name: pdf-lint
-        run: just lint-package
+      - name: Package and verify every published crate
+        run: just package
 
   # Each published crate's public API checked against its version on crates.io.
   # cargo-semver-checks comes as a prebuilt binary at a pinned version beside
