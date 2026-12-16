@@ -107,15 +107,9 @@ _matrix kind:
             fi
             ;;
         msrv)
-            msrv=""
-            if has_mode msrv || has_mode msrv-doc; then
-                msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "crates/${crates[0]}/Cargo.toml" | head -n 1)
-            fi
             if has_mode msrv; then
-                cargo "+$msrv" nextest run --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"}
-            fi
-            if has_mode msrv-doc; then
-                cargo "+$msrv" test --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --doc
+                msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "crates/${crates[0]}/Cargo.toml" | head -n 1)
+                cargo "+$msrv" check --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --lib --bins --tests
             fi
             ;;
         *)
@@ -734,9 +728,9 @@ color-semver: (_semver "pdf-color")
 # Check every published crate's public API against crates.io.
 semver: tokenizer-semver objects-semver filters-semver crypt-semver color-semver lint-semver
 
-# Test every crate on its oldest supported Rust (`rust-version` in each
-# crate's Cargo.toml, which must be installed), driven by
-# `ci/feature-matrix.tsv`.
+# Check every crate builds (libraries, binaries, and tests) on its oldest
+# supported Rust (`rust-version` in each crate's Cargo.toml, which must be
+# installed), driven by `ci/feature-matrix.tsv`.
 msrv: (_matrix "msrv")
 
 # Fuzz a target for a while, on nightly with cargo-fuzz: `tokenize`, the

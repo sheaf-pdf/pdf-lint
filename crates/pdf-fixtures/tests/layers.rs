@@ -570,7 +570,6 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
         "doctest",
         "doc",
         "msrv",
-        "msrv-doc",
     ];
     let mut seen: BTreeSet<(String, BTreeSet<String>, String)> = BTreeSet::new();
     let mut msrv_crates: BTreeSet<String> = BTreeSet::new();
@@ -662,7 +661,7 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
             "ci/feature-matrix.tsv:{line_no}: multiple clippy modes in one row"
         );
 
-        let has_msrv = modes.iter().any(|m| m.starts_with("msrv"));
+        let has_msrv = modes.contains(&"msrv");
         if has_msrv {
             let versions: BTreeSet<Option<&str>> = crates
                 .iter()
