@@ -359,3 +359,385 @@ fn each_crate_takes_the_workspaces_lints() {
         assert_eq!(own, None, "{name}: a table of lints of its own");
     }
 }
+
+/// Resolved workspace feature sets: active workspace crates and each
+/// crate's enabled non-`"default"` feature names.
+fn resolve_workspace_features(
+    packages: &BTreeMap<String, &Value>,
+    roots: &[&str],
+    no_default: bool,
+    all_features: bool,
+    features: &[&str],
+    include_dev: bool,
+) -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
+    let mut enabled: BTreeMap<String, BTreeSet<String>> = packages
+        .keys()
+        .map(|name| (name.clone(), BTreeSet::new()))
+        .collect();
+    let mut queue: Vec<(String, String)> = Vec::new();
+    let mut active: BTreeSet<String> = BTreeSet::new();
+    let mut crate_queue: Vec<String> = Vec::new();
+
+    for &root in roots {
+        let pkg = packages[root];
+        let feats = pkg["features"].as_object().unwrap();
+        crate_queue.push(root.to_string());
+        if all_features {
+            for feat in feats.keys() {
+                queue.push((root.to_string(), feat.clone()));
+            }
+        } else {
+            if !no_default && feats.contains_key("default") {
+                queue.push((root.to_string(), "default".to_string()));
+            }
+            for &feat in features {
+                queue.push((root.to_string(), feat.to_string()));
+            }
+        }
+    }
+
+    let activate_dep = |dep: &Value,
+                        packages: &BTreeMap<String, &Value>,
+                        crate_queue: &mut Vec<String>,
+                        queue: &mut Vec<(String, String)>| {
+        let dn = dep["name"].as_str().unwrap();
+        if !packages.contains_key(dn) {
+            return;
+        }
+        crate_queue.push(dn.to_string());
+        if dep["uses_default_features"].as_bool().unwrap()
+            && packages[dn]["features"]
+                .as_object()
+                .unwrap()
+                .contains_key("default")
+        {
+            queue.push((dn.to_string(), "default".to_string()));
+        }
+        for df in dep["features"].as_array().unwrap() {
+            queue.push((dn.to_string(), df.as_str().unwrap().to_string()));
+        }
+    };
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        while let Some(c) = crate_queue.pop() {
+            if !active.insert(c.clone()) {
+                continue;
+            }
+            changed = true;
+            let is_root = roots.contains(&c.as_str());
+            for dep in packages[&c]["dependencies"].as_array().unwrap() {
+                let kind = dep["kind"].as_str();
+                if kind == Some("build") {
+                    continue;
+                }
+                if kind == Some("dev") && !(include_dev && is_root) {
+                    continue;
+                }
+                if dep["optional"].as_bool().unwrap() {
+                    continue;
+                }
+                activate_dep(dep, packages, &mut crate_queue, &mut queue);
+            }
+        }
+        while let Some((c, f)) = queue.pop() {
+            if !enabled.get_mut(&c).unwrap().insert(f.clone()) {
+                continue;
+            }
+            changed = true;
+            if !active.contains(&c) {
+                crate_queue.push(c.clone());
+            }
+            let Some(rhs_list) = packages[&c]["features"]
+                .as_object()
+                .unwrap()
+                .get(&f)
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            let deps = packages[&c]["dependencies"].as_array().unwrap();
+            for rhs in rhs_list.iter().filter_map(Value::as_str) {
+                if let Some(dep_name) = rhs.strip_prefix("dep:") {
+                    for dep in deps {
+                        let key = dep["rename"]
+                            .as_str()
+                            .unwrap_or_else(|| dep["name"].as_str().unwrap());
+                        if key == dep_name {
+                            activate_dep(dep, packages, &mut crate_queue, &mut queue);
+                        }
+                    }
+                } else if let Some((lhs, rfeat)) = rhs.split_once('/') {
+                    let (dep_key, weak) = match lhs.strip_suffix('?') {
+                        Some(k) => (k, true),
+                        None => (lhs, false),
+                    };
+                    for dep in deps {
+                        let key = dep["rename"]
+                            .as_str()
+                            .unwrap_or_else(|| dep["name"].as_str().unwrap());
+                        if key != dep_key {
+                            continue;
+                        }
+                        let dn = dep["name"].as_str().unwrap();
+                        if !packages.contains_key(dn) {
+                            continue;
+                        }
+                        if !weak {
+                            activate_dep(dep, packages, &mut crate_queue, &mut queue);
+                            queue.push((dn.to_string(), rfeat.to_string()));
+                        } else if active.contains(dn) {
+                            queue.push((dn.to_string(), rfeat.to_string()));
+                        }
+                    }
+                } else if packages[&c]["features"]
+                    .as_object()
+                    .unwrap()
+                    .contains_key(rhs)
+                {
+                    queue.push((c.clone(), rhs.to_string()));
+                }
+            }
+        }
+        // Re-check weak dependency feature edges after newly activated crates.
+        for c in active.iter().cloned().collect::<Vec<_>>() {
+            let deps = packages[&c]["dependencies"].as_array().unwrap();
+            let feats = packages[&c]["features"].as_object().unwrap();
+            for f in enabled[&c].iter().cloned().collect::<Vec<_>>() {
+                let Some(rhs_list) = feats.get(&f).and_then(Value::as_array) else {
+                    continue;
+                };
+                for rhs in rhs_list.iter().filter_map(Value::as_str) {
+                    let Some((dep_key, rfeat)) = rhs.split_once("?/") else {
+                        continue;
+                    };
+                    for dep in deps {
+                        let key = dep["rename"]
+                            .as_str()
+                            .unwrap_or_else(|| dep["name"].as_str().unwrap());
+                        let dn = dep["name"].as_str().unwrap();
+                        if key == dep_key
+                            && packages.contains_key(dn)
+                            && active.contains(dn)
+                            && !enabled[dn].contains(rfeat)
+                        {
+                            queue.push((dn.to_string(), rfeat.to_string()));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for set in enabled.values_mut() {
+        set.remove("default");
+    }
+    (active, enabled)
+}
+
+/// `ci/feature-matrix.tsv` is valid against `cargo metadata`: every crate
+/// and feature exists, no effective `(crate, feature_set, mode)` row is
+/// duplicated, every batched `msrv` row shares one `rust-version`, every
+/// multi-crate batch has identical transitive workspace feature closures
+/// batched vs. alone (both with and without dev-dependencies), and every
+/// published crate (plus `pdf-linearize-lopdf`) is covered by `msrv`.
+#[test]
+fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
+    let metadata = metadata();
+    let packages = packages(&metadata);
+    let raw = std::fs::read_to_string(root().join("ci/feature-matrix.tsv")).unwrap();
+    let mut lines = raw
+        .replace("\r\n", "\n")
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| (idx + 1, line.to_string()))
+        .filter(|(_, line)| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.starts_with('#')
+        })
+        .collect::<Vec<_>>();
+    assert!(!lines.is_empty(), "ci/feature-matrix.tsv is empty");
+    let (_, header) = lines.remove(0);
+    assert_eq!(header, "crates\tfeatures\tmodes");
+
+    const VALID_MODES: &[&str] = &[
+        "clippy",
+        "clippy-all",
+        "clippy-lib",
+        "test",
+        "doctest",
+        "doc",
+        "msrv",
+        "msrv-doc",
+    ];
+    let mut seen: BTreeSet<(String, BTreeSet<String>, String)> = BTreeSet::new();
+    let mut msrv_crates: BTreeSet<String> = BTreeSet::new();
+
+    for (line_no, line) in lines {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [crates_col, features_col, modes_col] = cols[..] else {
+            panic!("ci/feature-matrix.tsv:{line_no}: expected 3 tab-separated columns: {line:?}");
+        };
+        let crates: Vec<&str> = crates_col.split(',').collect();
+        let unique_crates: BTreeSet<&str> = crates.iter().copied().collect();
+        assert_eq!(
+            crates.len(),
+            unique_crates.len(),
+            "ci/feature-matrix.tsv:{line_no}: duplicate crate in row: {crates:?}"
+        );
+        for &c in &crates {
+            assert!(
+                packages.contains_key(c),
+                "ci/feature-matrix.tsv:{line_no}: unknown workspace crate `{c}`"
+            );
+        }
+
+        let mut no_default = false;
+        let mut all_features = false;
+        let mut features: Vec<&str> = Vec::new();
+        if features_col != "-" {
+            let tokens: Vec<&str> = features_col.split_whitespace().collect();
+            let mut i = 0;
+            while i < tokens.len() {
+                match tokens[i] {
+                    "--no-default-features" => {
+                        assert!(
+                            !no_default,
+                            "line {line_no}: repeated --no-default-features"
+                        );
+                        no_default = true;
+                        i += 1;
+                    }
+                    "--all-features" => {
+                        assert!(!all_features, "line {line_no}: repeated --all-features");
+                        all_features = true;
+                        i += 1;
+                    }
+                    "--features" => {
+                        let list = tokens
+                            .get(i + 1)
+                            .unwrap_or_else(|| panic!("line {line_no}: --features lacks argument"));
+                        features.extend(list.split(','));
+                        i += 2;
+                    }
+                    other => panic!("ci/feature-matrix.tsv:{line_no}: unknown flag `{other}`"),
+                }
+            }
+        }
+        assert!(
+            !(all_features && (no_default || !features.is_empty())),
+            "ci/feature-matrix.tsv:{line_no}: --all-features cannot combine with other flags"
+        );
+        for &c in &crates {
+            let defined = packages[c]["features"].as_object().unwrap();
+            for &f in &features {
+                assert!(
+                    defined.contains_key(f),
+                    "ci/feature-matrix.tsv:{line_no}: `{c}` has no feature `{f}`"
+                );
+            }
+        }
+
+        let modes: Vec<&str> = modes_col.split(',').collect();
+        let unique_modes: BTreeSet<&str> = modes.iter().copied().collect();
+        assert_eq!(
+            modes.len(),
+            unique_modes.len(),
+            "ci/feature-matrix.tsv:{line_no}: duplicate mode: {modes:?}"
+        );
+        let mut clippy_modes = 0;
+        for &m in &modes {
+            assert!(
+                VALID_MODES.contains(&m),
+                "ci/feature-matrix.tsv:{line_no}: unknown mode `{m}`"
+            );
+            if m.starts_with("clippy") {
+                clippy_modes += 1;
+            }
+        }
+        assert!(
+            clippy_modes <= 1,
+            "ci/feature-matrix.tsv:{line_no}: multiple clippy modes in one row"
+        );
+
+        let has_msrv = modes.iter().any(|m| m.starts_with("msrv"));
+        if has_msrv {
+            let versions: BTreeSet<Option<&str>> = crates
+                .iter()
+                .map(|c| packages[*c]["rust_version"].as_str())
+                .collect();
+            assert_eq!(
+                versions.len(),
+                1,
+                "ci/feature-matrix.tsv:{line_no}: batched msrv crates disagree on rust-version: {versions:?}"
+            );
+            for &c in &crates {
+                msrv_crates.insert(c.to_string());
+            }
+        }
+
+        // Reject duplicate (crate, effective_feature_set, mode_family).
+        for &c in &crates {
+            let (_, alone_en) = resolve_workspace_features(
+                &packages,
+                &[c],
+                no_default,
+                all_features,
+                &features,
+                false,
+            );
+            let eff = alone_en[c].clone();
+            for &m in &modes {
+                let family = if m.starts_with("clippy") { "clippy" } else { m };
+                assert!(
+                    seen.insert((c.to_string(), eff.clone(), family.to_string())),
+                    "ci/feature-matrix.tsv:{line_no}: duplicate ({c}, {eff:?}, {family})"
+                );
+            }
+        }
+
+        // Verify every multi-crate batch is strictly transitive-feature-disjoint.
+        if crates.len() > 1 {
+            for include_dev in [false, true] {
+                let (_, tog_en) = resolve_workspace_features(
+                    &packages,
+                    &crates,
+                    no_default,
+                    all_features,
+                    &features,
+                    include_dev,
+                );
+                for &c in &crates {
+                    let (alone_act, alone_en) = resolve_workspace_features(
+                        &packages,
+                        &[c],
+                        no_default,
+                        all_features,
+                        &features,
+                        include_dev,
+                    );
+                    for dep in alone_act {
+                        assert_eq!(
+                            tog_en[&dep], alone_en[&dep],
+                            "ci/feature-matrix.tsv:{line_no}: batching {crates:?} ({features_col}, include_dev={include_dev}) changes `{dep}` features for `{c}`"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let expected_msrv: BTreeSet<String> = packages
+        .iter()
+        .filter(|(name, pkg)| {
+            pkg["publish"] != Value::Array(Vec::new()) || name.as_str() == "pdf-linearize-lopdf"
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert_eq!(
+        msrv_crates, expected_msrv,
+        "msrv rows in ci/feature-matrix.tsv must cover every published crate plus pdf-linearize-lopdf"
+    );
+}
