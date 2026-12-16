@@ -10,8 +10,8 @@
 # (`CARGO_INCREMENTAL=1 just test-unit -p pdf-objects` keeps it). The dev
 # profile's debug info is line tables alone (Cargo.toml's `[profile.dev]`,
 # and fuzz/Cargo.toml's); `_package-run`'s verification builds of packaged
-# crates (which take no workspace profile) set `CARGO_PROFILE_DEV_DEBUG=0`
-# unless set by the caller.
+# crates (which take no workspace profile) and `fuzz-seeds`'s seed-writer
+# builds set `CARGO_PROFILE_DEV_DEBUG=0` unless set by the caller.
 export CARGO_INCREMENTAL := env("CARGO_INCREMENTAL", "0")
 
 # The nightly the fuzz targets build on: `nightly`, or the toolchain
@@ -802,129 +802,129 @@ msrv: (_matrix "msrv")
 # `predefined-cmaps`, Adobe's predefined CMaps from pdf-fonts' bundle,
 # which `fonts` and `gfx` reach (`just fuzz gfx 300 predefined-cmaps`), and which
 # pdf-lint's binary, as `check` builds it, is without.
+# Target metadata (dicts, extra libFuzzer flags, seed generators, buckets)
+# lives in `ci/fuzz-targets.tsv` (validated by `crates/pdf-fixtures/tests/layers.rs`),
+# and `fuzz/Cargo.toml` gates each crate behind `target-<name>` so building one
+# target compiles only its own dependency closure.
+# Note on `pdfs`: its minimized corpus (~4.6k inputs) takes ~5–6 min to replay
+# single-threaded, so `just fuzz pdfs 300` spends its budget replaying; pass
+# >600 s for sustained local mutation, or use `just fuzz-pr 30 pdfs` for
+# parallel corpus replay followed by bounded live mutation.
 # cargo-fuzz otherwise builds for the target it was itself built for,
 # which may be musl, where the sanitizer can't run.
 fuzz target="tokenize" seconds="60" features="":
     #!/usr/bin/env bash
     set -euo pipefail
-    host=$(rustc -vV | sed -n 's/^host: //p')
-    built=()
-    if [ -n "{{ features }}" ]; then built=(--features "{{ features }}"); fi
-    case "{{ target }}" in
-    tokenize)
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" tokenize -- -dict=fuzz/pdf.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    filters)
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" filters -- -max_total_time={{ seconds }} -timeout=10
-        ;;
-    crypt)
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" crypt -- -max_total_time={{ seconds }} -timeout=10 -len_control=0
-        ;;
-    cff)
-        CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/cff" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/cff
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" cff fuzz/corpus/cff fuzz/seeds/cff -- -dict=fuzz/cff.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    charstrings)
-        CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/charstrings" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/charstrings
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" charstrings fuzz/corpus/charstrings fuzz/seeds/charstrings -- -dict=fuzz/charstrings.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    subset)
-        CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/subset" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/subset
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" subset fuzz/corpus/subset fuzz/seeds/subset -- -dict=fuzz/charstrings.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    objects)
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" objects -- -dict=fuzz/pdf.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    structure)
-        PDF_LINT_FUZZ_SEEDS="$PWD/fuzz/seeds/check" cargo test --locked -q -p pdf-lint --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/structure
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" structure fuzz/corpus/structure fuzz/seeds/check -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    write)
-        PDF_LINT_FUZZ_SEEDS="$PWD/fuzz/seeds/write" cargo test --locked -q -p pdf-lint --lib fuzz::tests::the_write_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/write
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" write fuzz/corpus/write fuzz/seeds/write -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    content)
-        PDF_CONTENT_STREAMS_FUZZ_SEEDS="$PWD/fuzz/seeds/content" cargo test --locked -q -p pdf-content-streams --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/content
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" content fuzz/corpus/content fuzz/seeds/content -- -dict=fuzz/content.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    semantics)
-        PDF_SEMANTICS_FUZZ_SEEDS="$PWD/fuzz/seeds/semantics" cargo test --locked -q -p pdf-semantics --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/semantics
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" semantics fuzz/corpus/semantics fuzz/seeds/semantics -- -dict=fuzz/semantics.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    color)
-        PDF_COLOR_FUZZ_SEEDS="$PWD/fuzz/seeds/color" cargo test --locked -q -p pdf-color --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/color
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" color fuzz/corpus/color fuzz/seeds/color -- -dict=fuzz/color.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    images)
-        PDF_IMAGES_FUZZ_SEEDS="$PWD/fuzz/seeds/images" cargo test --locked -q -p pdf-images --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/images
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" images fuzz/corpus/images fuzz/seeds/images -- -dict=fuzz/images.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    fonts)
-        PDF_FONTS_FUZZ_SEEDS="$PWD/fuzz/seeds/fonts" cargo test --locked -q -p pdf-fonts --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/fonts
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" fonts fuzz/corpus/fonts fuzz/seeds/fonts -- -dict=fuzz/fonts.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    embed)
-        PDF_FONTS_FUZZ_SEEDS="$PWD/fuzz/seeds/embed" cargo test --locked -q -p pdf-fonts --features embed --lib fuzz::tests::the_embed_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/embed
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" embed fuzz/corpus/embed fuzz/seeds/embed -- -dict=fuzz/embed.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    gfx)
-        PDF_GFX_FUZZ_SEEDS="$PWD/fuzz/seeds/gfx" cargo test --locked -q -p pdf-gfx --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/gfx
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" gfx fuzz/corpus/gfx fuzz/seeds/gfx -- -dict=fuzz/gfx.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    annots)
-        PDF_ANNOTS_FUZZ_SEEDS="$PWD/fuzz/seeds/annots" cargo test --locked -q -p pdf-annots --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/annots
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" annots fuzz/corpus/annots fuzz/seeds/annots -- -dict=fuzz/annots.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    forms)
-        PDF_FORMS_FUZZ_SEEDS="$PWD/fuzz/seeds/forms" cargo test --locked -q -p pdf-forms --features embed --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/forms
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" forms fuzz/corpus/forms fuzz/seeds/forms -- -dict=fuzz/forms.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    raster)
-        PDF_RASTER_FUZZ_SEEDS="$PWD/fuzz/seeds/raster" cargo test --locked -q -p pdf-raster --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/raster
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" raster fuzz/corpus/raster fuzz/seeds/raster -- -dict=fuzz/raster.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    linearize)
-        PDF_LINEARIZE_FUZZ_SEEDS="$PWD/fuzz/seeds/linearize" cargo test --locked -q -p pdf-linearize --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/linearize
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" linearize fuzz/corpus/linearize fuzz/seeds/linearize -- -dict=fuzz/linearize.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    pdfs)
-        PDFS_FUZZ_SEEDS="$PWD/fuzz/seeds/pdfs" cargo test --locked -q -p pdfs --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/pdfs
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" pdfs fuzz/corpus/pdfs fuzz/seeds/pdfs -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    arlington)
-        PDF_ARLINGTON_FUZZ_SEEDS="$PWD/fuzz/seeds/arlington" cargo test --locked -q -p pdf-arlington --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/arlington
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" arlington fuzz/corpus/arlington fuzz/seeds/arlington -- -dict=fuzz/arlington.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    check)
-        PDF_LINT_FUZZ_SEEDS="$PWD/fuzz/seeds/check" cargo test --locked -q -p pdf-lint --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
-        mkdir -p fuzz/corpus/check
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" check fuzz/corpus/check fuzz/seeds/check -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
-        ;;
-    *)
-        echo "just fuzz: tokenize, filters, crypt, cff, charstrings, subset, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
+    target="{{ target }}"
+    features="{{ features }}"
+    row=$(awk -F'\t' -v t="$target" '!/^#/ && $1 == t { print; exit }' ci/fuzz-targets.tsv)
+    if [ -z "$row" ]; then
+        names=$(awk -F'\t' '!/^#/ && NR > 1 && $1 != "target" && NF { printf "%s%s", (n++ ? ", " : ""), $1 }' ci/fuzz-targets.tsv)
+        echo "just fuzz: unknown target \`$target\` ($names)" >&2
         exit 2
-        ;;
-    esac
+    fi
+    IFS=$'\t' read -r _t _group _crates _extra_feats dict extra_args _sc _sf _st _se seed_dir <<< "$row"
+    "{{ just_executable() }}" fuzz-seeds "$target"
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    feat_list="target-$target"
+    if [ -n "$features" ]; then feat_list="$feat_list,$features"; fi
+    corpora=()
+    if [ "$seed_dir" != "-" ]; then
+        mkdir -p "fuzz/corpus/$target"
+        corpora=("fuzz/corpus/$target" "$seed_dir")
+    fi
+    libfuzzer_args=()
+    if [ "$dict" != "-" ]; then libfuzzer_args+=("-dict=$dict"); fi
+    if [ "$extra_args" != "-" ]; then
+        read -ra extra <<< "$extra_args"
+        libfuzzer_args+=("${extra[@]}")
+    fi
+    libfuzzer_args+=("-max_total_time={{ seconds }}" "-timeout=10")
+    cargo +{{ fuzz_toolchain }} fuzz run --target "$host" --no-default-features --features "$feat_list" "$target" "${corpora[@]}" -- "${libfuzzer_args[@]}"
+
+# Batch-generate fuzz seed directories for one or more targets in one Cargo
+# pass with `CARGO_PROFILE_DEV_DEBUG=0` (driven by `ci/fuzz-targets.tsv`).
+fuzz-seeds +targets:
+    python3 ci/fuzz-seeds.py {{ targets }}
+
+# PR/push fuzz runner: batch-generates seeds once, builds all requested targets
+# per feature flavor in one parallel `cargo fuzz build` call, replays 100% of
+# each target's corpus and seeds across CPU cores under ASan (`-runs=0`), and
+# then runs `seconds` of live mutation in a scratch dir (leaving `fuzz/corpus`
+# untouched). Accepts `target` or `target:features` specs, e.g.
+# `just fuzz-pr 30 forms raster pdfs` or `just fuzz-pr 30 content:simd`.
+fuzz-pr seconds +specs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    read -ra specs <<< "{{ specs }}"
+    "{{ just_executable() }}" fuzz-seeds "${specs[@]}"
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    # Group specs by feature flavor (preserving order) so each flavor builds
+    # all its targets in one parallel `cargo fuzz build` invocation.
+    declare -a flavors=()
+    declare -A flavor_specs=()
+    for spec in "${specs[@]}"; do
+        if [[ "$spec" == *:* ]]; then
+            feat="${spec#*:}"
+        else
+            feat=""
+        fi
+        key="${feat:-_default}"
+        if [ -z "${flavor_specs[$key]+set}" ]; then
+            flavors+=("$key")
+            flavor_specs[$key]="$spec"
+        else
+            flavor_specs[$key]+=" $spec"
+        fi
+    done
+    status=0
+    for key in "${flavors[@]}"; do
+        read -ra group <<< "${flavor_specs[$key]}"
+        feat_list=""
+        for spec in "${group[@]}"; do
+            t="${spec%%:*}"
+            feat_list+="${feat_list:+,}target-$t"
+        done
+        if [ "$key" != "_default" ]; then feat_list+=",$key"; fi
+        if ! cargo +{{ fuzz_toolchain }} fuzz build --target "$host" --no-default-features --features "$feat_list"; then
+            status=1
+            continue
+        fi
+        if ! python3 ci/fuzz-run-pr.py --bin-dir "fuzz/target/$host/release" --seconds "{{ seconds }}" "${group[@]}"; then
+            status=1
+        fi
+    done
+    exit "$status"
 
 # Cut a fuzz target's corpus in fuzz/corpus down to the inputs that keep
 # what it covers, as CI's scheduled fuzzing does before keeping it.
 fuzz-cmin target="tokenize":
-    cargo +{{ fuzz_toolchain }} fuzz cmin --target "$(rustc -vV | sed -n 's/^host: //p')" {{ target }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target="{{ target }}"
+    if ! awk -F'\t' -v t="$target" '!/^#/ && $1 == t { found = 1; exit } END { exit !found }' ci/fuzz-targets.tsv; then
+        echo "just fuzz-cmin: unknown target \`$target\`" >&2
+        exit 2
+    fi
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    cargo +{{ fuzz_toolchain }} fuzz cmin --target "$host" --no-default-features --features "target-$target" "$target"
+
+# Remove workspace crate artifacts and compiled fuzz binaries from `fuzz/target`
+# so only third-party compiled dependencies remain for CI caching (~90 MB zstd).
+fuzz-deps-prune:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    for profile_dir in "fuzz/target/release" "fuzz/target/$host/release"; do
+        [ -d "$profile_dir" ] || continue
+        find "$profile_dir" -maxdepth 1 -type f -delete
+        rm -rf "$profile_dir/incremental" "$profile_dir/examples"
+        if [ -d "$profile_dir/build" ]; then
+            rm -rf "$profile_dir/build/pdf-tokenizer-fuzz"
+            for crate_dir in crates/*; do
+                [ -d "$crate_dir" ] || continue
+                rm -rf "$profile_dir/build/$(basename "$crate_dir")"
+            done
+        fi
+    done
