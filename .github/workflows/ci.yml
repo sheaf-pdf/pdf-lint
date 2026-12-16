@@ -12,8 +12,9 @@ on:
   # the cache (DEPENDENCY_CACHE_SAVE).
   schedule:
     - cron: "41 3 * * 0"
-  # By hand, on any branch: the same, saving the cache to that branch's
-  # scope (main's is the one every pull request restores from).
+  # By hand: on main, the same as the weekly run; on another branch, a run
+  # as a push's is, restoring main's cache and saving none (a branch's
+  # cache would be read by nothing but a pull request into that branch).
   workflow_dispatch:
 
 permissions:
@@ -36,25 +37,25 @@ env:
   # on Windows) rather than left to an action to set.
   CARGO_INCREMENTAL: 0
   # Whether this run saves the dependencies' builds to GitHub's cache: the
-  # weekly run and a manual one alone, which restore nothing and build
-  # everything, so that what they save was all built by the run that saves
-  # it. A push or a pull request restores the newest saved and saves
-  # nothing, so that the saved builds change at most weekly and few
-  # generations are held (an older one expires a week after its last
-  # restore), well under the repository's 10 GB with fuzz.yml's corpora.
+  # weekly run and a manual one on main alone, which restore nothing and
+  # build everything, so that what they save was all built by the run that
+  # saves it. Every other run restores the newest saved and saves nothing,
+  # so that the saved builds change at most weekly and few generations are
+  # held (an older one expires a week after its last restore), well under
+  # the repository's 10 GB with fuzz.yml's corpora.
   # No env var rust-cache folds into its key (CARGO*, RUST*, CC*, CFLAGS*,
   # CXX*, CMAKE*) may differ between runs: a run that differs restores
   # nothing.
-  DEPENDENCY_CACHE_SAVE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+  DEPENDENCY_CACHE_SAVE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
 
 # Each check runs a recipe from the justfile, so `just ci` locally checks the
 # same things, but `structure-windows`'s, which is cargo's on Windows, and
 # `semver`'s, which needs cargo-semver-checks and cargo-public-api. The
 # dependencies' builds are kept in GitHub's cache, saved by the weekly run
-# and a manual one alone (DEPENDENCY_CACHE_SAVE), and qpdf's zip once under
-# its pin: a cache added here is saved as rarely, its size said beside it,
-# so that every cache stays well under the repository's 10 GB with
-# fuzz.yml's corpora.
+# and a manual one on main alone (DEPENDENCY_CACHE_SAVE), and qpdf's zip
+# once under its pin: a cache added here is saved as rarely, its size said
+# beside it, so that every cache stays well under the repository's 10 GB
+# with fuzz.yml's corpora.
 jobs:
   check:
     name: Rust checks
@@ -70,16 +71,17 @@ jobs:
       # package outside the workspace: no workspace crate's fingerprint, so
       # every run builds, lints and tests the workspace's crates anew; and
       # cargo's registry; not the tools, which are installed each run),
-      # restored by a push's and a pull request's runs, saved by the weekly
-      # and manual runs alone (DEPENDENCY_CACHE_SAVE), which restore nothing
-      # (lookup-only): the action drops what's over a week old from a cache
-      # it restores under another key, so a build carried from one save into
-      # the next would be dropped by every run of the week after. At most
-      # about 0.5 GB saved (estimated from a local build with full debug
-      # info; the save's log says it). After the toolchain's install, since
-      # the key names each toolchain installed, and before every other cache
-      # step: post steps run in reverse, so theirs save before this one's
-      # clears target/ of all but the dependencies' builds.
+      # saved by the weekly run and a manual one on main alone
+      # (DEPENDENCY_CACHE_SAVE), which restore nothing (lookup-only), and
+      # restored by every other run: the action drops what's over a week
+      # old from a cache it restores under another key, so a build carried
+      # from one save into the next would be dropped by every run of the
+      # week after. At most about 0.5 GB saved (estimated from a local build
+      # with full debug info; the save's log says it). After the toolchain's
+      # install, since the key names each toolchain installed, and before
+      # every other cache step: post steps run in reverse, so theirs save
+      # before this one's clears target/ of all but the dependencies'
+      # builds.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: "false"
