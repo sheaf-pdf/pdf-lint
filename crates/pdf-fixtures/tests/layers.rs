@@ -741,3 +741,291 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
         "msrv rows in ci/feature-matrix.tsv must cover every published crate plus pdf-linearize-lopdf"
     );
 }
+
+/// `ci/fuzz-targets.tsv` is held to `fuzz/Cargo.toml`, `fuzz/fuzz_targets/*.rs`,
+/// and workspace `cargo metadata`: every `[[bin]]` matches one row, every
+/// workspace dep in `fuzz/Cargo.toml` is optional behind `target-<name>`,
+/// `default` enables all targets, extra features (`simd`, `predefined-cmaps`)
+/// use weak `?/` edges, every crate referenced by a target source matches its
+/// row, every dict and seed test exists, and no PR bucket exceeds 5 targets.
+#[test]
+fn the_fuzz_targets_table_matches_fuzz_manifest_and_sources() {
+    let ws_meta = metadata();
+    let ws_packages = packages(&ws_meta);
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into());
+    let out = Command::new(cargo)
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .args(["--offline", "--locked", "--manifest-path"])
+        .arg(root().join("fuzz/Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let fuzz_meta: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let fuzz_pkg = &fuzz_meta["packages"].as_array().unwrap()[0];
+    let fuzz_features = fuzz_pkg["features"].as_object().unwrap();
+
+    // Every workspace dependency in fuzz/Cargo.toml must be optional.
+    for dep in fuzz_pkg["dependencies"].as_array().unwrap() {
+        let name = dep["name"].as_str().unwrap();
+        if ws_packages.contains_key(name) {
+            assert!(
+                dep["optional"].as_bool().unwrap(),
+                "fuzz/Cargo.toml: workspace dependency `{name}` must be optional = true"
+            );
+        }
+    }
+
+    // Map [[bin]] name -> required-features.
+    let mut fuzz_bins: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for target in fuzz_pkg["targets"].as_array().unwrap() {
+        let kinds = target["kind"].as_array().unwrap();
+        if !kinds.iter().any(|k| k.as_str() == Some("bin")) {
+            continue;
+        }
+        let name = target["name"].as_str().unwrap().to_string();
+        let req = target["required-features"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert!(
+            fuzz_bins.insert(name.clone(), req).is_none(),
+            "fuzz/Cargo.toml: duplicate [[bin]] `{name}`"
+        );
+    }
+
+    // Map Rust identifier (`pdf_objects`) -> workspace package name (`pdf-objects`).
+    let rust_ident_to_crate: BTreeMap<String, String> = ws_packages
+        .keys()
+        .map(|k| (k.replace('-', "_"), k.clone()))
+        .collect();
+
+    let raw = std::fs::read_to_string(root().join("ci/fuzz-targets.tsv")).unwrap();
+    let mut lines = raw
+        .replace("\r\n", "\n")
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| (idx + 1, line.to_string()))
+        .filter(|(_, line)| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.starts_with('#')
+        })
+        .collect::<Vec<_>>();
+    assert!(!lines.is_empty(), "ci/fuzz-targets.tsv is empty");
+    let (_, header) = lines.remove(0);
+    assert_eq!(
+        header,
+        "target\tgroup\tcrates\tfeatures\tdict\textra_args\tseed_crate\tseed_features\tseed_test\tseed_env\tseed_dir"
+    );
+
+    const VALID_GROUPS: &[&str] = &["low", "cff", "mid", "fonts", "upper", "lint"];
+    const MAX_BUCKET_TARGETS: usize = 5;
+
+    let mut table_targets: BTreeSet<String> = BTreeSet::new();
+    let mut group_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut feature_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for (line_no, line) in lines {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [
+            target,
+            group,
+            crates_col,
+            features_col,
+            dict,
+            _extra_args,
+            seed_crate,
+            seed_features,
+            seed_test,
+            seed_env,
+            seed_dir,
+        ] = cols[..]
+        else {
+            panic!("ci/fuzz-targets.tsv:{line_no}: expected 11 tab-separated columns: {line:?}");
+        };
+
+        assert!(
+            table_targets.insert(target.to_string()),
+            "ci/fuzz-targets.tsv:{line_no}: duplicate target `{target}`"
+        );
+        assert!(
+            VALID_GROUPS.contains(&group),
+            "ci/fuzz-targets.tsv:{line_no}: unknown group `{group}`"
+        );
+        *group_counts.entry(group.to_string()).or_default() += 1;
+
+        let target_feat = format!("target-{target}");
+        let req = fuzz_bins.get(target).unwrap_or_else(|| {
+            panic!("ci/fuzz-targets.tsv:{line_no}: `{target}` not in fuzz/Cargo.toml")
+        });
+        assert_eq!(
+            req,
+            &vec![target_feat.clone()],
+            "fuzz/Cargo.toml: [[bin]] `{target}` must have required-features = [\"{target_feat}\"]"
+        );
+
+        let crates: BTreeSet<String> = crates_col.split(',').map(str::to_string).collect();
+        assert!(
+            !crates.is_empty(),
+            "ci/fuzz-targets.tsv:{line_no}: empty crates"
+        );
+        for c in &crates {
+            assert!(
+                ws_packages.contains_key(c),
+                "ci/fuzz-targets.tsv:{line_no}: unknown workspace crate `{c}`"
+            );
+        }
+        let expected_rhs: BTreeSet<String> = crates.iter().map(|c| format!("dep:{c}")).collect();
+        let actual_rhs: BTreeSet<String> = fuzz_features
+            .get(&target_feat)
+            .unwrap_or_else(|| panic!("fuzz/Cargo.toml: missing feature `{target_feat}`"))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            actual_rhs, expected_rhs,
+            "fuzz/Cargo.toml: feature `{target_feat}` must match ci/fuzz-targets.tsv crates"
+        );
+
+        // Scan fuzz/fuzz_targets/<target>.rs for direct workspace crate references.
+        let src_path = root().join(format!("fuzz/fuzz_targets/{target}.rs"));
+        let src = std::fs::read_to_string(&src_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", src_path.display()));
+        let mut referenced: BTreeSet<String> = BTreeSet::new();
+        for src_line in src.lines() {
+            let code = src_line.split("//").next().unwrap_or("");
+            let bytes = code.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                    let start = i;
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                    {
+                        i += 1;
+                    }
+                    let preceded_by_colon = start > 0 && bytes[start - 1] == b':';
+                    let followed_by_path = i + 1 < bytes.len() && &bytes[i..i + 2] == b"::";
+                    if !preceded_by_colon && followed_by_path {
+                        let ident = &code[start..i];
+                        if let Some(crate_name) = rust_ident_to_crate.get(ident) {
+                            referenced.insert(crate_name.clone());
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        assert_eq!(
+            referenced, crates,
+            "ci/fuzz-targets.tsv:{line_no}: `crates` for `{target}` disagrees with crates imported in fuzz/fuzz_targets/{target}.rs"
+        );
+
+        if features_col != "-" {
+            for feat in features_col.split(',') {
+                let rhs = fuzz_features.get(feat).unwrap_or_else(|| {
+                    panic!("ci/fuzz-targets.tsv:{line_no}: `{feat}` not in fuzz/Cargo.toml")
+                });
+                for item in rhs.as_array().unwrap() {
+                    let s = item.as_str().unwrap();
+                    assert!(
+                        s.contains("?/"),
+                        "fuzz/Cargo.toml: extra feature `{feat}` entry `{s}` must use weak `?/` syntax"
+                    );
+                }
+                *feature_counts.entry(feat.to_string()).or_default() += 1;
+            }
+        }
+
+        if dict != "-" {
+            assert!(
+                root().join(dict).is_file(),
+                "ci/fuzz-targets.tsv:{line_no}: missing dict `{dict}`"
+            );
+        }
+
+        if seed_crate == "-" {
+            assert_eq!(
+                (seed_features, seed_test, seed_env, seed_dir),
+                ("-", "-", "-", "-"),
+                "ci/fuzz-targets.tsv:{line_no}: seed columns must all be `-` when seed_crate is `-`"
+            );
+        } else {
+            assert!(
+                ws_packages.contains_key(seed_crate),
+                "ci/fuzz-targets.tsv:{line_no}: unknown seed_crate `{seed_crate}`"
+            );
+            assert!(
+                seed_test != "-" && seed_env != "-" && seed_dir != "-",
+                "ci/fuzz-targets.tsv:{line_no}: incomplete seed columns for `{target}`"
+            );
+            if seed_features != "-" {
+                let defined = ws_packages[seed_crate]["features"].as_object().unwrap();
+                for f in seed_features.split(',') {
+                    assert!(
+                        defined.contains_key(f),
+                        "ci/fuzz-targets.tsv:{line_no}: `{seed_crate}` has no feature `{f}`"
+                    );
+                }
+            }
+            let fn_name = seed_test.rsplit("::").next().unwrap();
+            let fuzz_rs =
+                std::fs::read_to_string(root().join(format!("crates/{seed_crate}/src/fuzz.rs")))
+                    .unwrap();
+            assert!(
+                fuzz_rs.contains(&format!("fn {fn_name}(")),
+                "ci/fuzz-targets.tsv:{line_no}: `{seed_crate}/src/fuzz.rs` has no `fn {fn_name}(`"
+            );
+            assert!(
+                fuzz_rs.contains(seed_env),
+                "ci/fuzz-targets.tsv:{line_no}: `{seed_crate}/src/fuzz.rs` does not read `{seed_env}`"
+            );
+        }
+    }
+
+    let bin_names: BTreeSet<String> = fuzz_bins.keys().cloned().collect();
+    assert_eq!(
+        table_targets, bin_names,
+        "ci/fuzz-targets.tsv targets must match fuzz/Cargo.toml [[bin]] targets"
+    );
+
+    let default_feats: BTreeSet<String> = fuzz_features
+        .get("default")
+        .expect("fuzz/Cargo.toml must define `default` enabling every target-* feature")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let expected_default: BTreeSet<String> = table_targets
+        .iter()
+        .map(|t| format!("target-{t}"))
+        .collect();
+    assert_eq!(
+        default_feats, expected_default,
+        "fuzz/Cargo.toml `default` must enable every target-* feature"
+    );
+
+    for (group, count) in group_counts {
+        assert!(
+            count <= MAX_BUCKET_TARGETS,
+            "ci/fuzz-targets.tsv: group `{group}` has {count} targets (max {MAX_BUCKET_TARGETS} for fuzz.yml t1..t5 corpus restores)"
+        );
+    }
+    for (feat, count) in feature_counts {
+        assert!(
+            count <= MAX_BUCKET_TARGETS,
+            "ci/fuzz-targets.tsv: feature bucket `{feat}` has {count} targets (max {MAX_BUCKET_TARGETS} for fuzz.yml t1..t5 corpus restores)"
+        );
+    }
+}

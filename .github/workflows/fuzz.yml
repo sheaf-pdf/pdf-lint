@@ -1,17 +1,23 @@
 name: Fuzz
 
-# Each fuzz target under libFuzzer, through `just fuzz` as it runs locally.
-# On pull requests and pushes to main, the 29 target/feature runs are grouped
-# into 5 buckets (two minutes a target, from the corpus the scheduled runs
-# keep) so shared dependencies build with AddressSanitizer once per bucket
-# rather than 29 times. Twice a week (and on manual `workflow_dispatch`), the
-# full 29-way matrix runs in parallel (half an hour a target on schedule, the
-# corpus minimized and kept in the cache for the next run). `content`, `images`
-# and `raster` run twice, the second time built with `simd`, and `fonts`, `gfx`
-# and `annots` twice, the second time built with `predefined-cmaps`, each from
-# the same corpus, which only the run without extra features saves. CI's `just test`
-# runs each fuzz body too, as stable unit tests on fixed inputs; here is where
-# new inputs are found.
+# Each fuzz target under libFuzzer, through `just fuzz` / `just fuzz-pr` as
+# they run locally, driven from `ci/fuzz-targets.tsv`.
+# - On pull requests: `plan` diffs changed files against the base branch and
+#   selects only affected fuzz targets and their transitive workspace reverse
+#   dependents (0 buckets for docs/CI/test-only PRs). Each non-empty bucket
+#   batch-generates seeds once (`CARGO_PROFILE_DEV_DEBUG=0`), builds only its
+#   selected targets in parallel (via optional workspace deps in `fuzz/Cargo.toml`),
+#   replays 100% of each target's cached corpus and seeds across CPU cores under
+#   ASan (`-runs=0`), and runs ~30 s of live mutation in a scratch dir.
+# - On pushes to `main`: runs all 29 target/feature runs across the 8 buckets
+#   with the same fast replay + ~30 s mutation flow.
+# - Twice a week (and on manual `workflow_dispatch`): runs the full 29-way
+#   matrix in parallel (30 min per target on schedule, minimizing and saving
+#   each target's corpus cache). `content`, `images`, and `raster` also run
+#   with `simd`, and `fonts`, `gfx`, and `annots` with `predefined-cmaps`, each
+#   sharing the target's corpus, which only the default run saves.
+# CI's `just test` runs each fuzz body too, as stable unit tests on fixed
+# inputs; here is where ASan and live mutation look for new inputs.
 on:
   push:
     branches: [main]
@@ -36,64 +42,92 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The nightly the targets build on, which `just fuzz` reads, pinned so
-  # that a change of nightly is a change here; moved on by hand.
+  CARGO_INCREMENTAL: 0
+  # The nightly the targets build on, which `just fuzz` and `just fuzz-pr`
+  # read, pinned so that a change of nightly is a change here; moved on by
+  # hand.
   FUZZ_TOOLCHAIN: nightly-2026-10-16
 
 jobs:
+  plan:
+    name: Plan fuzz targets
+    runs-on: ubuntu-latest
+    outputs:
+      buckets: ${{ steps.plan.outputs.buckets }}
+      has_buckets: ${{ steps.plan.outputs.has_buckets }}
+      scheduled: ${{ steps.plan.outputs.scheduled }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@stable
+      - id: plan
+        name: Compute affected fuzz targets
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 ci/fuzz-plan.py --mode diff --github-output
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            python3 ci/fuzz-plan.py --mode all --github-output
+          else
+            python3 ci/fuzz-plan.py --mode scheduled --github-output
+          fi
+
+  # Third-party ASan dependencies under `fuzz/target` (workspace crates and
+  # fuzz binaries pruned by `just fuzz-deps-prune`): about 90 MB compressed
+  # with zstd (measured 89.4 MB from 569.6 MB raw), keyed by OS, nightly pin,
+  # and `fuzz/Cargo.lock`. Built and saved only on scheduled runs or manual
+  # dispatches on `main` when the exact key is absent, so at most 1–2 entries
+  # (~0.1–0.2 GB) live in GitHub's cache alongside `fuzz-corpus-*`.
+  deps-cache:
+    name: ASan dependency cache
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: check-cache
+        name: Check for existing ASan dependency cache
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz/target
+          key: fuzz-deps-${{ runner.os }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('fuzz/Cargo.lock') }}
+          lookup-only: true
+      - if: steps.check-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
+      - if: steps.check-cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - if: steps.check-cache.outputs.cache-hit != 'true'
+        uses: extractions/setup-just@v4
+      - if: steps.check-cache.outputs.cache-hit != 'true'
+        name: Build third-party ASan dependencies
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo +"${FUZZ_TOOLCHAIN}" fuzz build --target "$host" tokenize
+          just fuzz-deps-prune
+      - if: steps.check-cache.outputs.cache-hit != 'true' && !cancelled()
+        name: Save ASan dependency cache
+        uses: actions/cache/save@v6
+        with:
+          path: fuzz/target
+          key: fuzz-deps-${{ runner.os }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('fuzz/Cargo.lock') }}
+
   fuzz-pr:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    needs: plan
+    if: (github.event_name == 'pull_request' || github.event_name == 'push') && needs.plan.outputs.has_buckets == 'true'
     name: Fuzz (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: core
-            label: tokenize, filters, crypt, objects, raster, cff
-            t1: tokenize
-            t2: filters
-            t3: crypt
-            t4: objects
-            t5: raster
-            t6: cff
-            runs: tokenize filters crypt objects raster cff
-          - group: structure
-            label: structure, write, semantics, linearize, forms, subset
-            t1: structure
-            t2: write
-            t3: semantics
-            t4: linearize
-            t5: forms
-            t6: subset
-            runs: structure write semantics linearize forms subset
-          - group: fonts
-            label: content, color, images, fonts, embed, charstrings
-            t1: content
-            t2: color
-            t3: images
-            t4: fonts
-            t5: embed
-            t6: charstrings
-            runs: content color images fonts embed charstrings
-          - group: upper
-            label: gfx, annots, pdfs, arlington, check
-            t1: gfx
-            t2: annots
-            t3: pdfs
-            t4: arlington
-            t5: check
-            runs: gfx annots pdfs arlington check
-          - group: features
-            label: simd and predefined-cmaps
-            t1: content
-            t2: images
-            t3: raster
-            t4: fonts
-            t5: gfx
-            t6: annots
-            runs: content:simd images:simd raster:simd fonts:predefined-cmaps gfx:predefined-cmaps annots:predefined-cmaps
+        include: ${{ fromJSON(needs.plan.outputs.buckets) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -105,25 +139,37 @@ jobs:
         with:
           tool: cargo-fuzz@0.13.2
       - uses: extractions/setup-just@v4
+      # Read-only restore of the third-party ASan dependency cache (~90 MB);
+      # pull requests and pushes never save to it.
+      - name: Restore third-party ASan dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz/target
+          key: fuzz-deps-${{ runner.os }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('fuzz/Cargo.lock') }}
+          restore-keys: fuzz-deps-${{ runner.os }}-${{ env.FUZZ_TOOLCHAIN }}-
       - name: Restore corpus (${{ matrix.t1 }})
+        if: matrix.t1 != ''
         uses: actions/cache/restore@v6
         with:
           path: fuzz/corpus/${{ matrix.t1 }}
           key: fuzz-corpus-${{ matrix.t1 }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.t1 }}-
       - name: Restore corpus (${{ matrix.t2 }})
+        if: matrix.t2 != ''
         uses: actions/cache/restore@v6
         with:
           path: fuzz/corpus/${{ matrix.t2 }}
           key: fuzz-corpus-${{ matrix.t2 }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.t2 }}-
       - name: Restore corpus (${{ matrix.t3 }})
+        if: matrix.t3 != ''
         uses: actions/cache/restore@v6
         with:
           path: fuzz/corpus/${{ matrix.t3 }}
           key: fuzz-corpus-${{ matrix.t3 }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.t3 }}-
       - name: Restore corpus (${{ matrix.t4 }})
+        if: matrix.t4 != ''
         uses: actions/cache/restore@v6
         with:
           path: fuzz/corpus/${{ matrix.t4 }}
@@ -136,30 +182,8 @@ jobs:
           path: fuzz/corpus/${{ matrix.t5 }}
           key: fuzz-corpus-${{ matrix.t5 }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.t5 }}-
-      - name: Restore corpus (${{ matrix.t6 }})
-        if: matrix.t6 != ''
-        uses: actions/cache/restore@v6
-        with:
-          path: fuzz/corpus/${{ matrix.t6 }}
-          key: fuzz-corpus-${{ matrix.t6 }}-${{ github.run_id }}
-          restore-keys: fuzz-corpus-${{ matrix.t6 }}-
-      - name: Fuzz
-        run: |
-          status=0
-          for spec in ${{ matrix.runs }}; do
-            target=${spec%%:*}
-            if [[ "$spec" == *:* ]]; then
-              features=${spec#*:}
-            else
-              features=""
-            fi
-            echo "::group::Fuzz $target${features:+ with $features}"
-            if ! just fuzz "$target" 120 "$features"; then
-              status=1
-            fi
-            echo "::endgroup::"
-          done
-          exit "$status"
+      - name: Replay corpora and fuzz
+        run: just fuzz-pr 30 ${{ matrix.runs }}
       # What a target that failed left in fuzz/artifacts, kept when the run
       # is cancelled too (a newer push to the pull request cancels it, as
       # above): the bucket goes on through its other targets after one
@@ -174,31 +198,15 @@ jobs:
           retention-days: 30
 
   fuzz:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [plan, deps-cache]
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.result == 'success' && (needs.deps-cache.result == 'success' || needs.deps-cache.result == 'skipped')
     name: Fuzz ${{ matrix.target }}${{ matrix.features && format(' with {0}', matrix.features) || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        target: [tokenize, filters, crypt, cff, charstrings, subset, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington, check]
-        # The features fuzz/ is built with: none, for each target. A run
-        # given features of its own is a combination of its own, as it sets
-        # this key, so it doesn't change the target's run without them.
-        features: [""]
-        include:
-          - target: content
-            features: simd
-          - target: images
-            features: simd
-          - target: raster
-            features: simd
-          - target: fonts
-            features: predefined-cmaps
-          - target: gfx
-            features: predefined-cmaps
-          - target: annots
-            features: predefined-cmaps
+        include: ${{ fromJSON(needs.plan.outputs.scheduled) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -210,6 +218,12 @@ jobs:
         with:
           tool: cargo-fuzz@0.13.2
       - uses: extractions/setup-just@v4
+      - name: Restore third-party ASan dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz/target
+          key: fuzz-deps-${{ runner.os }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('fuzz/Cargo.lock') }}
+          restore-keys: fuzz-deps-${{ runner.os }}-${{ env.FUZZ_TOOLCHAIN }}-
       # The newest corpus the scheduled runs kept for this target, if any.
       - uses: actions/cache/restore@v6
         with:

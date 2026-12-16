@@ -1,0 +1,43 @@
+# Single source of truth for the libFuzzer targets in `fuzz/`.
+# Drives `just fuzz`, `just fuzz-seeds`, `just fuzz-cmin`, `just fuzz-pr`, and
+# `.github/workflows/fuzz.yml` (via `ci/fuzz-plan.py`). Held to
+# `fuzz/Cargo.toml`, `fuzz/fuzz_targets/*.rs`, and workspace `cargo metadata`
+# by `crates/pdf-fixtures/tests/layers.rs`.
+#
+# Columns (tab-separated):
+#   target        - `[[bin]]` name in `fuzz/Cargo.toml`
+#   group         - PR/push bucket (`low`, `cff`, `mid`, `fonts`, `upper`, `lint`)
+#   crates        - comma-separated direct workspace crates imported by the target
+#   features      - comma-separated extra `fuzz/` features run in addition to the
+#                   default run (`simd`, `predefined-cmaps`, or `-` for none)
+#   dict          - dictionary path relative to repo root, or `-`
+#   extra_args    - extra space-separated libFuzzer flags, or `-`
+#   seed_crate    - workspace crate whose ignored unit test writes seeds, or `-`
+#   seed_features - comma-separated features needed on `seed_crate`, or `-`
+#   seed_test     - exact test path inside `seed_crate`'s `--lib`, or `-`
+#   seed_env      - environment variable naming the seed output folder, or `-`
+#   seed_dir      - seed output folder relative to repo root, or `-`
+target	group	crates	features	dict	extra_args	seed_crate	seed_features	seed_test	seed_env	seed_dir
+tokenize	low	pdf-tokenizer	-	fuzz/pdf.dict	-	-	-	-	-	-
+filters	low	pdf-filters	-	-	-	-	-	-	-	-
+crypt	low	pdf-crypt	-	-	-len_control=0	-	-	-	-	-
+objects	low	pdf-objects	-	fuzz/pdf.dict	-	-	-	-	-	-
+cff	cff	cff-font	-	fuzz/cff.dict	-	cff-font	-	fuzz::tests::the_seeds_are_written	CFF_FONT_FUZZ_SEEDS	fuzz/seeds/cff
+charstrings	cff	cff-font	-	fuzz/charstrings.dict	-	cff-font	-	fuzz::tests::the_seeds_are_written	CFF_FONT_FUZZ_SEEDS	fuzz/seeds/cff
+subset	cff	cff-font	-	fuzz/charstrings.dict	-	cff-font	-	fuzz::tests::the_seeds_are_written	CFF_FONT_FUZZ_SEEDS	fuzz/seeds/cff
+structure	mid	pdf-structure	-	fuzz/check.dict	-	pdf-lint	-	fuzz::tests::the_seeds_are_written	PDF_LINT_FUZZ_SEEDS	fuzz/seeds/check
+write	mid	pdf-structure	-	fuzz/check.dict	-	pdf-lint	-	fuzz::tests::the_write_seeds_are_written	PDF_LINT_FUZZ_SEEDS	fuzz/seeds/write
+content	mid	pdf-content-streams	simd	fuzz/content.dict	-	pdf-content-streams	-	fuzz::tests::the_seeds_are_written	PDF_CONTENT_STREAMS_FUZZ_SEEDS	fuzz/seeds/content
+semantics	mid	pdf-semantics,pdf-structure	-	fuzz/semantics.dict	-	pdf-semantics	-	fuzz::tests::the_seeds_are_written	PDF_SEMANTICS_FUZZ_SEEDS	fuzz/seeds/semantics
+color	mid	pdf-color,pdf-structure	-	fuzz/color.dict	-	pdf-color	-	fuzz::tests::the_seeds_are_written	PDF_COLOR_FUZZ_SEEDS	fuzz/seeds/color
+images	fonts	pdf-images,pdf-structure	simd	fuzz/images.dict	-	pdf-images	-	fuzz::tests::the_seeds_are_written	PDF_IMAGES_FUZZ_SEEDS	fuzz/seeds/images
+fonts	fonts	pdf-fonts,pdf-structure	predefined-cmaps	fuzz/fonts.dict	-	pdf-fonts	-	fuzz::tests::the_seeds_are_written	PDF_FONTS_FUZZ_SEEDS	fuzz/seeds/fonts
+embed	fonts	pdf-fonts	-	fuzz/embed.dict	-	pdf-fonts	embed	fuzz::tests::the_embed_seeds_are_written	PDF_FONTS_FUZZ_SEEDS	fuzz/seeds/embed
+gfx	fonts	pdf-gfx,pdf-structure	predefined-cmaps	fuzz/gfx.dict	-	pdf-gfx	-	fuzz::tests::the_seeds_are_written	PDF_GFX_FUZZ_SEEDS	fuzz/seeds/gfx
+annots	fonts	pdf-annots,pdf-structure	predefined-cmaps	fuzz/annots.dict	-	pdf-annots	-	fuzz::tests::the_seeds_are_written	PDF_ANNOTS_FUZZ_SEEDS	fuzz/seeds/annots
+forms	upper	pdf-forms,pdf-structure	-	fuzz/forms.dict	-	pdf-forms	embed	fuzz::tests::the_seeds_are_written	PDF_FORMS_FUZZ_SEEDS	fuzz/seeds/forms
+raster	upper	pdf-raster,pdf-structure	simd	fuzz/raster.dict	-	pdf-raster	-	fuzz::tests::the_seeds_are_written	PDF_RASTER_FUZZ_SEEDS	fuzz/seeds/raster
+pdfs	upper	pdfs	-	fuzz/check.dict	-	pdfs	-	fuzz::tests::the_seeds_are_written	PDFS_FUZZ_SEEDS	fuzz/seeds/pdfs
+arlington	lint	pdf-arlington	-	fuzz/arlington.dict	-	pdf-arlington	-	fuzz::tests::the_seeds_are_written	PDF_ARLINGTON_FUZZ_SEEDS	fuzz/seeds/arlington
+linearize	lint	pdf-linearize	-	fuzz/linearize.dict	-	pdf-linearize	-	fuzz::tests::the_seeds_are_written	PDF_LINEARIZE_FUZZ_SEEDS	fuzz/seeds/linearize
+check	lint	pdf-lint	-	fuzz/check.dict	-	pdf-lint	-	fuzz::tests::the_seeds_are_written	PDF_LINT_FUZZ_SEEDS	fuzz/seeds/check
