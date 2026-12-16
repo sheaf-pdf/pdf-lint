@@ -57,8 +57,8 @@ env:
 # beside it, so that every cache stays well under the repository's 10 GB
 # with fuzz.yml's corpora.
 jobs:
-  check:
-    name: Rust checks
+  lint:
+    name: Format, clippy, zero-io, and fuzz targets
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -67,29 +67,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      # The dependencies' builds (what target/ holds under the name of a
-      # package outside the workspace: no workspace crate's fingerprint, so
-      # every run builds, lints and tests the workspace's crates anew; and
-      # cargo's registry; not the tools, which are installed each run),
-      # saved by the weekly run and a manual one on main alone
-      # (DEPENDENCY_CACHE_SAVE), which restore nothing (lookup-only), and
-      # restored by every other run: the action drops what's over a week
-      # old from a cache it restores under another key, so a build carried
-      # from one save into the next would be dropped by every run of the
-      # week after. At most about 0.5 GB saved (estimated from a local build
-      # with full debug info; the save's log says it). After the toolchain's
-      # install, since the key names each toolchain installed, and before
-      # every other cache step: post steps run in reverse, so theirs save
-      # before this one's clears target/ of all but the dependencies'
-      # builds.
+      # The dependencies' clippy metadata builds (including target/fuzzing's
+      # under `--cfg fuzzing`; no workspace crate's fingerprint, so every
+      # run lints every workspace crate anew), keyed under this job's name
+      # (`lint`), saved by the weekly run and a manual one on main alone
+      # (DEPENDENCY_CACHE_SAVE), and restored by every other run. At most
+      # about 0.25 GB saved.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: "false"
           save-if: ${{ env.DEPENDENCY_CACHE_SAVE }}
           lookup-only: ${{ env.DEPENDENCY_CACHE_SAVE }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.152
       - uses: extractions/setup-just@v4
       - name: Check formatting
         run: just fmt
@@ -99,6 +87,37 @@ jobs:
         run: just zero-io
       - name: Build the fuzz targets
         run: just fuzzing
+
+  test:
+    name: Tests and qpdf
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      # The dependencies' compiled builds (no workspace crate's fingerprint,
+      # so every run builds and tests every workspace crate anew; and cargo's
+      # registry; not the tools, which are installed each run), keyed under
+      # this job's name (`test`), saved by the weekly run and a manual one on
+      # main alone (DEPENDENCY_CACHE_SAVE), which restore nothing
+      # (lookup-only), and restored by every other run: the action drops
+      # what's over a week old from a cache it restores under another key, so
+      # a build carried from one save into the next would be dropped by every
+      # run of the week after. At most about 0.4 GB saved. After the
+      # toolchain's install, since the key names each toolchain installed,
+      # and before every other cache step: post steps run in reverse, so
+      # theirs save before this one's clears target/ of all but the
+      # dependencies' builds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "false"
+          save-if: ${{ env.DEPENDENCY_CACHE_SAVE }}
+          lookup-only: ${{ env.DEPENDENCY_CACHE_SAVE }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: extractions/setup-just@v4
       - name: Test (including doctests)
         run: just test
       # qpdf's release zip (4 MB), saved under its pin where the cache hasn't
@@ -115,6 +134,19 @@ jobs:
       # pinned version.
       - name: Test against qpdf
         run: just test-qpdf
+
+  # API documentation across the workspace and `ci/feature-matrix.tsv`, in a
+  # job of its own: uncached (cold runs take about a minute, off the critical
+  # path, saving GitHub's 10 GB cache budget).
+  doc:
+    name: Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v4
       - name: Build documentation
         run: just doc
 
@@ -236,9 +268,9 @@ jobs:
           cargo test --locked -p pdf-structure --doc
 
   # Every crate tested on its oldest supported Rust (`rust-version` in its
-  # Cargo.toml), sharing one target directory so common dependencies build
-  # once. Each `*-msrv` recipe invokes `cargo +<msrv>` directly, and the setup
-  # step installs every unique `rust-version` declared across `crates/*`.
+  # Cargo.toml), driven by `ci/feature-matrix.tsv` (`just msrv`), sharing one
+  # target directory so common dependencies build once. The setup step
+  # installs every unique `rust-version` declared across `crates/*`.
   msrv:
     name: Minimum supported Rust
     runs-on: ubuntu-latest
@@ -252,7 +284,7 @@ jobs:
           for tc in $(sed -n 's/^rust-version = "\(.*\)"$/\1/p' crates/*/Cargo.toml | sort -u); do
             rustup toolchain install "$tc" --profile minimal --no-self-update
           done
-      # The dependencies' builds on 1.92, as in `check`: at most about
+      # The dependencies' builds on 1.92, as in `test`: at most about
       # 0.35 GB saved. After every toolchain's install: the key names each
       # toolchain installed, the runner's own stable among them.
       - uses: Swatinem/rust-cache@v2
@@ -264,49 +296,17 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - uses: extractions/setup-just@v4
-      - name: pdf-tokenizer
-        run: just tokenizer-msrv
-      - name: pdf-filters
-        run: just filters-msrv
-      - name: pdf-crypt
-        run: just crypt-msrv
-      - name: cff-font
-        run: just cff-font-msrv
-      - name: pdf-objects
-        run: just objects-msrv
-      - name: pdf-structure
-        run: just structure-msrv
-      - name: pdf-content-streams
-        run: just content-msrv
-      - name: pdf-semantics
-        run: just semantics-msrv
-      - name: pdf-color
-        run: just color-msrv
-      - name: pdf-images
-        run: just images-msrv
-      - name: pdf-fonts
-        run: just fonts-msrv fonts-cmaps-msrv
-      - name: pdf-gfx
-        run: just gfx-msrv gfx-cmaps-msrv
-      - name: pdf-annots
-        run: just annots-msrv annots-cmaps-msrv
-      - name: pdf-forms
-        run: just forms-msrv forms-cmaps-msrv
-      - name: pdf-raster
-        run: just raster-msrv raster-cmaps-msrv
-      - name: pdf-linearize
-        run: just linearize-msrv
-      - name: pdfs
-        run: just pdfs-msrv
-      - name: pdf-arlington
-        run: just arlington-msrv
-      - name: pdf-lint
-        run: just lint-msrv
+      - name: Test every crate on its oldest supported Rust
+        run: just msrv
 
-  # Every published crate packaged as a publish would, each in an isolated
-  # target directory and CARGO_HOME (`justfile`'s `_package`), checking that
-  # the package builds against crates.io (and any unpublished alpha crates of
-  # the family beside it) and holds only its allowed files and no benchmarks.
+  # Every published crate packaged as a publish would (`justfile`'s
+  # `package`): crates whose published version satisfies their dependents
+  # (`package_alone`, today pdf-tokenizer) are verified alone so dependents
+  # resolve against crates.io, and the remaining published crates
+  # (`package_together`) are verified in one shared fresh target directory
+  # and CARGO_HOME so each crate and dependency builds once rather than up
+  # to nineteen times. Every crate is checked for its allowed files and no
+  # benchmarks in its packaged manifest.
   package:
     name: Published packages
     runs-on: ubuntu-latest
@@ -316,44 +316,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v4
-      - name: pdf-tokenizer
-        run: just tokenizer-package
-      - name: pdf-objects
-        run: just objects-package
-      - name: pdf-filters
-        run: just filters-package
-      - name: pdf-crypt
-        run: just crypt-package
-      - name: cff-font
-        run: just cff-font-package
-      - name: pdf-color
-        run: just color-package
-      - name: pdf-images
-        run: just images-package
-      - name: pdf-structure
-        run: just structure-package
-      - name: pdf-content-streams
-        run: just content-streams-package
-      - name: pdf-semantics
-        run: just semantics-package
-      - name: pdf-fonts
-        run: just fonts-package
-      - name: pdf-gfx
-        run: just gfx-package
-      - name: pdf-annots
-        run: just annots-package
-      - name: pdf-forms
-        run: just forms-package
-      - name: pdf-raster
-        run: just raster-package
-      - name: pdf-linearize
-        run: just linearize-package
-      - name: pdfs
-        run: just pdfs-package
-      - name: pdf-arlington
-        run: just arlington-package
-      - name: pdf-lint
-        run: just lint-package
+      - name: Package and verify every published crate
+        run: just package
 
   # Each published crate's public API checked against its version on crates.io.
   # cargo-semver-checks comes as a prebuilt binary at a pinned version beside
