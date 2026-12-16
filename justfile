@@ -8,7 +8,9 @@
 # ci`) is written by every one and read only where that same build runs
 # again after an edit. CARGO_INCREMENTAL set by the caller wins
 # (`CARGO_INCREMENTAL=1 just test-unit -p pdf-objects` keeps it). The dev
-# profile's debug info is line tables alone (Cargo.toml's `[profile.dev]`).
+# profile's debug info is line tables alone (Cargo.toml's `[profile.dev]`,
+# and fuzz/Cargo.toml's), but in `_package`'s builds of a packaged crate,
+# which take no profile of the workspace's.
 export CARGO_INCREMENTAL := env("CARGO_INCREMENTAL", "0")
 
 # The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, cff-font,
