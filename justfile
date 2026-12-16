@@ -14,32 +14,6 @@
 # unless set by the caller.
 export CARGO_INCREMENTAL := env("CARGO_INCREMENTAL", "0")
 
-# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, cff-font,
-# pdf-objects, pdf-structure, pdf-content-streams, pdf-semantics, pdf-color,
-# pdf-images, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
-# pdf-linearize, pdfs, pdf-arlington and pdf-lint support, from their
-# Cargo.toml. pdf-lint's is its library's, and the binary's as `cargo
-# install` builds it; its release archives are built with stable Rust.
-tokenizer_msrv := `grep -m1 '^rust-version' crates/pdf-tokenizer/Cargo.toml | cut -d'"' -f2`
-filters_msrv := `grep -m1 '^rust-version' crates/pdf-filters/Cargo.toml | cut -d'"' -f2`
-crypt_msrv := `grep -m1 '^rust-version' crates/pdf-crypt/Cargo.toml | cut -d'"' -f2`
-cff_font_msrv := `grep -m1 '^rust-version' crates/cff-font/Cargo.toml | cut -d'"' -f2`
-objects_msrv := `grep -m1 '^rust-version' crates/pdf-objects/Cargo.toml | cut -d'"' -f2`
-structure_msrv := `grep -m1 '^rust-version' crates/pdf-structure/Cargo.toml | cut -d'"' -f2`
-content_msrv := `grep -m1 '^rust-version' crates/pdf-content-streams/Cargo.toml | cut -d'"' -f2`
-semantics_msrv := `grep -m1 '^rust-version' crates/pdf-semantics/Cargo.toml | cut -d'"' -f2`
-color_msrv := `grep -m1 '^rust-version' crates/pdf-color/Cargo.toml | cut -d'"' -f2`
-images_msrv := `grep -m1 '^rust-version' crates/pdf-images/Cargo.toml | cut -d'"' -f2`
-fonts_msrv := `grep -m1 '^rust-version' crates/pdf-fonts/Cargo.toml | cut -d'"' -f2`
-gfx_msrv := `grep -m1 '^rust-version' crates/pdf-gfx/Cargo.toml | cut -d'"' -f2`
-annots_msrv := `grep -m1 '^rust-version' crates/pdf-annots/Cargo.toml | cut -d'"' -f2`
-forms_msrv := `grep -m1 '^rust-version' crates/pdf-forms/Cargo.toml | cut -d'"' -f2`
-raster_msrv := `grep -m1 '^rust-version' crates/pdf-raster/Cargo.toml | cut -d'"' -f2`
-linearize_msrv := `grep -m1 '^rust-version' crates/pdf-linearize/Cargo.toml | cut -d'"' -f2`
-pdfs_msrv := `grep -m1 '^rust-version' crates/pdfs/Cargo.toml | cut -d'"' -f2`
-arlington_msrv := `grep -m1 '^rust-version' crates/pdf-arlington/Cargo.toml | cut -d'"' -f2`
-lint_msrv := `grep -m1 '^rust-version' crates/pdf-lint/Cargo.toml | cut -d'"' -f2`
-
 # The nightly the fuzz targets build on: `nightly`, or the toolchain
 # FUZZ_TOOLCHAIN names, as CI's fuzzing pins one.
 fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
@@ -89,86 +63,77 @@ ci: fmt clippy zero-io test test-qpdf test-pdfium doc fuzzing targets package ms
 fmt:
     cargo fmt --all -- --check
 
-# Lint every crate, with its tests and binaries; then the libraries and the
-# binary as they're built for use, without the features only their tests
-# turn on; then the filters with their default alone, miniz_oxide, the
-# build a dependent that names no feature gets, which the workspace's
-# unified features hide (its other members turn zlib-rs on), and with
-# zlib-rs their only Flate backend; then the content streams without
-# `image-ends`, which pdf-lint turns on in every workspace build, and with
-# it, `simd` and its spans (`tracing`), which nothing else turns on; then
-# pdf-semantics without its clock, as pdf-lint takes it, and with its spans
-# (`tracing`), which nothing else turns on; then pdf-linearize's engine,
-# without its adapter, and with its spans (`tracing`) and its test writer,
-# which nothing else turns on, and the lopdf adapter's library alone, where
-# pdf-linearize is that engine without `family`, which pdf-lint turns on in
-# every workspace build; then pdf-fonts with Adobe's predefined CMaps and its
-# spans (`tracing`), which nothing else turns on, and what embeds a font
-# (`embed`), which pdfs turns on, with no feature at all, and with `embed`
-# alone, without the reading's programs; then pdf-gfx with what lays text out
-# in a font embedded (`embed`), alone and with `text-layout`, without the
-# reading's programs, and pdf-forms with what draws a value in a fallback
-# font (`embed`), alone and with `text-layout`, without them; then pdf-color,
-# pdf-images and pdf-raster across their default, stripped and optional
-# features (`icc`, `simd`, `zlib-rs`, `tracing`); then
-# pdf-structure with its spans (`tracing`), which nothing else
-# turns on; then pdfs as a user gets it, with no feature at all, with
-# `images`, `raster`, `embed` or `pdfium` alone, and with every feature it has,
-# which nothing else turns on all at once; then pdf-lint's library alone,
-# without the command line's dependencies.
-clippy:
+# Run the rows of `ci/feature-matrix.tsv` tagged for `kind` (`clippy`,
+# `test`, `doc`, or `msrv`). Each multi-crate row batches crates whose
+# transitive workspace feature closures match solo runs identically, held
+# to `cargo metadata` by crates/pdf-fixtures/tests/layers.rs.
+_matrix kind:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kind={{ kind }}
+    while IFS=$'\t' read -r crates_col features_col modes_col; do
+        case "$crates_col" in
+            ""|\#*|crates) continue ;;
+        esac
+        IFS=',' read -ra crates <<< "$crates_col"
+        pkgs=()
+        for c in "${crates[@]}"; do pkgs+=(-p "$c"); done
+        flags=()
+        if [ "$features_col" != "-" ]; then
+            read -ra flags <<< "$features_col"
+        fi
+        has_mode() { [[ ",$modes_col," == *",$1,"* ]]; }
+        case "$kind" in
+        clippy)
+            if has_mode clippy-all; then
+                cargo clippy --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --all-targets -- -D warnings
+            elif has_mode clippy-lib; then
+                cargo clippy --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --lib -- -D warnings
+            elif has_mode clippy; then
+                cargo clippy --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --lib --tests -- -D warnings
+            fi
+            ;;
+        test)
+            if has_mode test; then
+                cargo nextest run --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"}
+            fi
+            if has_mode doctest; then
+                cargo test --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --doc
+            fi
+            ;;
+        doc)
+            if has_mode doc; then
+                RUSTDOCFLAGS="-D warnings" cargo doc --locked "${pkgs[@]}" --no-deps ${flags[@]+"${flags[@]}"}
+            fi
+            ;;
+        msrv)
+            msrv=""
+            if has_mode msrv || has_mode msrv-doc; then
+                msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "crates/${crates[0]}/Cargo.toml" | head -n 1)
+            fi
+            if has_mode msrv; then
+                cargo "+$msrv" nextest run --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"}
+            fi
+            if has_mode msrv-doc; then
+                cargo "+$msrv" test --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --doc
+            fi
+            ;;
+        *)
+            echo "unknown _matrix kind: $kind" >&2
+            exit 2
+            ;;
+        esac
+    done < ci/feature-matrix.tsv
+
+_clippy-workspace:
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo clippy --locked --workspace --lib --bins -- -D warnings
-    cargo clippy --locked -p pdf-filters --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-filters --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-filters --no-default-features --features zlib-rs --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-objects --features filters --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-color --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-color --features icc --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-images --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-images --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-images --features icc,simd,zlib-rs,tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-content-streams --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-content-streams --features simd,image-ends,tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-semantics --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-semantics --features tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-linearize --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-linearize --features tracing,insecure-test-writer --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-linearize-lopdf --lib -- -D warnings
-    cargo clippy --locked -p pdf-fonts --features predefined-cmaps,tracing,embed --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-fonts --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-fonts --no-default-features --features embed --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-gfx --features predefined-cmaps,tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-gfx --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-gfx --no-default-features --features programs --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-gfx --no-default-features --features text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-gfx --no-default-features --features embed --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-gfx --no-default-features --features embed,text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-annots --features predefined-cmaps,tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-annots --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-annots --no-default-features --features programs --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-annots --no-default-features --features text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-forms --features predefined-cmaps,tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-forms --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-forms --no-default-features --features programs --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-forms --no-default-features --features text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-forms --no-default-features --features embed --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-forms --no-default-features --features embed,text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-raster --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-raster --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-raster --no-default-features --features programs --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-raster --no-default-features --features text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-raster --features predefined-cmaps,simd,zlib-rs,tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-structure --features tracing --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --no-default-features --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --no-default-features --features images --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --no-default-features --features raster --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --no-default-features --features embed --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --no-default-features --features text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --no-default-features --features pdfium --all-targets -- -D warnings
-    cargo clippy --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing,insecure-test-writer --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-lint --no-default-features --all-targets -- -D warnings
+
+# Lint every crate with its tests, binaries, and benchmarks (`--all-targets`),
+# then libraries and binary without test-only features (`--lib --bins`), then
+# every per-crate feature row in `ci/feature-matrix.tsv` (`--lib --tests`, or
+# `--all-targets` where a crate's benches gate on features).
+clippy: _clippy-workspace (_matrix "clippy")
 
 # Lint the libraries of the crates that read no file (`zero_io`) against
 # what such a crate must not call: a file, the environment, a process, the
@@ -193,112 +158,14 @@ zero-io:
 test-unit *args="--workspace":
     cargo nextest run --locked {{ args }}
 
-# Unit tests (through cargo-nextest) and doctests: the workspace's, where the
-# filters have both Flate backends, as pdf-structure's tests turn zlib-rs on,
-# and the content streams `image-ends`, as pdf-lint turns it on; then the
-# filters' with their default alone, miniz_oxide, the build a dependent that
-# names no feature gets, which the workspace's unified features hide, and with
-# zlib-rs alone; then the content streams' without `image-ends`, and with
-# it, `simd`, the dependencies' SIMD, and its spans, which nothing else
-# turns on and only its tests read; then pdf-semantics' without its clock,
-# and with its spans, which only its tests read; then pdf-linearize's
-# engine, without its adapter, and with its spans, which only its tests
-# read; then pdf-fonts' with Adobe's predefined CMaps and its spans, which
-# only its tests read, and what embeds a font, with no feature at all, and
-# with `embed` alone, without the reading's programs; then pdf-gfx's with what
-# lays text out in a font embedded, alone and with `text-layout`, without the
-# reading's programs, and pdf-forms' with what draws a value in a fallback
-# font, alone and with `text-layout`, without them; then pdf-color's,
-# pdf-images' and pdf-raster's across their default, stripped and optional
-# features; then pdf-structure's
-# with its spans, which only those tests read; then pdfs' as a user gets
-# it, without `image-ends`, which pdf-lint turns on, with no feature at all,
-# with `images`, `raster` or `embed` alone, and with every feature it forwards
-# but its test writer.
-test:
+_test-workspace:
     cargo nextest run --locked --workspace
     cargo test --locked --workspace --doc
-    cargo nextest run --locked -p pdf-filters
-    cargo test --locked -p pdf-filters --doc
-    cargo nextest run --locked -p pdf-filters --no-default-features
-    cargo test --locked -p pdf-filters --no-default-features --doc
-    cargo nextest run --locked -p pdf-filters --no-default-features --features zlib-rs
-    cargo test --locked -p pdf-filters --no-default-features --features zlib-rs --doc
-    cargo nextest run --locked -p pdf-objects --features filters
-    cargo test --locked -p pdf-objects --features filters --doc
-    cargo nextest run --locked -p pdf-color --no-default-features
-    cargo test --locked -p pdf-color --no-default-features --doc
-    cargo nextest run --locked -p pdf-color --features icc
-    cargo test --locked -p pdf-color --features icc --doc
-    cargo nextest run --locked -p pdf-images
-    cargo test --locked -p pdf-images --doc
-    cargo nextest run --locked -p pdf-images --no-default-features
-    cargo test --locked -p pdf-images --no-default-features --doc
-    cargo nextest run --locked -p pdf-images --features icc,simd,zlib-rs,tracing
-    cargo test --locked -p pdf-images --features icc,simd,zlib-rs,tracing --doc
-    cargo nextest run --locked -p pdf-content-streams
-    cargo test --locked -p pdf-content-streams --doc
-    cargo nextest run --locked -p pdf-content-streams --features simd,image-ends,tracing
-    cargo test --locked -p pdf-content-streams --features simd,image-ends,tracing --doc
-    cargo nextest run --locked -p pdf-semantics --no-default-features
-    cargo test --locked -p pdf-semantics --no-default-features --doc
-    cargo nextest run --locked -p pdf-semantics --features tracing
-    cargo test --locked -p pdf-semantics --features tracing --doc
-    cargo nextest run --locked -p pdf-linearize --no-default-features
-    cargo test --locked -p pdf-linearize --no-default-features --doc
-    cargo nextest run --locked -p pdf-linearize --features tracing
-    cargo test --locked -p pdf-linearize --features tracing --doc
-    cargo nextest run --locked -p pdf-fonts --features predefined-cmaps,tracing,embed
-    cargo test --locked -p pdf-fonts --features predefined-cmaps,tracing,embed --doc
-    cargo nextest run --locked -p pdf-fonts --no-default-features
-    cargo test --locked -p pdf-fonts --no-default-features --doc
-    cargo nextest run --locked -p pdf-fonts --no-default-features --features embed
-    cargo nextest run --locked -p pdf-gfx --features predefined-cmaps,tracing
-    cargo test --locked -p pdf-gfx --features predefined-cmaps,tracing --doc
-    cargo nextest run --locked -p pdf-gfx --no-default-features
-    cargo test --locked -p pdf-gfx --no-default-features --doc
-    cargo nextest run --locked -p pdf-gfx --no-default-features --features programs
-    cargo nextest run --locked -p pdf-gfx --no-default-features --features text-layout
-    cargo nextest run --locked -p pdf-gfx --no-default-features --features embed
-    cargo nextest run --locked -p pdf-gfx --no-default-features --features embed,text-layout
-    cargo test --locked -p pdf-gfx --no-default-features --features embed,text-layout --doc
-    cargo nextest run --locked -p pdf-annots --features predefined-cmaps,tracing
-    cargo test --locked -p pdf-annots --features predefined-cmaps,tracing --doc
-    cargo nextest run --locked -p pdf-annots --no-default-features
-    cargo test --locked -p pdf-annots --no-default-features --doc
-    cargo nextest run --locked -p pdf-annots --no-default-features --features programs
-    cargo nextest run --locked -p pdf-annots --no-default-features --features text-layout
-    cargo nextest run --locked -p pdf-forms --features predefined-cmaps,tracing
-    cargo test --locked -p pdf-forms --features predefined-cmaps,tracing --doc
-    cargo nextest run --locked -p pdf-forms --no-default-features
-    cargo test --locked -p pdf-forms --no-default-features --doc
-    cargo nextest run --locked -p pdf-forms --no-default-features --features programs
-    cargo nextest run --locked -p pdf-forms --no-default-features --features text-layout
-    cargo nextest run --locked -p pdf-forms --no-default-features --features embed
-    cargo nextest run --locked -p pdf-forms --no-default-features --features embed,text-layout
-    cargo test --locked -p pdf-forms --no-default-features --features embed,text-layout --doc
-    cargo nextest run --locked -p pdf-raster
-    cargo test --locked -p pdf-raster --doc
-    cargo nextest run --locked -p pdf-raster --no-default-features
-    cargo test --locked -p pdf-raster --no-default-features --doc
-    cargo nextest run --locked -p pdf-raster --no-default-features --features programs
-    cargo nextest run --locked -p pdf-raster --no-default-features --features text-layout
-    cargo nextest run --locked -p pdf-raster --features predefined-cmaps,simd,zlib-rs,tracing
-    cargo test --locked -p pdf-raster --features predefined-cmaps,simd,zlib-rs,tracing --doc
-    cargo nextest run --locked -p pdf-structure --features tracing
-    cargo test --locked -p pdf-structure --features tracing --doc
-    cargo nextest run --locked -p pdfs
-    cargo test --locked -p pdfs --doc
-    cargo nextest run --locked -p pdfs --no-default-features
-    cargo test --locked -p pdfs --no-default-features --doc
-    cargo nextest run --locked -p pdfs --no-default-features --features images
-    cargo test --locked -p pdfs --no-default-features --features images --doc
-    cargo nextest run --locked -p pdfs --no-default-features --features raster
-    cargo test --locked -p pdfs --no-default-features --features raster --doc
-    cargo nextest run --locked -p pdfs --no-default-features --features embed
-    cargo nextest run --locked -p pdfs --no-default-features --features pdfium
-    cargo nextest run --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing
-    cargo test --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing --doc
+
+# Unit/integration tests (through cargo-nextest) and doctests: the workspace's
+# unified build first, then every per-crate feature row in
+# `ci/feature-matrix.tsv`.
+test: _test-workspace (_matrix "test")
 
 # qpdf, the tests' oracle: its official Linux x86_64 zip at 12.4.2, kept in
 # target/ beside what it unpacks to (nothing is done where that's there),
@@ -307,7 +174,7 @@ test:
 # from a cache is checked before it's used: one that isn't it fails, never
 # unpacked or fetched over (delete it to fetch it again). A download is
 # written beside the zip and renamed to it once its SHA-256 holds. CI's
-# cache of the zip (ci.yml's `check` job) names this version and SHA-256 in
+# cache of the zip (ci.yml's `test` job) names this version and SHA-256 in
 # its path and key: a bump changes them there too.
 _qpdf:
     #!/usr/bin/env bash
@@ -339,29 +206,17 @@ _qpdf:
     mkdir -p "$dir"
     unzip -q "$zip" -d "$dir"
 
-# The tests of qpdf as the tests run it, pdf-fixtures'; then the tests that
-# set the reader, and what the writer writes, beside qpdf, pdf-structure's,
-# then the page trees pdf-semantics writes, then the fonts pdf-fonts embeds
-# (with `embed`, which a `-p` build has only where it's named, and what qpdf
-# says of each printed), then the annotations pdf-annots writes and the
-# appearances pdf-forms makes (with `embed`, so those in a fallback font
-# too), then the forms pdfs makes or extends with an annotation's font, and
-# the Group 4 images it puts on a page, then the checker's in pdf-lint, then
-# what pdf-linearize lays out, and its lopdf adapter, which `just test`
-# leaves out as ignored, against the pinned qpdf (the corpus tests aside).
+# Every ignored qpdf cross-check across the workspace (the corpus and
+# fixture-writer tests aside), run in parallel through cargo-nextest on the
+# workspace build (whose unified features already turn on `pdf-fonts/embed`
+# and `pdf-forms/embed` via `pdfs`, so this reuses `just test`'s binaries
+# with no extra compilations). `--success-output immediate` prints what
+# qpdf says for tests that emit diagnostics (such as pdf-fonts' written
+# cases).
 test-qpdf: _qpdf
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-fixtures -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-structure --lib qpdf::tests -- --ignored --skip a_corpus_ --skip the_fixtures_are_written
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-semantics --test qpdf -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-fonts --features embed --lib tests::written::qpdf_checks_the_written_cases_clean -- --ignored --exact --nocapture
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-annots --test qpdf -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-forms --features embed --test qpdf -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdfs --test annots -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdfs --test images -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-lint --lib qpdf:: -- --ignored --skip a_corpus_
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-lint --test qpdf -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize --test qpdf -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize-lopdf --test qpdf -- --ignored
+    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo nextest run --locked --workspace \
+        --run-ignored only --success-output immediate -E \
+        'package(pdf-fixtures) | (package(pdf-structure) & kind(lib) & test(/^qpdf::tests::/) & not test(a_corpus_) & not test(the_fixtures_are_written)) | (package(pdf-semantics) & binary(qpdf)) | (package(pdf-fonts) & kind(lib) & test(=tests::written::qpdf_checks_the_written_cases_clean)) | (package(pdf-annots) & binary(qpdf)) | (package(pdf-forms) & binary(qpdf)) | (package(pdfs) & (binary(annots) | binary(images))) | (package(pdf-lint) & ((kind(lib) & test(/^qpdf::/) & not test(a_corpus_)) | binary(qpdf))) | (package(pdf-linearize) & binary(qpdf)) | (package(pdf-linearize-lopdf) & binary(qpdf))'
 
 # PDFium, the oracle of the readers that follow PDFium's rules: the build
 # pdfium-oracle.lock pins (pdfium-binaries' Linux x86_64 build of
@@ -451,48 +306,14 @@ fuzzing:
     RUSTFLAGS="--cfg fuzzing" cargo clippy --locked --workspace --lib --target-dir target/fuzzing -- -D warnings
     RUSTFLAGS="--cfg fuzzing" cargo clippy --locked -p pdf-crypt -p pdf-structure -p pdf-linearize --lib --target-dir target/fuzzing -- -D warnings
 
-# Build the API docs, failing on warnings: with every feature on, then
-# as they're published, then pdf-content-streams without `image-ends`,
-# which pdf-lint turns on, and pdf-semantics without its clock, as pdf-lint
-# takes it, which the workspace's unified features would hide, then
-# pdf-linearize's engine, without its adapter, then pdf-fonts with no feature,
-# and with what embeds a font alone, then pdf-gfx with no feature, and with
-# what lays text out in a font embedded, alone and with `text-layout`, then
-# pdf-forms with no feature, and with what draws a value in a fallback font,
-# alone and with `text-layout`, then pdf-images and pdf-raster with and
-# without their defaults, then pdfs as it's published, with no feature, with
-# `images`, `raster`, `embed` or `pdfium` alone, which a link to what only a
-# feature has would fail, then pdf-lint's library alone, without the command
-# line's dependencies.
-doc:
+_doc-workspace:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-filters --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-objects --no-deps --features filters
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-color --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-content-streams --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-images --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-images --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-semantics --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-linearize --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-fonts --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-fonts --no-deps --no-default-features --features embed
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-gfx --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-gfx --no-deps --no-default-features --features embed
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-gfx --no-deps --no-default-features --features embed,text-layout
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-annots --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-forms --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-forms --no-deps --no-default-features --features embed
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-forms --no-deps --no-default-features --features embed,text-layout
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-raster --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-raster --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features images
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features raster
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features embed
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features pdfium
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-lint --no-deps --no-default-features
+
+# Build the API docs, failing on warnings: with every feature on, with
+# workspace defaults, then every per-crate feature row in
+# `ci/feature-matrix.tsv`.
+doc: _doc-workspace (_matrix "doc")
 
 # Build this platform's release archive in dist/, and check it runs as
 # it's unpacked, as the release workflow does each
@@ -913,218 +734,10 @@ color-semver: (_semver "pdf-color")
 # Check every published crate's public API against crates.io.
 semver: tokenizer-semver objects-semver filters-semver crypt-semver color-semver lint-semver
 
-# Test the tokenizer on its oldest supported Rust, which must be installed.
-tokenizer-msrv:
-    cargo +{{ tokenizer_msrv }} nextest run --locked -p pdf-tokenizer
-    cargo +{{ tokenizer_msrv }} test --locked -p pdf-tokenizer --doc
-
-# Test the filters on their oldest supported Rust, which must be installed,
-# without a Flate backend and with both Flate backends.
-filters-msrv:
-    cargo +{{ filters_msrv }} nextest run --locked -p pdf-filters --no-default-features
-    cargo +{{ filters_msrv }} test --locked -p pdf-filters --no-default-features --doc
-    cargo +{{ filters_msrv }} nextest run --locked -p pdf-filters --all-features
-    cargo +{{ filters_msrv }} test --locked -p pdf-filters --all-features --doc
-
-# Test pdf-crypt on its oldest supported Rust, which must be installed.
-crypt-msrv:
-    cargo +{{ crypt_msrv }} nextest run --locked -p pdf-crypt
-    cargo +{{ crypt_msrv }} test --locked -p pdf-crypt --doc
-
-# Test cff-font on its oldest supported Rust, which must be installed.
-cff-font-msrv:
-    cargo +{{ cff_font_msrv }} nextest run --locked -p cff-font
-    cargo +{{ cff_font_msrv }} test --locked -p cff-font --doc
-
-# Test pdf-objects on its oldest supported Rust, which must be installed,
-# with default features and with `filters`.
-objects-msrv:
-    cargo +{{ objects_msrv }} nextest run --locked -p pdf-objects
-    cargo +{{ objects_msrv }} test --locked -p pdf-objects --doc
-    cargo +{{ objects_msrv }} nextest run --locked -p pdf-objects --features filters
-    cargo +{{ objects_msrv }} test --locked -p pdf-objects --features filters --doc
-
-# Test pdf-structure on its oldest supported Rust, which must be installed,
-# without its spans and with them.
-structure-msrv:
-    cargo +{{ structure_msrv }} nextest run --locked -p pdf-structure
-    cargo +{{ structure_msrv }} test --locked -p pdf-structure --doc
-    cargo +{{ structure_msrv }} nextest run --locked -p pdf-structure --features tracing
-    cargo +{{ structure_msrv }} test --locked -p pdf-structure --features tracing --doc
-
-# Test pdf-content-streams on its oldest Rust, then with `image-ends` on
-# that feature's, and with it, `simd` and `tracing`, each of which must be
-# installed.
-content-msrv:
-    cargo +{{ content_msrv }} nextest run --locked -p pdf-content-streams
-    cargo +{{ content_msrv }} test --locked -p pdf-content-streams --doc
-    cargo +{{ content_msrv }} nextest run --locked -p pdf-content-streams --features image-ends
-    cargo +{{ content_msrv }} test --locked -p pdf-content-streams --features image-ends --doc
-    cargo +{{ content_msrv }} nextest run --locked -p pdf-content-streams --features image-ends,simd,tracing
-    cargo +{{ content_msrv }} test --locked -p pdf-content-streams --features image-ends,simd,tracing --doc
-
-# Test pdf-semantics on its oldest supported Rust, which must be installed,
-# as it's published, without its clock and with its spans.
-semantics-msrv:
-    cargo +{{ semantics_msrv }} nextest run --locked -p pdf-semantics
-    cargo +{{ semantics_msrv }} test --locked -p pdf-semantics --doc
-    cargo +{{ semantics_msrv }} nextest run --locked -p pdf-semantics --no-default-features
-    cargo +{{ semantics_msrv }} test --locked -p pdf-semantics --no-default-features --doc
-    cargo +{{ semantics_msrv }} nextest run --locked -p pdf-semantics --features tracing
-    cargo +{{ semantics_msrv }} test --locked -p pdf-semantics --features tracing --doc
-
-# Test pdf-color on its oldest supported Rust, which must be installed, without
-# `icc` and with it.
-color-msrv:
-    cargo +{{ color_msrv }} nextest run --locked -p pdf-color
-    cargo +{{ color_msrv }} test --locked -p pdf-color --doc
-    cargo +{{ color_msrv }} nextest run --locked -p pdf-color --features icc
-    cargo +{{ color_msrv }} test --locked -p pdf-color --features icc --doc
-
-# Test pdf-images on its oldest supported Rust, which must be installed, with
-# no feature and with every optional feature.
-images-msrv:
-    cargo +{{ images_msrv }} nextest run --locked -p pdf-images
-    cargo +{{ images_msrv }} test --locked -p pdf-images --doc
-    cargo +{{ images_msrv }} nextest run --locked -p pdf-images --features icc,simd,zlib-rs,tracing
-    cargo +{{ images_msrv }} test --locked -p pdf-images --features icc,simd,zlib-rs,tracing --doc
-
-# Test pdf-fonts on its oldest supported Rust, as it's published, skrifa and
-# cff-font among it, with no feature, with its spans, and with what embeds a
-# font, subsetter among it, which must be installed.
-fonts-msrv:
-    cargo +{{ fonts_msrv }} nextest run --locked -p pdf-fonts
-    cargo +{{ fonts_msrv }} test --locked -p pdf-fonts --doc
-    cargo +{{ fonts_msrv }} nextest run --locked -p pdf-fonts --no-default-features
-    cargo +{{ fonts_msrv }} test --locked -p pdf-fonts --no-default-features --doc
-    cargo +{{ fonts_msrv }} nextest run --locked -p pdf-fonts --features tracing
-    cargo +{{ fonts_msrv }} test --locked -p pdf-fonts --features tracing --doc
-    cargo +{{ fonts_msrv }} nextest run --locked -p pdf-fonts --features embed
-    cargo +{{ fonts_msrv }} test --locked -p pdf-fonts --features embed --doc
-
-# Test pdf-fonts with `predefined-cmaps` on that feature's oldest Rust, which must
-# be installed.
-fonts-cmaps-msrv:
-    cargo +{{ fonts_msrv }} nextest run --locked -p pdf-fonts --features predefined-cmaps
-    cargo +{{ fonts_msrv }} test --locked -p pdf-fonts --features predefined-cmaps --doc
-
-# Test pdf-gfx on its oldest supported Rust, as it's published, with no
-# feature, with its spans (`tracing`), and with what lays text out in a font
-# embedded (`embed`), subsetter and cff-font among it, with `text-layout` and
-# alone, which must be installed.
-gfx-msrv:
-    cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx
-    cargo +{{ gfx_msrv }} test --locked -p pdf-gfx --doc
-    cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx --no-default-features
-    cargo +{{ gfx_msrv }} test --locked -p pdf-gfx --no-default-features --doc
-    cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx --features tracing
-    cargo +{{ gfx_msrv }} test --locked -p pdf-gfx --features tracing --doc
-    cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx --features embed
-    cargo +{{ gfx_msrv }} test --locked -p pdf-gfx --features embed --doc
-    cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx --no-default-features --features embed
-
-# Test pdf-gfx with `predefined-cmaps` on that feature's oldest Rust, which
-# must be installed.
-gfx-cmaps-msrv:
-    cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx --features predefined-cmaps
-    cargo +{{ gfx_msrv }} test --locked -p pdf-gfx --features predefined-cmaps --doc
-
-# Test pdf-annots on its oldest supported Rust, as it's published, with no
-# feature, and with its spans (`tracing`), which must be installed.
-annots-msrv:
-    cargo +{{ annots_msrv }} nextest run --locked -p pdf-annots
-    cargo +{{ annots_msrv }} test --locked -p pdf-annots --doc
-    cargo +{{ annots_msrv }} nextest run --locked -p pdf-annots --no-default-features
-    cargo +{{ annots_msrv }} test --locked -p pdf-annots --no-default-features --doc
-    cargo +{{ annots_msrv }} nextest run --locked -p pdf-annots --features tracing
-    cargo +{{ annots_msrv }} test --locked -p pdf-annots --features tracing --doc
-
-# Test pdf-annots with `predefined-cmaps` on that feature's oldest Rust, which
-# must be installed.
-annots-cmaps-msrv:
-    cargo +{{ annots_msrv }} nextest run --locked -p pdf-annots --features predefined-cmaps
-    cargo +{{ annots_msrv }} test --locked -p pdf-annots --features predefined-cmaps --doc
-
-# Test pdf-forms on its oldest supported Rust, as it's published, with no
-# feature, with its spans (`tracing`), and with what draws a value in a
-# fallback font (`embed`), subsetter and cff-font among it, with `text-layout`
-# and alone, which must be installed.
-forms-msrv:
-    cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms
-    cargo +{{ forms_msrv }} test --locked -p pdf-forms --doc
-    cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms --no-default-features
-    cargo +{{ forms_msrv }} test --locked -p pdf-forms --no-default-features --doc
-    cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms --features tracing
-    cargo +{{ forms_msrv }} test --locked -p pdf-forms --features tracing --doc
-    cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms --features embed
-    cargo +{{ forms_msrv }} test --locked -p pdf-forms --features embed --doc
-    cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms --no-default-features --features embed
-
-# Test pdf-forms with `predefined-cmaps` on that feature's oldest Rust, which
-# must be installed.
-forms-cmaps-msrv:
-    cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms --features predefined-cmaps
-    cargo +{{ forms_msrv }} test --locked -p pdf-forms --features predefined-cmaps --doc
-
-# Test pdf-raster on its oldest supported Rust, as it's published, with no
-# feature, and with SIMD, zlib-rs, and numeric spans (`tracing`), which must
-# be installed.
-raster-msrv:
-    cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster
-    cargo +{{ raster_msrv }} test --locked -p pdf-raster --doc
-    cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster --no-default-features
-    cargo +{{ raster_msrv }} test --locked -p pdf-raster --no-default-features --doc
-    cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster --features simd,zlib-rs,tracing
-    cargo +{{ raster_msrv }} test --locked -p pdf-raster --features simd,zlib-rs,tracing --doc
-
-# Test pdf-raster with `predefined-cmaps` on that feature's oldest Rust, which
-# must be installed.
-raster-cmaps-msrv:
-    cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster --features predefined-cmaps
-    cargo +{{ raster_msrv }} test --locked -p pdf-raster --features predefined-cmaps --doc
-
-# Test pdf-linearize on its oldest supported Rust, which must be installed,
-# with its adapter and without, and with its spans (`tracing`); and the lopdf
-# adapter's crate, never published, on the same Rust, which its manifest names.
-linearize-msrv:
-    cargo +{{ linearize_msrv }} nextest run --locked -p pdf-linearize
-    cargo +{{ linearize_msrv }} test --locked -p pdf-linearize --doc
-    cargo +{{ linearize_msrv }} nextest run --locked -p pdf-linearize --no-default-features
-    cargo +{{ linearize_msrv }} test --locked -p pdf-linearize --no-default-features --doc
-    cargo +{{ linearize_msrv }} nextest run --locked -p pdf-linearize --features tracing
-    cargo +{{ linearize_msrv }} test --locked -p pdf-linearize --features tracing --doc
-    cargo +{{ linearize_msrv }} nextest run --locked -p pdf-linearize-lopdf
-    cargo +{{ linearize_msrv }} test --locked -p pdf-linearize-lopdf --doc
-
-# Test pdfs on its oldest supported Rust, which must be installed, as it's
-# published, with no feature, with `images` or `raster` alone, and with every
-# feature it forwards but its test writer.
-pdfs-msrv:
-    cargo +{{ pdfs_msrv }} nextest run --locked -p pdfs
-    cargo +{{ pdfs_msrv }} test --locked -p pdfs --doc
-    cargo +{{ pdfs_msrv }} nextest run --locked -p pdfs --no-default-features
-    cargo +{{ pdfs_msrv }} test --locked -p pdfs --no-default-features --doc
-    cargo +{{ pdfs_msrv }} nextest run --locked -p pdfs --no-default-features --features images
-    cargo +{{ pdfs_msrv }} nextest run --locked -p pdfs --no-default-features --features raster
-    cargo +{{ pdfs_msrv }} nextest run --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing
-    cargo +{{ pdfs_msrv }} test --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing --doc
-
-# Test pdf-arlington on its oldest supported Rust, which must be installed.
-arlington-msrv:
-    cargo +{{ arlington_msrv }} nextest run --locked -p pdf-arlington
-    cargo +{{ arlington_msrv }} test --locked -p pdf-arlington --doc
-
-# Test pdf-lint on its oldest supported Rust, which must be installed, as
-# it's published, the command line among it, and its library alone, without
-# the command line's dependencies.
-lint-msrv:
-    cargo +{{ lint_msrv }} nextest run --locked -p pdf-lint
-    cargo +{{ lint_msrv }} test --locked -p pdf-lint --doc
-    cargo +{{ lint_msrv }} nextest run --locked -p pdf-lint --no-default-features
-    cargo +{{ lint_msrv }} test --locked -p pdf-lint --no-default-features --doc
-
-# Test every crate on its oldest supported Rust.
-msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structure-msrv content-msrv semantics-msrv color-msrv images-msrv fonts-msrv fonts-cmaps-msrv gfx-msrv gfx-cmaps-msrv annots-msrv annots-cmaps-msrv forms-msrv forms-cmaps-msrv raster-msrv raster-cmaps-msrv linearize-msrv pdfs-msrv arlington-msrv lint-msrv
+# Test every crate on its oldest supported Rust (`rust-version` in each
+# crate's Cargo.toml, which must be installed), driven by
+# `ci/feature-matrix.tsv`.
+msrv: (_matrix "msrv")
 
 # Fuzz a target for a while, on nightly with cargo-fuzz: `tokenize`, the
 # tokenizer, by ISO 32000-2's rules and PDFium's; `filters`, the filters,
