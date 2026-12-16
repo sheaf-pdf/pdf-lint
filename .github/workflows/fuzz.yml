@@ -23,6 +23,17 @@ on:
 permissions:
   contents: read
 
+# A pull request's run is cancelled when a newer push to it starts one:
+# its newest commit is the one checked to the end. A re-run (a job run
+# again by hand) cancels nothing, and waits while another run of the pull
+# request goes on, so that a re-run of an older commit's run never cancels
+# the newest commit's. Every other run (a push to main, a scheduled run, a
+# manual one) is a group of its own, never cancelled or held back by
+# another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
 env:
   CARGO_TERM_COLOR: always
   # The nightly the targets build on, which `just fuzz` reads, pinned so
@@ -149,8 +160,13 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+      # What a target that failed left in fuzz/artifacts, kept when the run
+      # is cancelled too (a newer push to the pull request cancels it, as
+      # above): the bucket goes on through its other targets after one
+      # fails, and the newer commit's run, from another random start, may
+      # not find the same input.
       - name: Keep what it found
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts-${{ matrix.group }}

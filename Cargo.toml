@@ -102,6 +102,20 @@ print_stdout = "warn"
 print_stderr = "warn"
 dbg_macro = "warn"
 
+# Line tables alone of the debug info, in every dev build and test: a
+# panic's backtrace still names each frame's file and line, and a test
+# binary is a fraction of the size full debug info makes it (the rest
+# describes variables and types to a debugger), which is most of what the
+# test matrix writes to disk and links. CARGO_PROFILE_DEV_DEBUG=full
+# brings it back for a session under a debugger. Said twice: here, and in
+# fuzz/Cargo.toml, a workspace of its own, whose targets `just fuzzing`
+# checks into the target dir where it lints these crates under
+# `--cfg fuzzing`, so that the two share their dependencies' builds. A
+# profile here changes no crate as it's published, nor `just package`'s
+# build of each as it's packaged, which keeps full debug info.
+[profile.dev]
+debug = "line-tables-only"
+
 # pdf-crypt's revision 6 hash runs thousands of AES blocks and SHA-2
 # digests for a password; it and the RustCrypto crates under it built
 # optimized in tests too, which then take a fraction of a second, not

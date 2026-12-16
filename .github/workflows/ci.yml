@@ -1,21 +1,61 @@
 name: CI
 
-# Pushes to main, and pull requests: a push to a pull request's branch
-# runs once, not once as a push and again as the pull request.
+# Pushes to main and pull requests (a push to a pull request's branch runs
+# once, not once as a push and again as the pull request), a weekly run on
+# main, and a run by hand.
 on:
   push:
     branches: [main]
   pull_request:
+  # Weekly, on main: the whole suite on the newest stable Rust, every job
+  # built from nothing, and the run that saves the dependencies' builds to
+  # the cache (DEPENDENCY_CACHE_SAVE).
+  schedule:
+    - cron: "41 3 * * 0"
+  # By hand: on main, the same as the weekly run; on another branch, a run
+  # as a push's is, restoring main's cache and saving none (a branch's
+  # cache would be read by nothing but a pull request into that branch).
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A pull request's run is cancelled when a newer push to it starts one:
+# its newest commit is the one checked to the end. A re-run (a job run
+# again by hand) cancels nothing, and waits while another run of the pull
+# request goes on, so that a re-run of an older commit's run never cancels
+# the newest commit's. Every other run, a push to main's among them, is a
+# group of its own, never cancelled or held back by another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
 env:
   CARGO_TERM_COLOR: always
+  # Every build without incremental state, as the justfile's recipes have
+  # it, said here for the steps that run cargo themselves (pdf-structure's
+  # on Windows) rather than left to an action to set.
+  CARGO_INCREMENTAL: 0
+  # Whether this run saves the dependencies' builds to GitHub's cache: the
+  # weekly run and a manual one on main alone, which restore nothing and
+  # build everything, so that what they save was all built by the run that
+  # saves it. Every other run restores the newest saved and saves nothing,
+  # so that the saved builds change at most weekly and few generations are
+  # held (an older one expires a week after its last restore), well under
+  # the repository's 10 GB with fuzz.yml's corpora.
+  # No env var rust-cache folds into its key (CARGO*, RUST*, CC*, CFLAGS*,
+  # CXX*, CMAKE*) may differ between runs: a run that differs restores
+  # nothing.
+  DEPENDENCY_CACHE_SAVE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
 
-# Each step runs a recipe from the justfile, so `just ci` locally checks the
+# Each check runs a recipe from the justfile, so `just ci` locally checks the
 # same things, but `structure-windows`'s, which is cargo's on Windows, and
-# `semver`'s, which needs cargo-semver-checks and cargo-public-api.
+# `semver`'s, which needs cargo-semver-checks and cargo-public-api. The
+# dependencies' builds are kept in GitHub's cache, saved by the weekly run
+# and a manual one on main alone (DEPENDENCY_CACHE_SAVE), and qpdf's zip
+# once under its pin: a cache added here is saved as rarely, its size said
+# beside it, so that every cache stays well under the repository's 10 GB
+# with fuzz.yml's corpora.
 jobs:
   check:
     name: Rust checks
@@ -27,6 +67,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # The dependencies' builds (what target/ holds under the name of a
+      # package outside the workspace: no workspace crate's fingerprint, so
+      # every run builds, lints and tests the workspace's crates anew; and
+      # cargo's registry; not the tools, which are installed each run),
+      # saved by the weekly run and a manual one on main alone
+      # (DEPENDENCY_CACHE_SAVE), which restore nothing (lookup-only), and
+      # restored by every other run: the action drops what's over a week
+      # old from a cache it restores under another key, so a build carried
+      # from one save into the next would be dropped by every run of the
+      # week after. At most about 0.5 GB saved (estimated from a local build
+      # with full debug info; the save's log says it). After the toolchain's
+      # install, since the key names each toolchain installed, and before
+      # every other cache step: post steps run in reverse, so theirs save
+      # before this one's clears target/ of all but the dependencies'
+      # builds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "false"
+          save-if: ${{ env.DEPENDENCY_CACHE_SAVE }}
+          lookup-only: ${{ env.DEPENDENCY_CACHE_SAVE }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
@@ -41,6 +101,15 @@ jobs:
         run: just fuzzing
       - name: Test (including doctests)
         run: just test
+      # qpdf's release zip (4 MB), saved under its pin where the cache hasn't
+      # it yet; `_qpdf` holds it to the SHA-256 it pins before unpacking it,
+      # whatever the cache holds. The path and the key are that pin's (its
+      # version and SHA-256): a bump of `_qpdf` is made here too.
+      - name: qpdf's zip, from the cache
+        uses: actions/cache@v6
+        with:
+          path: target/qpdf-12.4.2-bin-linux-x86_64.zip
+          key: qpdf-12.4.2-db367d897829f22c4198ce1094143c9d467bd6ee7dfabc44ba6f02056b24f8b1
       # The tests that set the reader, and what the writer writes, beside
       # qpdf, the oracle, against the qpdf the recipe fetches at its
       # pinned version.
@@ -61,10 +130,26 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      # The dependencies' builds, as in `check`: at most about 0.4 GB saved.
+      # Before the pdfium-oracle action, so that its cache of the PDFium
+      # build saves first.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "false"
+          save-if: ${{ env.DEPENDENCY_CACHE_SAVE }}
+          lookup-only: ${{ env.DEPENDENCY_CACHE_SAVE }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
       - uses: extractions/setup-just@v4
+      # What the dependencies' cache restores of target/pdfium-N is its
+      # folders alone, every file taken out when it was saved (its cleaning
+      # keeps builds alone), and pdfium-oracle refuses a build's folder that
+      # is there without its library rather than fetch over it: removed, so
+      # that the action's own cache gives the build whole or, where that
+      # misses (the lock changed, say), its fetch does.
+      - name: Remove the emptied PDFium folders the dependencies' cache restores
+        run: rm -rf target/pdfium-*
       # pdfium-oracle at the version pdfium-oracle.lock names, from its
       # release, its SHA-256 and attestation verified; then the build the
       # lock pins, into target/, held to the lock's SHA-256s and its own
@@ -134,6 +219,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      # The dependencies' builds, as in `check`: pdf-structure's alone, built
+      # for Windows (not measured locally; about 0.2 GB expected, the save's
+      # log says it).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "false"
+          save-if: ${{ env.DEPENDENCY_CACHE_SAVE }}
+          lookup-only: ${{ env.DEPENDENCY_CACHE_SAVE }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
@@ -159,6 +252,14 @@ jobs:
           for tc in $(sed -n 's/^rust-version = "\(.*\)"$/\1/p' crates/*/Cargo.toml | sort -u); do
             rustup toolchain install "$tc" --profile minimal --no-self-update
           done
+      # The dependencies' builds on 1.92, as in `check`: at most about
+      # 0.35 GB saved. After every toolchain's install: the key names each
+      # toolchain installed, the runner's own stable among them.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "false"
+          save-if: ${{ env.DEPENDENCY_CACHE_SAVE }}
+          lookup-only: ${{ env.DEPENDENCY_CACHE_SAVE }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
