@@ -24,12 +24,15 @@ permissions:
   contents: read
 
 # A pull request's run is cancelled when a newer push to it starts one:
-# its newest commit is the one checked to the end. Every other run (a push
-# to main, a scheduled run, a manual one) is a group of its own, never
-# cancelled or held back by another.
+# its newest commit is the one checked to the end. A re-run (a job run
+# again by hand) cancels nothing, and waits while another run of the pull
+# request goes on, so that a re-run of an older commit's run never cancels
+# the newest commit's. Every other run (a push to main, a scheduled run, a
+# manual one) is a group of its own, never cancelled or held back by
+# another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 env:
   CARGO_TERM_COLOR: always
