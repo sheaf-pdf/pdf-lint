@@ -293,7 +293,9 @@ test:
 # each time it's unpacked, so a zip kept from an earlier run or restored
 # from a cache is checked before it's used: one that isn't it fails, never
 # unpacked or fetched over (delete it to fetch it again). A download is
-# written beside the zip and renamed to it once its SHA-256 holds.
+# written beside the zip and renamed to it once its SHA-256 holds. CI's
+# cache of the zip (ci.yml's `check` job) names this version and SHA-256 in
+# its path and key: a bump changes them there too.
 _qpdf:
     #!/usr/bin/env bash
     set -euo pipefail

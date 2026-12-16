@@ -64,19 +64,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      # The dependencies' builds (target/ but the workspace's own crates,
-      # which every run builds, lints and tests anew; and cargo's registry;
-      # not the tools, which are installed each run), restored by a push's
-      # and a pull request's runs, saved by the weekly and manual runs alone
-      # (DEPENDENCY_CACHE_SAVE), which restore nothing (lookup-only): the
-      # action drops what's over a week old from a cache it restores under
-      # another key, so a build carried from one save into the next would be
-      # dropped by every run of the week after. At most about 0.5 GB saved
-      # (estimated from a local build with full debug info; the save's log
-      # says it). After the toolchain's install, since the key names each
-      # toolchain installed, and before every other cache step: post steps
-      # run in reverse, so theirs save before this one's clears target/ of
-      # all but the dependencies' builds.
+      # The dependencies' builds (what target/ holds under the name of a
+      # package outside the workspace: no workspace crate's fingerprint, so
+      # every run builds, lints and tests the workspace's crates anew; and
+      # cargo's registry; not the tools, which are installed each run),
+      # restored by a push's and a pull request's runs, saved by the weekly
+      # and manual runs alone (DEPENDENCY_CACHE_SAVE), which restore nothing
+      # (lookup-only): the action drops what's over a week old from a cache
+      # it restores under another key, so a build carried from one save into
+      # the next would be dropped by every run of the week after. At most
+      # about 0.5 GB saved (estimated from a local build with full debug
+      # info; the save's log says it). After the toolchain's install, since
+      # the key names each toolchain installed, and before every other cache
+      # step: post steps run in reverse, so theirs save before this one's
+      # clears target/ of all but the dependencies' builds.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: "false"
@@ -215,7 +216,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       # The dependencies' builds, as in `check`: pdf-structure's alone, built
-      # for Windows (not measured locally; the budget allows 0.2 GB).
+      # for Windows (not measured locally; about 0.2 GB expected, the save's
+      # log says it).
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: "false"
