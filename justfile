@@ -9,8 +9,9 @@
 # again after an edit. CARGO_INCREMENTAL set by the caller wins
 # (`CARGO_INCREMENTAL=1 just test-unit -p pdf-objects` keeps it). The dev
 # profile's debug info is line tables alone (Cargo.toml's `[profile.dev]`,
-# and fuzz/Cargo.toml's), but in `_package`'s builds of a packaged crate,
-# which take no profile of the workspace's.
+# and fuzz/Cargo.toml's); `_package-run`'s verification builds of packaged
+# crates (which take no workspace profile) set `CARGO_PROFILE_DEV_DEBUG=0`
+# unless set by the caller.
 export CARGO_INCREMENTAL := env("CARGO_INCREMENTAL", "0")
 
 # The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, cff-font,
@@ -63,6 +64,17 @@ pdfium_oracle_version := `sed -n 's/^tool[[:space:]]*=[[:space:]]*"\([^"]*\)".*/
 # layering test, crates/pdf-fixtures/tests/layers.rs, holds this list to),
 # whose libraries `zero-io` lints.
 zero_io := "pdf-tokenizer pdf-filters pdf-crypt cff-font pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
+
+# The published crates `just package` verifies, split into two sets:
+# `package_alone`, crates whose published version on crates.io satisfies
+# their dependents' requirement (`pdf-tokenizer` 0.2), verified by
+# themselves so dependents still resolve against crates.io; and
+# `package_together`, the remaining published crates, verified in one
+# shared fresh target directory and local overlay so each crate and
+# dependency builds once rather than up to nineteen times. Held to every
+# published crate in the workspace by crates/pdf-fixtures/tests/layers.rs.
+package_alone := "pdf-tokenizer"
+package_together := "pdf-objects pdf-filters pdf-crypt cff-font pdf-color pdf-images pdf-structure pdf-content-streams pdf-semantics pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdfs pdf-arlington pdf-lint"
 
 # List the recipes.
 default:
@@ -550,30 +562,32 @@ cff-font-no-std:
 # Cross-platform, no_std, core-only and release-archive builds.
 targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only cff-font-no-std
 
-# Package a crate as a publish would, in a target directory of its own,
-# target/<the crate's name without `pdf-`>-package, made fresh each time (a
-# stale one passes or fails falsely), and check what the package holds: its
-# sources, README, CHANGELOG, manifest and lock, and nothing else, no
-# benchmark among them, but the files a crate's own list below names, each of
-# which it must hold. The benchmarks' target is declared in the manifest
-# while `benches/` is outside `include`, so cargo drops it from the
-# packaged manifest with a warning, which is expected, as is one for each
-# test outside it; the check reads that manifest. The dry run asks the
-# registry, so it needs the network.
-_package crate *beside:
+# Package and verify `verify_crates` in a fresh target directory `dir`
+# (under the workspace root) and isolated `CARGO_HOME`, then check each
+# crate in `check_crates` for allowed files and no `[[bench]]` target in
+# its packaged manifest. Removes `dir` on success; leaves it for inspection
+# on failure. Verification builds compile with `CARGO_PROFILE_DEV_DEBUG=0`
+# unless set by the caller (no verify binary runs, and no compiled artifact
+# enters a `.crate` archive). The dry run asks the registry, so it needs
+# the network.
+_package-run dir verify_crates check_crates:
     #!/usr/bin/env bash
     set -euo pipefail
-    crate={{ crate }}
-    dir=$PWD/target/${crate#pdf-}-package
+    shopt -s nullglob
+    read -ra verify <<< "{{ verify_crates }}"
+    read -ra check <<< "{{ check_crates }}"
+    if [ "${#verify[@]}" -eq 0 ]; then exit 0; fi
+    dir=$PWD/{{ dir }}
     rm -rf "$dir"
     # A crate of the family the package depends on at a version not yet on
     # crates.io (an alpha, named exactly) is packaged beside it, as a publish
-    # in order would: cargo verifies the package against that one, through a
-    # registry of its own, instead of asking crates.io for it. Cargo unpacks
-    # that local registry into `$CARGO_HOME/registry/src/-*` keyed by `$dir`
-    # and reuses an earlier unpack at the same version without checking the
-    # `.crate` bytes, so give the run a fresh `CARGO_HOME` under `$dir` that
-    # shares only crates.io's index, cache, and unpacked sources.
+    # in order would: cargo verifies each package against the earlier ones
+    # through a registry of its own, instead of asking crates.io for them.
+    # Cargo unpacks that local registry into `$CARGO_HOME/registry/src/-*`
+    # keyed by `$dir` and reuses an earlier unpack at the same version
+    # without checking the `.crate` bytes, so give the run a fresh
+    # `CARGO_HOME` under `$dir` that shares only crates.io's index, cache,
+    # and unpacked sources.
     cargo_home=${CARGO_HOME:-$HOME/.cargo}
     mkdir -p "$dir/cargo-home/registry/src"
     for f in config.toml config; do
@@ -585,75 +599,101 @@ _package crate *beside:
     for s in "$cargo_home"/registry/src/index.*; do
         if [ -e "$s" ]; then ln -s "$s" "$dir/cargo-home/registry/src/"; fi
     done
-    packages=(-p "$crate")
-    for b in {{ beside }}; do packages+=(-p "$b"); done
-    CARGO_HOME="$dir/cargo-home" CARGO_TARGET_DIR="$dir" cargo publish --dry-run --locked "${packages[@]}"
-    CARGO_HOME="$dir/cargo-home" CARGO_TARGET_DIR="$dir" cargo package --list --locked -p "$crate" > "$dir/files.txt"
-    # What a crate's package holds beside those, file by file, so that a file
-    # added beside them still fails: pdf-fonts' data, each file with its
-    # terms (Adobe's metrics and their notice, the two glyph lists), and the
-    # FreeType Project License; pdf-arlington's build script, which embeds
-    # the model, the model's licence and notice, where it's from, and the
-    # corrections and additions the build makes to the copy it embeds. A
-    # crate's files of one kind may be held instead by where they are and
-    # how many, `tables` and `count`, so that one added, dropped or put
-    # elsewhere fails without a line for each: the model's tables,
-    # upstream's files in `model/tsv/latest`, 613 at the commit
-    # `model/SOURCE.md` names (the count moves with them).
-    extra=()
-    tables=
-    count=0
-    case "$crate" in
-    pdf-fonts)
-        extra=(
-            assets/afm/Courier.afm assets/afm/Courier-Bold.afm
-            assets/afm/Courier-BoldOblique.afm assets/afm/Courier-Oblique.afm
-            assets/afm/Helvetica.afm assets/afm/Helvetica-Bold.afm
-            assets/afm/Helvetica-BoldOblique.afm assets/afm/Helvetica-Oblique.afm
-            assets/afm/Symbol.afm assets/afm/Times-Bold.afm
-            assets/afm/Times-BoldItalic.afm assets/afm/Times-Italic.afm
-            assets/afm/Times-Roman.afm assets/afm/ZapfDingbats.afm
-            assets/afm/MustRead.html assets/glyphlist.txt assets/zapfdingbats.txt
-            FTL.TXT
-        ) ;;
-    pdf-arlington)
-        extra=(
-            build.rs model/LICENSE model/NOTICE.txt model/SOURCE.md
-            model/corrections.tsv model/additions/EncodingMap.tsv
-            model/additions/FieldChoice.tsv model/additions/FieldTx.tsv
-        )
-        tables='model/tsv/latest/[^/]+\.tsv'
-        count=613 ;;
-    esac
-    : > "$dir/extra.txt"
-    if [ "${#extra[@]}" -gt 0 ]; then printf '%s\n' "${extra[@]}" > "$dir/extra.txt"; fi
-    kinds='src/.*\.rs|README\.md|CHANGELOG\.md|Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|\.cargo_vcs_info\.json'
-    if [ -n "$tables" ]; then kinds="$kinds|$tables"; fi
-    if grep -v -E "^($kinds)\$" "$dir/files.txt" | grep -v -x -F -f "$dir/extra.txt"; then
-        echo "the package holds more than its sources, README, CHANGELOG, manifest and lock, and the files its list names (above)" >&2
-        exit 1
-    fi
-    if grep -v -x -F -f "$dir/files.txt" "$dir/extra.txt" | grep .; then
-        echo "the package lacks files its list names (above)" >&2
-        exit 1
-    fi
-    if [ -n "$tables" ]; then
-        held=$(grep -c -x -E "$tables" "$dir/files.txt" || true)
-        if [ "$held" -ne "$count" ]; then
-            echo "the package holds $held files under $tables, where its list says $count" >&2
+    packages=()
+    for crate in "${verify[@]}"; do packages+=(-p "$crate"); done
+    debug=${CARGO_PROFILE_DEV_DEBUG:-0}
+    CARGO_HOME="$dir/cargo-home" CARGO_TARGET_DIR="$dir" CARGO_PROFILE_DEV_DEBUG="$debug" \
+        cargo publish --dry-run --locked "${packages[@]}"
+    for crate in "${check[@]}"; do
+        files="$dir/files-$crate.txt"
+        extra_file="$dir/extra-$crate.txt"
+        CARGO_HOME="$dir/cargo-home" CARGO_TARGET_DIR="$dir" \
+            cargo package --list --locked -p "$crate" > "$files"
+        # What a crate's package holds beside its sources, README,
+        # CHANGELOG, manifest and lock, file by file, so that a file added
+        # beside them still fails: pdf-fonts' data, each file with its
+        # terms (Adobe's metrics and their notice, the two glyph lists),
+        # and the FreeType Project License; pdf-arlington's build script,
+        # which embeds the model, the model's licence and notice, where
+        # it's from, and the corrections and additions the build makes to
+        # the copy it embeds. A crate's files of one kind may be held
+        # instead by where they are and how many, `tables` and `count`, so
+        # that one added, dropped or put elsewhere fails without a line for
+        # each: the model's tables, upstream's files in `model/tsv/latest`,
+        # 613 at the commit `model/SOURCE.md` names (the count moves with
+        # them).
+        extra=()
+        tables=
+        count=0
+        case "$crate" in
+        pdf-fonts)
+            extra=(
+                assets/afm/Courier.afm assets/afm/Courier-Bold.afm
+                assets/afm/Courier-BoldOblique.afm assets/afm/Courier-Oblique.afm
+                assets/afm/Helvetica.afm assets/afm/Helvetica-Bold.afm
+                assets/afm/Helvetica-BoldOblique.afm assets/afm/Helvetica-Oblique.afm
+                assets/afm/Symbol.afm assets/afm/Times-Bold.afm
+                assets/afm/Times-BoldItalic.afm assets/afm/Times-Italic.afm
+                assets/afm/Times-Roman.afm assets/afm/ZapfDingbats.afm
+                assets/afm/MustRead.html assets/glyphlist.txt assets/zapfdingbats.txt
+                FTL.TXT
+            ) ;;
+        pdf-arlington)
+            extra=(
+                build.rs model/LICENSE model/NOTICE.txt model/SOURCE.md
+                model/corrections.tsv model/additions/EncodingMap.tsv
+                model/additions/FieldChoice.tsv model/additions/FieldTx.tsv
+            )
+            tables='model/tsv/latest/[^/]+\.tsv'
+            count=613 ;;
+        esac
+        : > "$extra_file"
+        if [ "${#extra[@]}" -gt 0 ]; then printf '%s\n' "${extra[@]}" > "$extra_file"; fi
+        kinds='src/.*\.rs|README\.md|CHANGELOG\.md|Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|\.cargo_vcs_info\.json'
+        if [ -n "$tables" ]; then kinds="$kinds|$tables"; fi
+        if grep -v -E "^($kinds)\$" "$files" | grep -v -x -F -f "$extra_file"; then
+            echo "$crate: the package holds more than its sources, README, CHANGELOG, manifest and lock, and the files its list names (above)" >&2
             exit 1
         fi
-    fi
-    manifest=("$dir"/package/"$crate"-*/Cargo.toml)
-    if [ "${#manifest[@]}" -ne 1 ] || [ ! -f "${manifest[0]}" ]; then
-        echo "no packaged manifest under $dir/package to read" >&2
-        exit 1
-    fi
-    if grep -q '^\[\[bench\]\]' "${manifest[0]}"; then
-        echo "the packaged manifest declares a benchmark the package doesn't hold" >&2
-        exit 1
-    fi
+        if grep -v -x -F -f "$files" "$extra_file" | grep .; then
+            echo "$crate: the package lacks files its list names (above)" >&2
+            exit 1
+        fi
+        if [ -n "$tables" ]; then
+            held=$(grep -c -x -E "$tables" "$files" || true)
+            if [ "$held" -ne "$count" ]; then
+                echo "$crate: the package holds $held files under $tables, where its list says $count" >&2
+                exit 1
+            fi
+        fi
+        manifest=("$dir"/package/"$crate"-[0-9]*/Cargo.toml)
+        if [ "${#manifest[@]}" -ne 1 ] || [ ! -f "${manifest[0]}" ]; then
+            echo "$crate: no packaged manifest under $dir/package to read" >&2
+            exit 1
+        fi
+        if grep -q '^\[\[bench\]\]' "${manifest[0]}"; then
+            echo "$crate: the packaged manifest declares a benchmark the package doesn't hold" >&2
+            exit 1
+        fi
+    done
     rm -rf "$dir"
+
+# Package one crate as a publish would, in a target directory of its own
+# (target/<the crate's name without `pdf-`>-package), made fresh each time,
+# with any unpublished family dependencies in `beside`; `_package-run` says
+# what's checked. Kept for single-crate publish jobs (publish.yml) and
+# local checks.
+_package crate *beside: (_package-run ("target/" + trim_start_match(crate, "pdf-") + "-package") (if beside == "" { crate } else { crate + " " + beside }) crate)
+
+# Package each crate in `package_alone` by itself.
+_package-alone:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    read -ra crates <<< "{{ package_alone }}"
+    if [ "${#crates[@]}" -eq 0 ]; then exit 0; fi
+    for crate in "${crates[@]}"; do
+        "{{ just_executable() }}" _package-run "target/${crate#pdf-}-package" "$crate" "$crate"
+    done
 
 # Package the tokenizer as a publish would; `_package` says what's checked.
 tokenizer-package: (_package "pdf-tokenizer")
@@ -762,8 +802,12 @@ arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color" "pdf-filt
 # published.
 lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington" "cff-font")
 
-# Package every published crate as a publish would; `_package` says what's checked.
-package: tokenizer-package objects-package filters-package crypt-package cff-font-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
+# Package every published crate as a publish would: each crate in
+# `package_alone` by itself (so dependents resolve its published version
+# from crates.io), then all crates in `package_together` in one shared
+# fresh target directory and local overlay; `_package-run` says what's
+# checked.
+package: _package-alone (_package-run "target/package" package_together package_together)
 
 # Check the tokenizer's public API against the version published on
 # crates.io, with cargo-semver-checks, which must be installed (CI installs

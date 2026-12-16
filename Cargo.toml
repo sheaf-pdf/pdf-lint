@@ -111,8 +111,10 @@ dbg_macro = "warn"
 # fuzz/Cargo.toml, a workspace of its own, whose targets `just fuzzing`
 # checks into the target dir where it lints these crates under
 # `--cfg fuzzing`, so that the two share their dependencies' builds. A
-# profile here changes no crate as it's published, nor `just package`'s
-# build of each as it's packaged, which keeps full debug info.
+# profile here changes no crate as it's published; `just package`'s
+# verification builds (which take no workspace profile) set
+# `CARGO_PROFILE_DEV_DEBUG=0` in the justfile (no verify binary runs, and
+# no compiled artifact enters a `.crate` archive).
 [profile.dev]
 debug = "line-tables-only"
 

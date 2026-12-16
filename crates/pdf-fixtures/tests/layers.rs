@@ -296,6 +296,46 @@ fn the_zero_io_recipes_crates_are_the_zero_io_class() {
     );
 }
 
+/// `just package`'s crates, the justfile's `package_alone` and
+/// `package_together`, partition every published crate of the workspace
+/// with no duplicates and no internal crate.
+#[test]
+fn the_package_recipes_crates_are_every_published_crate() {
+    let metadata = metadata();
+    let packages = packages(&metadata);
+    let justfile = std::fs::read_to_string(root().join("justfile")).unwrap();
+    let list = |var: &str| -> Vec<String> {
+        let prefix = format!("{var} := \"");
+        let line = (justfile.lines())
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("justfile lacks `{var}`"));
+        line.strip_suffix('"')
+            .unwrap()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    let alone = list("package_alone");
+    let together = list("package_together");
+    let all: Vec<&str> = (alone.iter().chain(&together))
+        .map(String::as_str)
+        .collect();
+    let unique: BTreeSet<&str> = all.iter().copied().collect();
+    assert_eq!(
+        all.len(),
+        unique.len(),
+        "a crate listed twice across package_alone and package_together: {all:?}"
+    );
+    let published: BTreeSet<&str> = (packages.iter())
+        .filter(|(_, package)| package["publish"] != Value::Array(Vec::new()))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        unique, published,
+        "just package's crates and cargo metadata's published crates"
+    );
+}
+
 /// Every crate of the workspace takes the workspace's lints
 /// (`[lints] workspace = true`) and keeps no table of lints of its own, which
 /// would stand in their place: its manifest is read, as `cargo metadata`
