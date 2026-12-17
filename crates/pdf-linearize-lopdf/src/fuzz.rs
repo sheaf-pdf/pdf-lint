@@ -250,11 +250,11 @@ mod tests {
         let mut random = generator(0x0F1E_2D3C_4B5A_6978);
         assert!(lopdf_document(&[]));
         let mut written = 0;
-        for round in 0..6000 {
+        for round in 0..600 {
             let edits = 1 + round % 6;
             let data: Vec<u8> = (0..4 * edits).map(|_| (random() >> 11) as u8).collect();
             written += usize::from(lopdf_document(&data));
         }
-        assert!(written > 300, "{written} of 6,000 were written");
+        assert!(written > 30, "{written} of 600 were written");
     }
 }

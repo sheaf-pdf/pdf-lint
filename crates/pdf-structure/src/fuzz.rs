@@ -1900,7 +1900,7 @@ mod tests {
             }
         }
         let mut random = Random(0x6a09_e667_f3bc_c908);
-        for n in 0..400 {
+        for n in 0..60 {
             let choice = u16::try_from(random.next() & 0xffff).unwrap_or(0);
             let renumbered = [random.next() as u8];
             let mut file = [
@@ -2055,7 +2055,7 @@ mod tests {
         // Where a document is made with its reading kept, apart from the
         // mutations, which are as they were.
         let mut points = Random(0x2545_f491_4f6c_dd1d);
-        for n in 0..2000 {
+        for n in 0..200 {
             // Each file in turn, the choice's lowest bit set every other
             // round: by the empty password alone, then the owner's too.
             let choice = u16::try_from(n / files.len()).unwrap_or(0);

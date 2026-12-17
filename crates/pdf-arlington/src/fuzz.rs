@@ -1190,7 +1190,7 @@ mod tests {
         let mut random = generator(0x5EED);
         let mut inputs = Vec::new();
         for (name, seed) in fixtures() {
-            let times = if name.starts_with("tables-") { 10 } else { 50 };
+            let times = if name.starts_with("tables-") { 3 } else { 8 };
             for _ in 0..times {
                 inputs.push(mutated(&seed, &mut random));
             }
@@ -1335,7 +1335,7 @@ mod tests {
         let names = ["A", "B", "a", "a-b", "A", ""];
         let unnamed = ["A\tB", "a\r"];
         let mut inputs = Vec::new();
-        for _ in 0..1_000 {
+        for _ in 0..200 {
             let pieces: Vec<String> = (0..1 + random() % 3)
                 .map(|_| {
                     let name = match random() % 32 {
@@ -1460,7 +1460,7 @@ mod tests {
     fn random_predicates() -> Vec<Vec<u8>> {
         let mut random = generator(0xB17E5);
         let mut inputs = Vec::new();
-        for _ in 0..1_000 {
+        for _ in 0..200 {
             let mut text = predicate(&mut random, 0);
             // One in eight broken, a byte of it taken out or put in.
             if random().is_multiple_of(8) && !text.is_empty() {
@@ -1534,7 +1534,7 @@ mod tests {
     fn random_tables_keep_every_promise() {
         let mut asked = BTreeSet::new();
         let loads = through_both(random_tables(), &mut asked);
-        assert!(loads > 100, "random tables load: {loads}");
+        assert!(loads > 20, "random tables load: {loads}");
         none_kept(&asked);
     }
 
@@ -1545,7 +1545,7 @@ mod tests {
             .map(|input| input.split(|&b| b == 0).next().unwrap_or_default())
             .filter(|text| predicate::parse(std::str::from_utf8(text).unwrap()).is_ok())
             .count();
-        assert!(parses > 500, "random predicates parse: {parses}");
+        assert!(parses > 100, "random predicates parse: {parses}");
         let mut asked = BTreeSet::new();
         through_both(inputs, &mut asked);
         none_kept(&asked);

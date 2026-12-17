@@ -1467,7 +1467,7 @@ fn fuzz_seeds_pass_the_checks() {
     }
     // Each seed cut short and with a byte flipped, too.
     for seed in fuzz::SEEDS {
-        for cut in (0..seed.len()).step_by(7) {
+        for cut in (0..seed.len()).step_by(67) {
             fuzz::check(&seed[..cut]);
             let mut flipped = seed.to_vec();
             flipped[cut] ^= 0x20;

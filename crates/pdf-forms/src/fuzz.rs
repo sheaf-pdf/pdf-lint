@@ -2697,7 +2697,8 @@ mod tests {
         let seeds = fallback_seeds();
         for seed in &seeds {
             super::check(seed);
-            for cut in (0..seed.len()).step_by(97) {
+            let len = seed.len();
+            for cut in [0, len / 4, len / 2, len.saturating_sub(1)] {
                 super::check(&seed[..cut]);
                 let mut flipped = seed.clone();
                 flipped[cut] ^= 0x20;

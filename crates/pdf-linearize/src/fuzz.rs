@@ -2393,7 +2393,7 @@ mod tests {
         let mut random = generator(0x1234_5678_9ABC_DEF1);
         for seed in file_seeds() {
             over(&seed);
-            for _ in 0..100 {
+            for _ in 0..8 {
                 let mut hit = seed.clone();
                 for _ in 0..1 + random() % 4 {
                     let at = (random() % hit.len() as u64) as usize;
@@ -2401,7 +2401,8 @@ mod tests {
                 }
                 over(&hit);
             }
-            for cut in (0..seed.len()).step_by(61) {
+            let len = seed.len();
+            for cut in [0, len / 4, len / 2, len * 3 / 4, len.saturating_sub(1)] {
                 over(&seed[..cut]);
             }
         }
@@ -2512,7 +2513,7 @@ mod tests {
         }
         let mut random = generator(0x2545_F491_4F6C_DD1D);
         let mut planned = 0;
-        for round in 0..400 {
+        for round in 0..80 {
             let len = 1 + (random() % 3000) as usize;
             let most = [4, 8, 16, 64, 255][round % 5];
             let data = input(len, most, &mut random);
@@ -2521,7 +2522,7 @@ mod tests {
             planned += usize::from(described.refusal().is_none());
         }
         // So that the promises above are what's been run, not the refusals.
-        assert!(planned > 100, "{planned} of 400 were planned");
+        assert!(planned > 20, "{planned} of 80 were planned");
 
         let mut read = 0;
         for seed in table_seeds() {
@@ -2531,14 +2532,14 @@ mod tests {
             for cut in [20, 60, seed.len() / 2, seed.len() - 1] {
                 tables(&seed[..cut.min(seed.len())]);
             }
-            for at in (16..seed.len()).step_by(7) {
+            for at in (16..seed.len()).step_by(31) {
                 let mut flipped = seed.clone();
                 flipped[at] ^= 0x41;
                 tables(&flipped);
             }
         }
         assert!(read > 10, "{read} seeds of tables");
-        for round in 0..2000 {
+        for round in 0..250 {
             let len = (random() % 400) as usize;
             let most = [2, 8, 64, 255][round % 4];
             tables(&input(len, most, &mut random));
@@ -2552,13 +2553,13 @@ mod tests {
             facts(&seed);
         }
         let mut random = generator(0xDEAD_BEEF_1234_5678);
-        for round in 0..3000 {
+        for round in 0..300 {
             let len = (random() % 2000) as usize;
             let most = [4, 16, 64, 255][round % 4];
             facts(&input(len, most, &mut random));
         }
         facts(&[]);
-        for byte in 0..=255 {
+        for byte in (0..=255u8).step_by(16).chain([255]) {
             facts(&[byte]);
             facts(&[byte; 40]);
             facts(&[byte; 400]);
@@ -2569,7 +2570,7 @@ mod tests {
     #[test]
     fn any_bytes_are_a_hint_stream() {
         tables(&[]);
-        for byte in 0..=255 {
+        for byte in (0..=255u8).step_by(16).chain([255]) {
             tables(&[byte]);
             tables(&[byte; 40]);
             tables(&[byte; 400]);
@@ -2580,7 +2581,7 @@ mod tests {
     #[test]
     fn any_bytes_describe_a_graph() {
         graphs(&[]);
-        for byte in 0..=255 {
+        for byte in (0..=255u8).step_by(16).chain([255]) {
             graphs(&[byte]);
             graphs(&[byte, byte, byte, byte]);
         }

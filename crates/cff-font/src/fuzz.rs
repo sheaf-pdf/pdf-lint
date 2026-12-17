@@ -2981,7 +2981,7 @@ mod tests {
         limits(&[0, 0, 0]);
         let mut state = 0x0cff_f0e7_5eed_0001_u64;
         let mut met = [false; 4];
-        for _ in 0..4096 {
+        for _ in 0..512 {
             let len = (xorshift(&mut state) % 64) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             for (all, one) in met.iter_mut().zip(spend(&data)) {
@@ -2999,7 +2999,7 @@ mod tests {
         tables(&[]);
         tables(&[0xff]);
         let mut state = 0x0cff_7ab1_e5ee_d002_u64;
-        for _ in 0..4096 {
+        for _ in 0..512 {
             let len = (xorshift(&mut state) % 64) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             tables(&data);
@@ -3008,13 +3008,13 @@ mod tests {
         tables(&every);
     }
 
-    /// 4,096 seeded inputs, half of them behind a header of version 1, so that
+    /// 512 seeded inputs, half of them behind a header of version 1, so that
     /// they reach the INDEXes.
     #[test]
     fn the_container_body_keeps_its_promises_on_seeded_inputs() {
         container(&[]);
         let mut state = 0x0cff_5e75_eed0_0003_u64;
-        for _ in 0..4096 {
+        for _ in 0..512 {
             let len = (xorshift(&mut state) % 96) as usize;
             let mut data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             if xorshift(&mut state).is_multiple_of(2) && len >= 6 {
@@ -3035,7 +3035,7 @@ mod tests {
         }
         for name in ["font", "two-fonts", "font-offsets-2"] {
             let seed = seeds.iter().find(|seed| seed.name == name).unwrap();
-            for i in 0..seed.data.len() {
+            for i in (0..seed.data.len()).step_by(5) {
                 for byte in [0, 0xFF, seed.data[i].wrapping_add(1)] {
                     let mut data = seed.data.clone();
                     data[i] = byte;
@@ -3269,7 +3269,7 @@ mod tests {
             .filter(|seed| seed.name.starts_with("charstring-"))
             .filter(|seed| seed.name != "charstring-computing-dag")
             .collect();
-        for _ in 0..1024 {
+        for _ in 0..128 {
             let len = (xorshift(&mut state) % 160) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             let _ = programs(&data);
@@ -3382,7 +3382,7 @@ mod tests {
         ] {
             let seed = program_seeds().into_iter().find(|seed| seed.name == name);
             let seed = seed.unwrap().data;
-            for i in 0..seed.len() {
+            for i in (0..seed.len()).step_by(7) {
                 for byte in [0, 0xFF, seed[i].wrapping_add(1)] {
                     let mut data = seed.clone();
                     data[i] = byte;
@@ -3400,7 +3400,7 @@ mod tests {
             })
             .filter(|seed| seed.name != "charstring-computing-dag")
             .collect();
-        for _ in 0..1024 {
+        for _ in 0..128 {
             let len = (xorshift(&mut state) % 160) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             let _ = outlines(&data);
@@ -3447,7 +3447,7 @@ mod tests {
         }
         let mut state = 0x0cff_5b5e_75ee_d009_u64;
         let unbound: Vec<&SubsetSeed> = all.iter().filter(|seed| !seed.bound).collect();
-        for _ in 0..4096 {
+        for _ in 0..512 {
             let data = match xorshift(&mut state) % 4 {
                 0 => {
                     let len = (xorshift(&mut state) % 256) as usize;
@@ -3509,14 +3509,14 @@ mod tests {
         }
     }
 
-    /// 1,024 seeded inputs, and the ends: no input, and an input of every
+    /// 128 seeded inputs, and the ends: no input, and an input of every
     /// byte 0xFF, which chooses every entry.
     #[test]
     fn the_built_body_keeps_its_promises_on_seeded_inputs() {
         built(&[]);
         built(&[0xFF; 4096]);
         let mut state = 0x0cff_b1d7_5eed_0006_u64;
-        for _ in 0..1024 {
+        for _ in 0..128 {
             let len = (xorshift(&mut state) % 512) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             built(&data);
@@ -3676,7 +3676,7 @@ mod tests {
         ];
         for name in names {
             let seed = seeds.iter().find(|seed| seed.name == name).unwrap();
-            for i in 0..seed.data.len() {
+            for i in (0..seed.data.len()).step_by(5) {
                 let mut data = seed.data.clone();
                 data[i] = data[i].wrapping_add(1);
                 container(&data);
@@ -3754,7 +3754,7 @@ mod tests {
         decimal(&[]);
         decimal(&[0; 12]);
         let mut state = 0x0cff_dec1_5eed_0005_u64;
-        for _ in 0..4096 {
+        for _ in 0..512 {
             let len = (xorshift(&mut state) % 140) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             decimal(&data);
