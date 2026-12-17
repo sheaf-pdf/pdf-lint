@@ -11,8 +11,6 @@
 //! no catalog. `qpdf --check` finds each saved file clean when run via
 //! `just test-qpdf`.
 
-#![cfg(feature = "text-layout")]
-
 use std::collections::HashMap;
 use std::path::Path;
 

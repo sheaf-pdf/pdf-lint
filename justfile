@@ -213,7 +213,7 @@ _qpdf:
 test-qpdf: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo nextest run --locked --workspace \
         --run-ignored only --success-output immediate -E \
-        'package(pdf-fixtures) | (package(pdf-structure) & kind(lib) & test(/^qpdf::tests::/) & not test(a_corpus_) & not test(the_fixtures_are_written)) | (package(pdf-semantics) & binary(qpdf)) | (package(pdf-fonts) & kind(lib) & test(=tests::written::qpdf_checks_the_written_cases_clean)) | (package(pdf-annots) & binary(qpdf)) | (package(pdf-forms) & binary(qpdf)) | (package(pdfs) & (binary(annots) | binary(images))) | (package(pdf-lint) & ((kind(lib) & test(/^qpdf::/) & not test(a_corpus_)) | binary(qpdf))) | (package(pdf-linearize) & binary(qpdf)) | (package(pdf-linearize-lopdf) & binary(qpdf))'
+        'package(pdf-fixtures) | (package(pdf-structure) & kind(lib) & test(/^qpdf::tests::/) & not test(a_corpus_) & not test(the_fixtures_are_written)) | (package(pdf-semantics) & binary(qpdf)) | (package(pdf-fonts) & kind(lib) & test(=tests::written::qpdf_checks_the_written_cases_clean)) | (package(pdf-annots) & binary(qpdf)) | (package(pdf-forms) & binary(qpdf)) | (package(pdfs) & binary(integration) & (test(/^annots::/) | test(/^images::/))) | (package(pdf-lint) & ((kind(lib) & test(/^qpdf::/) & not test(a_corpus_)) | binary(qpdf))) | (package(pdf-linearize) & binary(qpdf)) | (package(pdf-linearize-lopdf) & binary(qpdf))'
 
 # PDFium, the oracle of the readers that follow PDFium's rules: the build
 # pdfium-oracle.lock pins (pdfium-binaries' Linux x86_64 build of

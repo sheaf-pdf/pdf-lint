@@ -12,9 +12,8 @@ use pdf_linearize::pdf_objects::version::Version;
 use pdf_linearize::plan::{Group, Kind, Page, Part, What};
 use pdf_linearize::{Graph, assemble, plan};
 
-mod cases;
-use cases::{
-    Doc, Written, all_tables, first_page_other, form, hexed, long, outline, plain, shared,
+use super::cases::{
+    self, Doc, Written, all_tables, first_page_other, form, hexed, long, outline, plain, shared,
     thumbnails, two_pages,
 };
 
@@ -953,7 +952,7 @@ fn only_whats_given_has_a_table() {
     let read = holds(&doc.written());
     let form = read.tables.form.unwrap();
     assert_eq!(form.generic, hint::Generic::default());
-    assert_eq!(form.shared, []);
+    assert!(form.shared.is_empty());
 }
 
 /// Every table but what's its own test, where each group is, each file of the
@@ -1022,12 +1021,12 @@ fn every_table_says_where_its_group_is() {
         // shares (F.4.7).
         assert_eq!(files.groups[1].number, file(17));
         assert!(files.groups[1].objects >= 2 - u32::from(packed));
-        assert_eq!(files.groups[1].shared, []);
+        assert!(files.groups[1].shared.is_empty());
         assert_eq!(files.groups[2].number, file(17));
         assert_eq!((files.groups[2].objects, files.groups[2].length), (0, 0));
         assert_eq!(files.groups[2].shared, plan.file_shared(1));
         assert!(!plan.file_shared(1).is_empty());
-        assert_eq!(plan.file_shared(0), []);
+        assert!(plan.file_shared(0).is_empty());
         // Together they tile the group's stretch of the file.
         let whole = plan.group_writes(Group::EmbeddedFile).unwrap();
         assert_eq!(plan.files()[0].writes.start, whole.start);
@@ -1239,13 +1238,13 @@ fn what_cant_be_assembled_is_refused() {
     lengths[1] += u64::from(u32::MAX) - 2000;
     let largest = loop {
         match assemble(&plan, &lengths, &options, fine) {
-            Ok(layout) if layout.len() == u32::MAX.into() => break layout,
+            Ok(layout) if layout.len() == u64::from(u32::MAX) => break layout,
             Ok(layout) => lengths[1] += u64::from(u32::MAX) - layout.len(),
             Err(Error::TooLarge { len }) => lengths[1] -= len - u64::from(u32::MAX),
             Err(other) => panic!("{other:?}"),
         }
     };
-    assert_eq!(largest.len(), u32::MAX.into());
+    assert_eq!(largest.len(), u64::from(u32::MAX));
     lengths[1] += 1;
     assert_eq!(
         assemble(&plan, &lengths, &options, fine),

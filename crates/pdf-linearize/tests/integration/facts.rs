@@ -14,8 +14,7 @@ use pdf_linearize::pdf_objects::ObjectId;
 use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::plan::{Kind, Part};
 
-mod cases;
-use cases::{Written, all, two_pages};
+use super::cases::{Written, all, two_pages};
 
 /// The facts of `written`, its positions from its bytes where a reader would
 /// have them from there.

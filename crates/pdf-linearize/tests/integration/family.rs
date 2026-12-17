@@ -2,8 +2,6 @@
 //! it changes of a document, where each thing goes, and what it refuses. Files
 //! are written by hand, a marker in an object saying where it landed.
 
-#![cfg(feature = "family")]
-
 use std::sync::atomic::AtomicBool;
 
 use pdf_linearize::check::Attribute;
@@ -17,8 +15,7 @@ use pdf_semantics::pages::{self, Inheritable, Origin, pages};
 use pdf_structure::read::{self, Reading};
 use pdf_structure::{Document, Source as _, XrefKind, write};
 
-mod written;
-use written::{ROOT, built, file, kinds, stream, two_pages};
+use super::written::{ROOT, built, file, kinds, stream, two_pages};
 
 fn table() -> Options<'static> {
     Options::DEFAULT
