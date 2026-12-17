@@ -14,6 +14,7 @@
 #                           pdf-filters, pdf-fonts, pdf-linearize)
 #               clippy-lib  cargo clippy --lib -- -D warnings
 #               test        cargo nextest run
+#               test-tracing cargo nextest run --lib -E 'test(phases) | test(tracing) | test(predefined)'
 #               doctest     cargo test --doc
 #               doc         RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 #               msrv        cargo +<rust-version> check --lib --bins --tests
@@ -30,6 +31,12 @@
 # - `pdf-annots --no-default-features --features programs`: `pdf-annots` has
 #   no `#[cfg(feature = "programs")]` of its own (it only forwards `programs`
 #   to `pdf-gfx` and `pdf-fonts`, which are covered in their own rows).
+# - `test`/`doctest` on rows whose features match the workspace unified build
+#   (`pdf-objects --features filters`, `pdf-color --features icc`, `pdf-raster`,
+#   `pdfs`) or intermediate single-feature compile-gating combinations already
+#   verified by `clippy`/`doc`/`msrv`; `doctest` on rows without feature-gated
+#   doctests (`tracing`, `simd`, `predefined-cmaps`, etc.); and non-tracing
+#   tests on `tracing`-only rows (filtered via `test-tracing`).
 
 crates	features	modes
 pdf-tokenizer,pdf-crypt,cff-font,pdf-arlington	-	msrv
@@ -38,44 +45,44 @@ pdf-filters	--no-default-features	clippy-all,test,doctest,doc,msrv
 pdf-filters	--no-default-features --features zlib-rs	clippy-all,test,doctest
 pdf-filters	--all-features	msrv
 pdf-objects	-	msrv
-pdf-objects	--features filters	clippy,test,doctest,doc,msrv
-pdf-color,pdf-semantics	--no-default-features	clippy,test,doctest,doc,msrv
-pdf-color	--features icc	clippy,test,doctest,msrv
+pdf-objects	--features filters	clippy,doc,msrv
+pdf-color,pdf-semantics	--no-default-features	clippy,test,doc,msrv
+pdf-color	--features icc	clippy,msrv
 pdf-semantics	-	msrv
-pdf-semantics	--features tracing	clippy,test,doctest,msrv
+pdf-semantics	--features tracing	clippy,test-tracing,msrv
 pdf-structure	-	msrv
-pdf-structure	--features tracing	clippy,test,doctest,msrv
-pdf-content-streams	-	clippy,test,doctest,doc,msrv
-pdf-content-streams	--features image-ends,simd,tracing	clippy,test,doctest,msrv
-pdf-images	-	clippy,test,doctest,doc,msrv
-pdf-images	--features icc,simd,zlib-rs,tracing	clippy,test,doctest,msrv
+pdf-structure	--features tracing	clippy,test-tracing,msrv
+pdf-content-streams	-	clippy,test,doc,msrv
+pdf-content-streams	--features image-ends,simd,tracing	clippy,test,msrv
+pdf-images	-	clippy,test,doc,msrv
+pdf-images	--features icc,simd,zlib-rs,tracing	clippy,test,msrv
 pdf-linearize	-	msrv
 pdf-linearize	--no-default-features	clippy-all,test,doctest,doc,msrv
-pdf-linearize	--features tracing	test,doctest,msrv
+pdf-linearize	--features tracing	test-tracing,msrv
 pdf-linearize	--features tracing,insecure-test-writer	clippy
 pdf-linearize-lopdf	-	clippy-lib,msrv
 pdf-fonts,pdf-gfx,pdf-annots,pdf-forms	-	msrv
 pdf-fonts,pdf-gfx,pdf-annots,pdf-forms	--no-default-features	clippy-all,test,doctest,doc,msrv
-pdf-fonts,pdf-gfx,pdf-forms	--no-default-features --features embed	clippy-all,test,doc,msrv
-pdf-gfx,pdf-forms	--no-default-features --features programs	clippy,test
-pdf-gfx,pdf-annots,pdf-forms	--no-default-features --features text-layout	clippy,test
-pdf-gfx,pdf-forms	--no-default-features --features embed,text-layout	clippy,test,doctest,doc
-pdf-fonts	--features predefined-cmaps,tracing,embed	clippy,test,doctest,msrv
-pdf-gfx,pdf-annots,pdf-forms	--features predefined-cmaps,tracing	clippy,test,doctest,msrv
+pdf-fonts,pdf-gfx,pdf-forms	--no-default-features --features embed	clippy-all,doc,msrv
+pdf-gfx,pdf-forms	--no-default-features --features programs	clippy
+pdf-gfx,pdf-annots,pdf-forms	--no-default-features --features text-layout	clippy
+pdf-gfx,pdf-forms	--no-default-features --features embed,text-layout	clippy,doc
+pdf-fonts	--features predefined-cmaps,tracing,embed	clippy,test,msrv
+pdf-gfx,pdf-annots,pdf-forms	--features predefined-cmaps,tracing	clippy,test-tracing,msrv
 pdf-gfx,pdf-forms	--features embed	msrv
-pdf-raster	-	clippy,test,doctest,doc,msrv
-pdf-raster	--no-default-features	clippy,test,doctest,doc,msrv
-pdf-raster	--no-default-features --features programs	clippy,test
-pdf-raster	--no-default-features --features text-layout	clippy,test
-pdf-raster	--features predefined-cmaps,simd,zlib-rs,tracing	clippy,test,doctest,msrv
-pdfs	-	clippy,test,doctest,doc,msrv
+pdf-raster	-	clippy,doc,msrv
+pdf-raster	--no-default-features	clippy,test,doc,msrv
+pdf-raster	--no-default-features --features programs	clippy
+pdf-raster	--no-default-features --features text-layout	clippy
+pdf-raster	--features predefined-cmaps,simd,zlib-rs,tracing	clippy,test,msrv
+pdfs	-	clippy,doc,msrv
 pdfs	--no-default-features	clippy,test,doctest,doc,msrv
-pdfs	--no-default-features --features images	clippy,test,doctest,doc,msrv
-pdfs	--no-default-features --features raster	clippy,test,doctest,doc,msrv
-pdfs	--no-default-features --features embed	clippy,test,doc
+pdfs	--no-default-features --features images	clippy,doc,msrv
+pdfs	--no-default-features --features raster	clippy,doc,msrv
+pdfs	--no-default-features --features embed	clippy,doc
 pdfs	--no-default-features --features text-layout	clippy
-pdfs	--no-default-features --features pdfium	clippy,test,doc
-pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing	test,doctest,msrv
+pdfs	--no-default-features --features pdfium	clippy,doc
+pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing	test-tracing,msrv
 pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing,insecure-test-writer	clippy
 pdf-lint	-	msrv
 pdf-lint	--no-default-features	clippy,doc,msrv

@@ -567,6 +567,7 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
         "clippy-all",
         "clippy-lib",
         "test",
+        "test-tracing",
         "doctest",
         "doc",
         "msrv",
@@ -647,6 +648,7 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
             "ci/feature-matrix.tsv:{line_no}: duplicate mode: {modes:?}"
         );
         let mut clippy_modes = 0;
+        let mut test_modes = 0;
         for &m in &modes {
             assert!(
                 VALID_MODES.contains(&m),
@@ -655,10 +657,17 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
             if m.starts_with("clippy") {
                 clippy_modes += 1;
             }
+            if m == "test" || m == "test-tracing" {
+                test_modes += 1;
+            }
         }
         assert!(
             clippy_modes <= 1,
             "ci/feature-matrix.tsv:{line_no}: multiple clippy modes in one row"
+        );
+        assert!(
+            test_modes <= 1,
+            "ci/feature-matrix.tsv:{line_no}: multiple test modes in one row"
         );
 
         let has_msrv = modes.contains(&"msrv");
@@ -689,7 +698,13 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
             );
             let eff = alone_en[c].clone();
             for &m in &modes {
-                let family = if m.starts_with("clippy") { "clippy" } else { m };
+                let family = if m.starts_with("clippy") {
+                    "clippy"
+                } else if m == "test-tracing" {
+                    "test"
+                } else {
+                    m
+                };
                 assert!(
                     seen.insert((c.to_string(), eff.clone(), family.to_string())),
                     "ci/feature-matrix.tsv:{line_no}: duplicate ({c}, {eff:?}, {family})"

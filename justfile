@@ -96,6 +96,9 @@ _matrix kind:
         test)
             if has_mode test; then
                 cargo nextest run --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"}
+            elif has_mode test-tracing; then
+                cargo nextest run --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --lib \
+                    -E 'test(phases) | test(tracing) | test(predefined)'
             fi
             if has_mode doctest; then
                 cargo test --locked "${pkgs[@]}" ${flags[@]+"${flags[@]}"} --doc
