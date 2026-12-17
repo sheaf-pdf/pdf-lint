@@ -752,7 +752,8 @@ fn font_views(
         assert_eq!(font.ros(), ros);
         assert!(top.integer(Operator::FdArray).is_some());
         // The Font DICTs, each a DICT of the data, of no Private DICT's
-        // operator, and its Private DICT where it says.
+        // operator, and its Private DICT where it says; two that name the
+        // same bytes share one, whose operands are held once.
         for fd in 0..fd_count {
             let dict = font.font_dict(fd).expect("a CIDFont's Font DICT");
             let bytes = data.get(dict.offset()..dict.offset() + dict.bytes().len());
@@ -762,7 +763,18 @@ fn font_views(
                 assert_ne!(operator.table(), Table::PrivateDict, "{operator:?}");
             }
             let private = font.private(fd).expect("a Font DICT's Private");
-            kept += private_views(dict, private, cap, data, charstring_type);
+            let own = private_views(dict, private, cap, data, charstring_type);
+            let same_range = dict.get(Operator::Private).is_some_and(|given| {
+                (0..fd).any(|earlier| {
+                    font.font_dict(earlier).unwrap().get(Operator::Private) == Some(given)
+                })
+            });
+            let shared =
+                (0..fd).any(|earlier| core::ptr::eq(font.private(earlier).unwrap(), private));
+            assert_eq!(shared, same_range);
+            if !shared {
+                kept += own;
+            }
         }
         held += fd_count * FONT_DICT_BYTES;
         // FDSelect's table, a byte a glyph, where the font has one; a font
@@ -3670,6 +3682,39 @@ mod tests {
                 container(&data);
             }
         }
+    }
+
+    /// A CIDFont whose Font DICTs share a non-empty Private DICT keeps its
+    /// promises through [`container`]: the shared Private DICT's operands are
+    /// counted once in [`Font::held`](crate::Font::held).
+    #[test]
+    fn the_container_body_counts_a_shared_private_dict_once() {
+        let private = vec![entry(&[40], Operator::StdHw)];
+        let built = Font {
+            top: vec![entry(&[0, 0, 0], Operator::Ros)],
+            charstrings: vec![vec![14], vec![14]],
+            charset: Some(fixture::charset_0(&[1])),
+            private_entry: false,
+            private: Vec::new(),
+            cid: Some(fixture::Cid {
+                fd_array_entry: true,
+                font_dicts: vec![
+                    fixture::FontDict::of(private.clone(), Vec::new()),
+                    fixture::FontDict::of(private, Vec::new()),
+                ],
+                fd_select: Some(fixture::fd_select_0(&[0, 1])),
+            }),
+            ..Font::default()
+        }
+        .build();
+        let (at, next) = (built.font_dicts[0].private, built.font_dicts[1].private);
+        let len = i32::try_from(next - at).unwrap();
+        let at = i32::try_from(at).unwrap();
+        let mut data = built.data;
+        let private_entry = *built.font_dicts[1].entries.last().unwrap();
+        let replacement = [fixture::int5(len), fixture::int5(at)].concat();
+        data[private_entry..private_entry + 10].copy_from_slice(&replacement);
+        container(&data);
     }
 
     /// `CFF_FONT_FUZZ_SEEDS` names a folder: writes each seed there as
