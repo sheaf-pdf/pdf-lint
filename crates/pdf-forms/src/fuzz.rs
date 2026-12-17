@@ -1168,15 +1168,15 @@ fn interprets<'o, R: Resolve<'o> + Streams + Copy>(
 }
 
 /// Whether `debug` shows `text`: `text`, escaped as `Debug` escapes it,
-/// found in it, where that holds a character no `Debug` without a text
-/// does (one other than a letter, a digit, a space, and the punctuation of
-/// numbers, lists, and structs), so a text of `0` or `bbox` isn't taken for
-/// one shown.
+/// found in it, where that holds a character no `Debug` or `Display` without
+/// a text does (one other than a letter, a digit, a space, and the
+/// punctuation of numbers, lists, structs, PDF names, and error messages),
+/// so a text of `0`, `bbox`, or `>` isn't taken for one shown.
 fn shows(debug: &str, text: &str) -> bool {
     let escaped: String = text.escape_debug().collect();
     let telling = escaped
         .chars()
-        .any(|c| !(c.is_ascii_alphanumeric() || " {}()[]:,._-+'\"\\".contains(c)));
+        .any(|c| !(c.is_ascii_alphanumeric() || " {}()[]:,._-+'\"\\<>=/`%;^~|".contains(c)));
     telling && debug.contains(&escaped)
 }
 
@@ -1333,7 +1333,9 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
             if let Ok(read) = &read {
                 let mut shown = format!("{read:?} {faults:?}");
                 for m in &made {
-                    if !matches!(m, Err(Unmade::Unencodable(_))) {
+                    // An `Unreadable` carries the resolver's message, which
+                    // may quote a stream's `/Filter` or `/DecodeParms` key.
+                    if !matches!(m, Err(Unmade::Unencodable(_) | Unmade::Unreadable(_))) {
                         shown.push_str(&format!(" {m:?}"));
                     }
                 }
@@ -2202,7 +2204,7 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
             assert_eq!(format!("{made:?}"), format!("{quiet:?}"));
             let button = read.button();
             let mut shown = format!("{read:?} {faults:?}");
-            if !matches!(&made, Err(Unmade::Unencodable(_))) {
+            if !matches!(&made, Err(Unmade::Unencodable(_) | Unmade::Unreadable(_))) {
                 shown.push_str(&format!(" {made:?}"));
             }
             for caption in [
@@ -2555,7 +2557,9 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
             let mut debug = format!("{read:?} {faults:?}");
             if !matches!(
                 &made,
-                Err(Unmade::Unencodable(_) | Unmade::UnencodableOption { .. })
+                Err(Unmade::Unencodable(_)
+                    | Unmade::UnencodableOption { .. }
+                    | Unmade::Unreadable(_))
             ) {
                 debug.push_str(&format!(" {made:?}"));
             }
@@ -3187,6 +3191,20 @@ mod tests {
         super::check(
             b"<< /AcroForm << /Fields [1 0 R 2 0 R 3 0 R 4 0 R 5 0 R] /DA (/Helv 10 Tf 0 g) >> >>\xff<< /T (t) /FT /Tx /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (p) /FT /Tx /Ff 8192 /V (*) /DA (/ZaDb 10 Tf 0 g) /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (b) /FT /Btn /Ff 65536 /Subtype /Widget /Rect [0 0 80 20] /MK << /CA <FEFF2603> >> >>\xff<< /T (c) /FT /Ch /Ff 131072 /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (l) /FT /Ch /Opt [<FEFF2603>] /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 40] >>",
         );
+        // An input the target stopped on: a push button whose caption is `>`
+        // under a memory budget of 0, refused with `BudgetExhausted`, whose
+        // `Display` (`memory budget exceeded (0 + 1 > 0 bytes)`) holds `>` of
+        // its own.
+        super::check(
+            b"<< /nt << /HM\x00\x00\x00l\x00 5>\xed\xff\xff/'A_\xff/'A_\x00\x00\x00\x00\x00\x00\x00crrooF> >m 1 0\x00\x00\x00\x00\x00\x00\x00crrooF> >m 1 0\xff>",
+        );
+        assert!(!super::shows(
+            "Budget(Memory { used: 0, requested: 1, limit: 0 }) memory budget exceeded (0 + 1 > 0 bytes)",
+            ">",
+        ));
+        assert!(super::shows("leaked Ada #1 here", "Ada #1"));
+        assert!(super::shows("leaked 12@4 here", "12@4"));
+        assert!(super::shows("leaked \u{2603} here", "\u{2603}"));
 
         // A comb field of more cells than the cap's is refused, as is a
         // text past its memory.
