@@ -9,9 +9,9 @@ name: Fuzz
 #   selected targets in parallel (via optional workspace deps in `fuzz/Cargo.toml`),
 #   replays 100% of each target's cached corpus and seeds across CPU cores under
 #   ASan (`-runs=0`), and runs ~30 s of live mutation in a scratch dir.
-# - On pushes to `main`: runs all 29 target/feature runs across the 8 buckets
+# - On pushes to `main`: runs all 26 target/feature runs across the 7 buckets
 #   with the same fast replay + ~30 s mutation flow.
-# - Twice a week (and on manual `workflow_dispatch`): runs the full 29-way
+# - Twice a week (and on manual `workflow_dispatch`): runs the full 26-way
 #   matrix in parallel (30 min per target on schedule, minimizing and saving
 #   each target's corpus cache). `content`, `images`, and `raster` also run
 #   with `simd`, and `fonts`, `gfx`, and `annots` with `predefined-cmaps`, each

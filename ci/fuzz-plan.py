@@ -7,7 +7,7 @@ Used by `.github/workflows/fuzz.yml` (and locally for inspection):
   and their transitive normal reverse dependents via `cargo metadata`, and
   emit only the non-empty PR buckets containing affected targets.
 - `--mode all`: emit all PR/push buckets (every target + feature variant).
-- `--mode scheduled`: emit the 29-entry matrix for scheduled/manual runs.
+- `--mode scheduled`: emit the 26-entry matrix for scheduled/manual runs.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS_TSV = ROOT / "ci" / "fuzz-targets.tsv"
 
-DEFAULT_GROUPS = ["low", "cff", "mid", "fonts", "upper", "lint"]
+DEFAULT_GROUPS = ["low", "mid", "fonts", "upper", "lint"]
 FEATURE_BUCKETS = [
     ("simd", "simd"),
     ("cmaps", "predefined-cmaps"),

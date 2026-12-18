@@ -61,7 +61,6 @@ TARGET_CRATES: tuple[str, ...] = (
     "pdf-structure",
     "pdf-lint",
     "pdf-tokenizer",
-    "cff-font",
 )
 
 ALL_OUTPUT_KEYS: tuple[str, ...] = (
@@ -71,7 +70,6 @@ ALL_OUTPUT_KEYS: tuple[str, ...] = (
     "structure_cross",
     "lint_cross",
     "tokenizer_no_std",
-    "cff_font_no_std",
     "semver",
     "api",
     "semver_checks",
@@ -250,17 +248,13 @@ def plan_for_files(
     )
     lint_closure = dep_closure("pdf-lint", ws, normal_deps, dev_deps)
     tokenizer_closure = dep_closure("pdf-tokenizer", ws, normal_deps, dev_deps)
-    cff_closure = dep_closure("cff-font", ws, normal_deps, dev_deps)
 
     structure_windows = explicit_structure or bool(modified_libs & structure_closure)
     structure_cross = structure_windows
     lint_cross = bool(modified_libs & lint_closure)
     dist = explicit_dist or lint_cross
     tokenizer_no_std = bool(modified_libs & tokenizer_closure)
-    cff_font_no_std = bool(modified_libs & cff_closure)
-    targets = any(
-        (dist, structure_cross, lint_cross, tokenizer_no_std, cff_font_no_std)
-    )
+    targets = any((dist, structure_cross, lint_cross, tokenizer_no_std))
 
     api = explicit_api or lint_cross
     semver_flags: dict[str, bool] = {}
@@ -277,7 +271,6 @@ def plan_for_files(
         "structure_cross": structure_cross,
         "lint_cross": lint_cross,
         "tokenizer_no_std": tokenizer_no_std,
-        "cff_font_no_std": cff_font_no_std,
         "semver": semver,
         "api": api,
         "semver_checks": semver_checks,
