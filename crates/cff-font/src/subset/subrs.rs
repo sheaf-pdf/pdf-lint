@@ -52,7 +52,7 @@ const RETURN: u8 = 11;
 
 /// The bytes a number of a Type 2 charstring of `value` takes at the least
 /// (§3.2), as the place of a subroutine, less its bias, is one.
-const fn size(value: i32) -> u8 {
+pub(crate) const fn size(value: i32) -> u8 {
     match value.unsigned_abs() {
         0..=107 => 1,
         108..=1131 => 2,
@@ -65,7 +65,7 @@ const fn size(value: i32) -> u8 {
 /// an "ordered index"): the places whose numbers take 1 byte first, then 2,
 /// then 3, each in their own order. For a count of the bias, every place
 /// below the count is one ordered place's.
-pub(super) const fn reorder(ordered: usize, bias: u16) -> usize {
+pub(crate) const fn reorder(ordered: usize, bias: u16) -> usize {
     match bias {
         107 => ordered,
         1131 => match ordered {

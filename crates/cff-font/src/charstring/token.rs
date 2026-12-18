@@ -448,6 +448,57 @@ mod tests {
         }
     }
 
+    /// Technical Note #5177's Table 1, typed from the note: the bytes of
+    /// integer `v` in its least form, worked out by the table's own
+    /// formulas and not by the crate's writer. 32 to 246 are `v - 139`, -107
+    /// to 107; 247 to 250 with a byte `w` are `(b0 - 247) * 256 + w + 108`,
+    /// 108 to 1131; 251 to 254 with `w` are `-(b0 - 251) * 256 - w - 108`,
+    /// -108 to -1131; and 28 and two bytes a 16-bit two's-complement
+    /// number, -32,768 to 32,767.
+    fn table_1(v: i16) -> Vec<u8> {
+        let v = i32::from(v);
+        let byte = |n: i32| u8::try_from(n).unwrap();
+        match v {
+            -107..=107 => [byte(v + 139)].to_vec(),
+            108..=1131 => [byte((v - 108) / 256 + 247), byte((v - 108) % 256)].to_vec(),
+            -1131..=-108 => [byte((-v - 108) / 256 + 251), byte((-v - 108) % 256)].to_vec(),
+            _ => [&[28][..], &i16::try_from(v).unwrap().to_be_bytes()].concat(),
+        }
+    }
+
+    /// Every `i16` the subset writer may write a call's number as, all
+    /// 65,536 of them, is written in Table 1's least form, bytes held to the
+    /// note's formulas ([`table_1`]), and read back by the tokenizer as the
+    /// same integer, its token as long as the form. And the 16.16 form, 255
+    /// and four bytes, reads every `i16` back as itself, and its own ends,
+    /// `i32`'s, as written: the subset writer never writes it, but a source
+    /// program's call number may be one, which the subset writes again.
+    #[test]
+    fn every_charstring_integer_reads_back() {
+        let mut lengths = [0usize; 4];
+        let mut budget = Budget::default();
+        for value in i16::MIN..=i16::MAX {
+            let mut written = Vec::new();
+            crate::write::charstring_int(&mut written, value);
+            assert_eq!(written, table_1(value), "{value}");
+            lengths[written.len()] += 1;
+            let mut program = Program::new(&written, 0, Structure::CharStringsIndex);
+            let token = program.next(false, &mut budget).unwrap();
+            assert_eq!(token, Token::Number(Fixed::from_i16(value)), "{value}");
+            let read = Last::Number(Fixed::from_i16(value), written.len() as u8);
+            assert_eq!(program.last(), read, "{value}");
+            assert!(program.is_done(), "{value}");
+            let fixed = [&[255][..], &(i32::from(value) << 16).to_be_bytes()].concat();
+            assert_eq!(number(&fixed), i32::from(value) << 16, "{value}");
+        }
+        // 215 of one byte, 2 * 1024 of two, and the rest of three.
+        assert_eq!(lengths, [0, 215, 2048, 65_536 - 215 - 2048]);
+        for bits in [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX] {
+            let fixed = [&[255][..], &bits.to_be_bytes()].concat();
+            assert_eq!(number(&fixed), bits);
+        }
+    }
+
     /// Every one-byte code and every escaped one is a number's first byte, an
     /// operator, or reserved, refused at its first byte.
     #[test]

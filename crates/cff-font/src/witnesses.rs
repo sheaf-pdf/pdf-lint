@@ -5,6 +5,7 @@
 //! to the analysis glyph by glyph: each glyph's width, its stem hints and
 //! its masks.
 
+use std::collections::BTreeMap;
 use std::format;
 use std::string::String;
 use std::vec::Vec;
@@ -1547,3 +1548,324 @@ fn the_real_tables_outlines_are_written() {
         out.display()
     );
 }
+
+/// The fixed-seed generator of [`read_fonts_agrees_on_generated_fonts`]'s
+/// fonts: xorshift64.
+struct Rng(u64);
+
+impl Rng {
+    /// The next 64 bits.
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// One of `from`.
+    fn pick<V: Copy>(&mut self, from: &[V]) -> V {
+        from[self.below(from.len() as u64) as usize]
+    }
+
+    /// A number of `low` to `high`.
+    fn within(&mut self, low: i32, high: i32) -> i32 {
+        low + self.below(u64::from((high - low + 1).unsigned_abs())) as i32
+    }
+}
+
+/// The local subroutines each generated font has, and its global ones.
+const GENERATED_SUBRS: [usize; 2] = [4, 3];
+
+/// A generated program of one to seven fragments, each a piece of the
+/// charstring language taken at random: stem hints of one to three pairs,
+/// a width before them at times; a mask, its implicit stems before it at
+/// times, and zero to two bytes after it whatever the stems count; a
+/// moveto, a width before it at times; a path operator at a count its
+/// pattern takes, or at times one more; a call of a local subroutine
+/// numbered above `subr`'s own (none recurses), or from a glyph of a
+/// global one, which calls none; an arithmetic or storage operator with
+/// its arguments; `dotsection`; an operator's byte alone; or a number.
+/// Then a subroutine's `return`, or `endchar`, or neither; a glyph's
+/// `endchar`, or at times nothing. `random` is left out: its number is the
+/// interpreter's own; and `sqrt` is given a square: the note gives no rule
+/// for a root's last unit, which the crate floors and read-fonts rounds.
+fn generated(rng: &mut Rng, subr: Option<usize>) -> Vec<u8> {
+    use crate::fixture::charstring::T::{self, N, Op, Raw};
+    use charstring::Operator as C;
+    let mut tokens: Vec<T> = Vec::new();
+    let [locals, globals] = GENERATED_SUBRS;
+    let floor = subr.map_or(0, |s| s + 1);
+    for _ in 0..=rng.below(7) {
+        match rng.below(22) {
+            0..=2 => {
+                for _ in 0..2 * (rng.below(3) + 1) {
+                    tokens.push(N(rng.within(0, 39)));
+                }
+                if rng.below(12) == 0 {
+                    tokens.push(N(7));
+                }
+                tokens.push(Op(rng.pick(&[C::Hstem, C::Vstem, C::Hstemhm, C::Vstemhm])));
+            }
+            3..=4 => {
+                if rng.below(4) == 0 {
+                    tokens.extend([N(3), N(4)]);
+                }
+                tokens.push(Op(rng.pick(&[C::Hintmask, C::Cntrmask])));
+                for _ in 0..rng.below(3) {
+                    tokens.push(Raw(std::vec![
+                        rng.pick(&[0x80, 0x00, 0xC0, 0x20, 0x0A, 0x8B, 0x0E])
+                    ]));
+                }
+            }
+            5..=7 => {
+                if rng.below(8) == 0 {
+                    tokens.push(N(50));
+                }
+                match rng.below(3) {
+                    0 => tokens.extend([N(1), N(2), Op(C::Rmoveto)]),
+                    1 => tokens.extend([N(1), Op(C::Hmoveto)]),
+                    _ => tokens.extend([N(1), Op(C::Vmoveto)]),
+                }
+            }
+            8..=11 => {
+                let (operator, count) = match rng.below(12) {
+                    0 => (C::Rlineto, 2),
+                    1 => (C::Hlineto, 1 + rng.below(3)),
+                    2 => (C::Vlineto, 2),
+                    3 => (C::Rrcurveto, 6),
+                    4 => (C::Hhcurveto, 4 + rng.below(2)),
+                    5 => (C::Vvcurveto, 4),
+                    6 => (C::Hvcurveto, 4 + rng.below(2)),
+                    7 => (C::Vhcurveto, 8 + rng.below(2)),
+                    8 => (C::Rcurveline, 8),
+                    9 => (C::Rlinecurve, 8),
+                    10 => (C::Hflex, 7),
+                    _ => (C::Flex, 13),
+                };
+                let count = count + u64::from(rng.below(15) == 0);
+                for _ in 0..count {
+                    tokens.push(N(rng.within(-15, 14)));
+                }
+                tokens.push(Op(operator));
+            }
+            12..=14 => {
+                let global = rng.below(3) == 0;
+                let (count, low) = match global {
+                    true => (globals, 0),
+                    false => (locals, floor),
+                };
+                // A global subroutine is called by a glyph alone.
+                if (global && subr.is_some()) || low >= count {
+                    tokens.push(N(5));
+                    continue;
+                }
+                let target = low + rng.below((count - low) as u64) as usize;
+                tokens.push(N(target as i32 - 107));
+                tokens.push(Op(if global { C::Callgsubr } else { C::Callsubr }));
+            }
+            15..=17 => {
+                let (a, b) = (rng.within(1, 9), rng.within(1, 9));
+                let (operands, operator): (&[i32], C) = match rng.below(18) {
+                    0 => (&[a, b], C::Add),
+                    1 => (&[a, b], C::Sub),
+                    2 => (&[a, b], C::Mul),
+                    3 => (&[a, b], C::Div),
+                    4 => (&[a], C::Neg),
+                    5 => (&[a], C::Abs),
+                    // A square's: the crate floors a root, read-fonts
+                    // rounds it, each by a rule of its own.
+                    6 => (&[a * a], C::Sqrt),
+                    7 => (&[a], C::Dup),
+                    8 => (&[a, b], C::Exch),
+                    9 => (&[a], C::Drop),
+                    10 => (&[a, b, 1], C::Index),
+                    11 => (&[a, b, 2, 1], C::Roll),
+                    12 => {
+                        tokens.extend([N(a), N(b % 4), Op(C::Put), N(b % 4)]);
+                        (&[], C::Get)
+                    }
+                    13 => (&[a, b, 1, 2], C::Ifelse),
+                    14 => (&[a, b], C::Eq),
+                    15 => (&[a, b], C::And),
+                    16 => (&[a], C::Not),
+                    _ => (&[a, b], C::Or),
+                };
+                tokens.extend(operands.iter().map(|&n| N(n)));
+                tokens.push(Op(operator));
+            }
+            18 => tokens.push(Op(C::Dotsection)),
+            19 => tokens.push(Raw(std::vec![
+                rng.pick(&[1, 3, 4, 5, 10, 11, 14, 18, 19, 21, 22, 29])
+            ])),
+            _ => tokens.push(N(rng.within(-150, 149))),
+        }
+    }
+    match (subr.is_some(), rng.below(10)) {
+        (true, 0..=5) => tokens.push(Op(C::Return)),
+        (true, 6..=7) | (false, 0..=8) => tokens.push(Op(C::Endchar)),
+        _ => {}
+    }
+    crate::fixture::charstring::program(&tokens)
+}
+
+/// A generated font: name-keyed, or one time in four a CIDFont of two
+/// Font DICTs, each glyph taking one in turn and both the same local
+/// subroutines ([`crate::fixture::charstring::cid_font`]); `.notdef` an
+/// `endchar` and one to three glyphs, and [`GENERATED_SUBRS`]' local and
+/// global subroutines, each program [`generated`].
+fn generated_font(rng: &mut Rng) -> Vec<u8> {
+    use crate::fixture::charstring::{cid_font, font};
+    let [locals, globals] = GENERATED_SUBRS;
+    let local: Vec<Vec<u8>> = (0..locals).map(|i| generated(rng, Some(i))).collect();
+    let global = (0..globals).map(|_| generated(rng, Some(locals))).collect();
+    let mut glyphs = std::vec![std::vec![14]];
+    for _ in 0..=rng.below(3) {
+        glyphs.push(generated(rng, None));
+    }
+    let built = match rng.below(4) {
+        0 => cid_font(glyphs, local, global),
+        _ => font(glyphs, local, global),
+    };
+    built.build().data
+}
+
+/// The fonts [`read_fonts_agrees_on_generated_fonts`] generates: as many
+/// as it reads in about ten seconds, and no fewer than 100,000.
+const GENERATED: usize = 100_000;
+const _: () = assert!(GENERATED >= 100_000);
+
+/// A tally of classes, each with how many and its first example.
+type Classes = BTreeMap<String, (usize, String)>;
+
+/// Counts `told`, each `NAME glyph GID: WHAT`, by its kind, the first word
+/// of `WHAT`, the example the first of the kind.
+fn classed(classes: &mut Classes, told: &mut Vec<String>, font: usize) {
+    for told in told.drain(..) {
+        let (glyph, what) = told.split_once(": ").unwrap();
+        let kind = what.split([' ', '{', '(']).next().unwrap();
+        let class = classes.entry(String::from(kind)).or_default();
+        class.0 += 1;
+        if class.1.is_empty() {
+            class.1 = format!("font {font}{glyph}: {what}");
+        }
+    }
+}
+
+/// read-fonts agrees with the crate on [`GENERATED`] fonts made from a
+/// fixed seed ([`generated_font`]), name-keyed and CIDFonts, their
+/// glyphs' and subroutines' programs taken at random from the charstring
+/// language: each glyph's outline, where both draw it, the crate's
+/// note's drawing ([`outlines_held_to_read_fonts`], whose comparison names
+/// the places read-fonts' drawing differs by a rule of its own); and each
+/// subset of the glyphs the crate analyses, read by read-fonts, draws each
+/// kept glyph as read-fonts draws its source glyph, the same commands and
+/// width, or the same error after the same commands.
+///
+/// The glyphs only one of the two draws are counted by the kind of what
+/// stops the other, each kind named here with why: a kind that's not, or
+/// one named that none of the fonts meets, fails it.
+#[test]
+fn read_fonts_agrees_on_generated_fonts() {
+    use read_fonts::ps::cff::CffFontRef;
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut counted = Outlines::default();
+    let (mut ours, mut theirs) = (Classes::new(), Classes::new());
+    let (mut subsets, mut drawn, mut refused) = (0, 0, Classes::new());
+    for i in 0..GENERATED {
+        let data = generated_font(&mut rng);
+        let mut budget = Budget::default();
+        let set = FontSet::read(&data, &mut budget, ()).unwrap();
+        let font = set.font(0, &mut budget, ()).unwrap();
+        outlines_held_to_read_fonts("", &data, 0, &font, &mut counted);
+        classed(&mut ours, &mut counted.ours, i);
+        classed(&mut theirs, &mut counted.theirs, i);
+        // The subset of the glyphs the crate analyses, drawn by read-fonts.
+        let count = u16::try_from(font.glyph_count()).unwrap();
+        let limits = crate::Limits::DEFAULT.with_work(1 << 22);
+        let analysed = |&gid: &u16| font.glyph(gid, &mut Budget::new(limits), ()).is_ok();
+        let asked: Vec<u16> = (0..count).filter(analysed).collect();
+        let mut out = Vec::new();
+        let mut budget = Budget::new(limits);
+        let subset = match font.subset(&asked, crate::Keying::Source, &mut budget, (), &mut out) {
+            Ok(subset) => subset,
+            Err(Error::Charstring { why, .. }) => {
+                let mut told = std::vec![format!(" subset: {why:?}")];
+                classed(&mut refused, &mut told, i);
+                continue;
+            }
+            Err(error) => panic!("font {i}: {error}"),
+        };
+        let source = CffFontRef::new_cff(&data, 0, None).unwrap();
+        let written = CffFontRef::new_cff(&out, 0, None).unwrap();
+        for (new, &gid) in (0..).zip(subset.glyphs()) {
+            let (theirs, ours) = (draw(&source, gid), draw(&written, new));
+            assert_eq!(ours, theirs, "font {i} glyph {gid}, the subset's {new}");
+            drawn += 1;
+        }
+        subset.release(&mut budget);
+        subsets += 1;
+    }
+    let Outlines {
+        glyphs,
+        commands,
+        seacs,
+        cut,
+        neither,
+        ..
+    } = counted;
+    std::println!(
+        "{GENERATED} fonts: {glyphs} glyphs drawn alike, {commands} commands, {seacs} seacs, \
+         {cut} cut, {neither} by neither; {subsets} subsets, {drawn} glyphs drawn alike"
+    );
+    let sides = [
+        ("the crate refuses", &ours),
+        ("read-fonts refuses", &theirs),
+        ("the subset refuses", &refused),
+    ];
+    for (side, classes) in sides {
+        for (kind, (count, example)) in classes {
+            std::println!("{side} {kind}: {count}, e.g. {example}");
+        }
+    }
+    assert!(
+        glyphs >= 100_000 && drawn >= 100_000,
+        "{glyphs} and {drawn} drawn"
+    );
+    assert!(subsets >= GENERATED - 1_000, "{subsets} subsets");
+    let kinds = |classes: &Classes| classes.keys().cloned().collect::<Vec<String>>();
+    // What the crate refuses that read-fonts draws, by kind, each read
+    // past by read-fonts: bytes after a call whose subroutine ended the
+    // glyph, which read-fonts returns from and runs on; a count of
+    // arguments the note doesn't give the operator; a stem hint after the
+    // first moveto or mask; `index` past the stack; a reserved operator,
+    // which read-fonts skips; a `return` in a glyph's own program; a
+    // `seac` of a code the Standard Encoding doesn't encode, or in a
+    // CIDFont, which read-fonts draws without its components; and an
+    // operator short of its arguments, which read-fonts gives the stack's
+    // first element.
+    let expected = [
+        "AfterEndingCall",
+        "Arguments",
+        "HintOrder",
+        "OutOfRange",
+        "Reserved",
+        "ReturnInGlyph",
+        "SeacCode",
+        "SeacInCidFont",
+        "StackUnderflow",
+    ];
+    assert_eq!(kinds(&ours), expected);
+    // What read-fonts refuses that the crate draws: nothing.
+    assert_eq!(kinds(&theirs), [""; 0]);
+    // What the subset refuses of the glyphs the crate analyses: a
+    // subroutine whose mask two calls read at two widths, whose bytes
+    // can't be renumbered for both.
+    assert_eq!(kinds(&refused), ["MaskWidths"]);
+}
+
+mod round_trip;

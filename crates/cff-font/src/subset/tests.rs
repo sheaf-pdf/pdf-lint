@@ -65,7 +65,7 @@ fn subset_of(font: &Font<'_>, glyphs: &[u16]) -> (Vec<u8>, Vec<u16>) {
 }
 
 /// [`subset_of`], keyed as `keying` says.
-pub(super) fn subset_keyed(
+pub(crate) fn subset_keyed(
     font: &Font<'_>,
     glyphs: &[u16],
     keying: Keying<'_>,
@@ -126,7 +126,7 @@ fn dict_held(source: (&Font<'_>, &Dict<'_>), out: (&Font<'_>, &Dict<'_>), left: 
 
 /// [`dict_held`], but for the entries `skip`, which the caller holds and
 /// the output may write where the source doesn't.
-pub(super) fn dict_held_but(
+pub(crate) fn dict_held_but(
     source: (&Font<'_>, &Dict<'_>),
     out: (&Font<'_>, &Dict<'_>),
     left: &[D],
@@ -261,7 +261,7 @@ fn held_to_source(source: &[u8], asked: &[u16], clean: bool) -> (Vec<u8>, Vec<u1
 /// glyph's analysis and recording the source glyph's, its components
 /// mapped. Says how many glyphs' recordings spent their budget, compared
 /// no further.
-pub(super) fn held_to(
+pub(crate) fn held_to(
     font: &Font<'_>,
     source_faults: &[(Place, Fault)],
     out: &[u8],
@@ -280,7 +280,7 @@ pub(super) fn held_to(
 /// `Encoding` and `Private`, and `UniqueID`, `XUID` and `UIDBase`; a
 /// CIDFont's Font DICTs the source's but for those three, and a name-keyed
 /// font's one Font DICT its `Private` alone; and no encoding.
-pub(super) fn held_to_keyed(
+pub(crate) fn held_to_keyed(
     font: &Font<'_>,
     source_faults: &[(Place, Fault)],
     out: &[u8],

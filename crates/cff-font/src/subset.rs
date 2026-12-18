@@ -31,6 +31,8 @@ pub(crate) mod tests;
 
 use sites::{Sites, Taken};
 use subrs::Renumbered;
+#[cfg(kani)]
+pub(crate) use subrs::{reorder, size};
 
 /// How a subset names its glyphs ([`Font::subset`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

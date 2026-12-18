@@ -35,6 +35,10 @@ criterion = { version = "0.7", default-features = false, features = ["cargo_benc
 # (or libm), and std is what the workspace's other users of it already turn
 # on.
 read-fonts = { version = "0.47", default-features = false, features = ["std"] }
+# The counting allocator of `tests/allocations.rs`, which holds the heap each
+# call takes to what it charges its budget. Never built for a user of the
+# crate.
+allocation-counter = "0.8"
 
 # The benchmarks: `cargo bench -p cff-font`. `benches/` is outside
 # `include`, so the package carries neither them nor this target.
