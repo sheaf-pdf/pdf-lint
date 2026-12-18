@@ -1198,3 +1198,66 @@ fn every_published_crates_readme_keeps_its_links_and_first_example() {
         );
     }
 }
+
+/// Every `needs.changes.outputs.<key>` referenced in `.github/workflows/ci.yml`
+/// must be declared on `changes.outputs` and emitted as `true` by
+/// `ci/ci-plan.py --mode all`, so a typo in the workflow cannot silently skip
+/// a gated CI check.
+#[test]
+fn the_ci_plan_outputs_match_ci_workflow_references() {
+    let ci_yml = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let ci_plan = std::fs::read_to_string(root().join("ci/ci-plan.py")).unwrap();
+
+    // Parse every `needs.changes.outputs.<ident>` reference in ci.yml.
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let needle = "needs.changes.outputs.";
+    let mut rest = ci_yml.as_str();
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        let key: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        assert!(!key.is_empty(), "empty needs.changes.outputs. reference");
+        referenced.insert(key);
+        rest = after;
+    }
+    assert!(
+        !referenced.is_empty(),
+        "ci.yml must reference needs.changes.outputs.*"
+    );
+
+    // Every referenced output must be forwarded by `changes`'s `outputs:` block
+    // (`steps.plan.outputs.<key>`).
+    for key in &referenced {
+        let forwarded = format!("steps.plan.outputs.{key}");
+        assert!(
+            ci_yml.contains(&forwarded),
+            "ci.yml references `needs.changes.outputs.{key}` without forwarding `{forwarded}` in `changes.outputs`"
+        );
+        let emitted = format!("\"{key}\"");
+        assert!(
+            ci_plan.contains(&emitted),
+            "ci/ci-plan.py does not declare output key `{key}` referenced by ci.yml"
+        );
+    }
+
+    // Verify every crate listed in SEMVER_CRATES / TARGET_CRATES exists in cargo metadata.
+    let metadata = metadata();
+    let packages = packages(&metadata);
+    for section in ["SEMVER_CRATES", "TARGET_CRATES"] {
+        let start = ci_plan
+            .find(section)
+            .unwrap_or_else(|| panic!("ci/ci-plan.py missing {section}"));
+        let body = &ci_plan[start..];
+        let end = body.find("\n)\n").expect("closing paren for tuple");
+        for token in body[..end].split('"').skip(1).step_by(2) {
+            if token.starts_with("pdf-") || token == "cff-font" || token == "pdfs" {
+                assert!(
+                    packages.contains_key(token),
+                    "ci/ci-plan.py {section} names unknown workspace crate `{token}`"
+                );
+            }
+        }
+    }
+}

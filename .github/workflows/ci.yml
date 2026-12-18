@@ -57,6 +57,50 @@ env:
 # beside it, so that every cache stays well under the repository's 10 GB
 # with fuzz.yml's corpora.
 jobs:
+  # Computes which narrow jobs (Windows tests, cross/no_std/release targets,
+  # and per-crate semver/API checks) are affected on a pull request via git
+  # diff and `cargo metadata`. Pushes to `main`, the weekly schedule, and
+  # manual runs (`workflow_dispatch`) run with `--mode all` so every check
+  # runs unconditionally; edits to `Cargo.lock`, any `Cargo.toml`, `justfile`,
+  # `clippy.toml`, or `.github/workflows/` also trigger the full suite. Core
+  # workspace jobs (`lint`, `test`, `doc`, `pdfium`, `msrv`, `package`) always
+  # run immediately without waiting on this job.
+  changes:
+    name: Plan narrow checks
+    runs-on: ubuntu-latest
+    outputs:
+      structure_windows: ${{ steps.plan.outputs.structure_windows }}
+      targets: ${{ steps.plan.outputs.targets }}
+      dist: ${{ steps.plan.outputs.dist }}
+      structure_cross: ${{ steps.plan.outputs.structure_cross }}
+      lint_cross: ${{ steps.plan.outputs.lint_cross }}
+      tokenizer_no_std: ${{ steps.plan.outputs.tokenizer_no_std }}
+      cff_font_no_std: ${{ steps.plan.outputs.cff_font_no_std }}
+      semver: ${{ steps.plan.outputs.semver }}
+      api: ${{ steps.plan.outputs.api }}
+      semver_checks: ${{ steps.plan.outputs.semver_checks }}
+      semver_tokenizer: ${{ steps.plan.outputs.semver_tokenizer }}
+      semver_objects: ${{ steps.plan.outputs.semver_objects }}
+      semver_filters: ${{ steps.plan.outputs.semver_filters }}
+      semver_crypt: ${{ steps.plan.outputs.semver_crypt }}
+      semver_color: ${{ steps.plan.outputs.semver_color }}
+      semver_lint: ${{ steps.plan.outputs.semver_lint }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: plan
+        name: Compute affected narrow checks
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 ci/ci-plan.py --mode diff --github-output
+          else
+            python3 ci/ci-plan.py --mode all --github-output
+          fi
+
   lint:
     name: Format, clippy, zero-io, and fuzz targets
     runs-on: ubuntu-latest
@@ -211,14 +255,18 @@ jobs:
   #   workspace's other members can't turn on its dependencies' std.
   targets:
     name: Cross targets, no_std, and release archive
+    needs: changes
+    if: needs.changes.outputs.targets == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       # Install nightly first so stable installed second remains the default
-      # toolchain, while `cargo +nightly` reaches nightly's rust-src.
+      # toolchain, while `cargo +nightly` reaches nightly's rust-src. Only
+      # needed when `tokenizer-core-only` runs.
       - uses: dtolnay/rust-toolchain@nightly
+        if: needs.changes.outputs.tokenizer_no_std == 'true'
         with:
           components: rust-src
       - uses: dtolnay/rust-toolchain@stable
@@ -227,16 +275,22 @@ jobs:
           targets: x86_64-unknown-linux-musl, x86_64-pc-windows-gnu, wasm32-unknown-unknown, wasm32-wasip1, thumbv6m-none-eabi
       - uses: extractions/setup-just@v4
       - name: Build and check the release archive
+        if: needs.changes.outputs.dist == 'true'
         run: just dist
       - name: Lint pdf-structure for Windows and wasm32-unknown-unknown
+        if: needs.changes.outputs.structure_cross == 'true'
         run: just structure-cross
       - name: Build pdf-lint for Windows and wasm32-wasip1
+        if: needs.changes.outputs.lint_cross == 'true'
         run: just lint-cross
       - name: Build pdf-tokenizer without std
+        if: needs.changes.outputs.tokenizer_no_std == 'true'
         run: just tokenizer-no-std
       - name: Build pdf-tokenizer on core alone
+        if: needs.changes.outputs.tokenizer_no_std == 'true'
         run: just tokenizer-core-only
       - name: Build cff-font without std
+        if: needs.changes.outputs.cff_font_no_std == 'true'
         run: just cff-font-no-std
 
   # pdf-structure's tests run on Windows, where a file is read by position
@@ -245,6 +299,8 @@ jobs:
   # this platform isn't.
   structure-windows:
     name: pdf-structure's tests on Windows
+    needs: changes
+    if: needs.changes.outputs.structure_windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -330,6 +386,8 @@ jobs:
   # names, the one `fuzz.yml` pins, so the two move together.
   semver:
     name: Published API
+    needs: changes
+    if: needs.changes.outputs.semver == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -338,24 +396,38 @@ jobs:
       # The nightly first, so that 1.99, installed second, stays the default
       # toolchain, while `cargo +nightly-2026-10-16` reaches the nightly.
       - uses: dtolnay/rust-toolchain@master
+        if: needs.changes.outputs.api == 'true'
         with:
           toolchain: nightly-2026-10-16
       - uses: dtolnay/rust-toolchain@1.99
+        if: needs.changes.outputs.semver_checks == 'true'
       - uses: taiki-e/install-action@v2
+        if: needs.changes.outputs.semver_checks == 'true'
         with:
-          tool: cargo-semver-checks@0.51.0,cargo-public-api@0.52.0
+          tool: cargo-semver-checks@0.51.0
+      - uses: taiki-e/install-action@v2
+        if: needs.changes.outputs.api == 'true'
+        with:
+          tool: cargo-public-api@0.52.0
       - uses: extractions/setup-just@v4
       - name: pdf-lint's API, listed
+        if: needs.changes.outputs.api == 'true'
         run: just api
       - name: pdf-tokenizer
+        if: needs.changes.outputs.semver_tokenizer == 'true'
         run: just tokenizer-semver
       - name: pdf-objects
+        if: needs.changes.outputs.semver_objects == 'true'
         run: just objects-semver
       - name: pdf-filters
+        if: needs.changes.outputs.semver_filters == 'true'
         run: just filters-semver
       - name: pdf-crypt
+        if: needs.changes.outputs.semver_crypt == 'true'
         run: just crypt-semver
       - name: pdf-color
+        if: needs.changes.outputs.semver_color == 'true'
         run: just color-semver
       - name: pdf-lint
+        if: needs.changes.outputs.semver_lint == 'true'
         run: just lint-semver
