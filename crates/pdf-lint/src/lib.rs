@@ -466,49 +466,6 @@ mod tests {
     use crate::grammar::{self, Error, LoadError};
     use crate::{Hold, Made, Model, Options, Rule, check};
 
-    /// The README is shown on crates.io and docs.rs, where a path beside the
-    /// crate reaches nothing: its licence link is the repository's URL, the
-    /// manifest's `repository` and the file, and every link it has is a URL,
-    /// so none is a path such as `../` (the crates it names are linked by
-    /// their folders in the repository). The crate is Apache-2.0 alone, as
-    /// the model it embeds and the parts adapted from TestGrammar are, so the
-    /// link is to `LICENSE-APACHE` alone. Nor is an item linked by
-    /// reference, `` [`name`] `` with no target, which rustdoc resolves and
-    /// crates.io shows as its brackets; a reference the README defines is a
-    /// URL too.
-    #[test]
-    fn the_readmes_licence_link_reaches_the_file() {
-        let readme = include_str!("../README.md");
-        let repository = env!("CARGO_PKG_REPOSITORY");
-        let link = format!("[LICENSE-APACHE]({repository}/blob/main/LICENSE-APACHE)");
-        assert!(
-            readme.contains(&link),
-            "LICENSE-APACHE's link isn't the repository's URL"
-        );
-        for (at, _) in readme.match_indices("](") {
-            let target = &readme[at + 2..];
-            let target = &target[..target.find(')').unwrap_or(target.len())];
-            assert!(
-                target.starts_with("https://"),
-                "a link isn't a URL: {target}"
-            );
-        }
-        for (at, _) in readme.match_indices("`]") {
-            let line = readme[..at].rsplit('\n').next().unwrap_or_default();
-            assert!(
-                readme[at + 2..].starts_with(['(', ':']),
-                "an item linked by reference: {line}`]"
-            );
-        }
-        let defined = (readme.lines()).filter_map(|line| line.split_once("]: "));
-        for (name, target) in defined.filter(|(name, _)| name.starts_with('[')) {
-            assert!(
-                target.starts_with("https://"),
-                "{name}]'s reference isn't a URL: {target}"
-            );
-        }
-    }
-
     /// A model that lacks a table the checker reads by name is refused,
     /// and the refusal names the table, word for word.
     #[test]

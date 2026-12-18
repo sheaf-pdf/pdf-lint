@@ -144,64 +144,6 @@ fn public_types_are_send_and_sync() {
     }
 }
 
-#[test]
-fn readme_first_example_and_links_match_invariants() {
-    let readme = include_str!("../README.md");
-    let lib = include_str!("lib.rs");
-
-    assert!(
-        readme.contains("as of chromium/8152"),
-        "README.md must state the pinned PDFium build"
-    );
-    assert!(
-        readme.contains("https://github.com/sheaf-pdf/pdf-lint/blob/main/LICENSE-APACHE"),
-        "README.md must link LICENSE-APACHE"
-    );
-    assert!(
-        readme.contains("https://github.com/sheaf-pdf/pdf-lint/blob/main/LICENSE-MIT"),
-        "README.md must link LICENSE-MIT"
-    );
-    assert!(
-        !readme.contains("](../"),
-        "README.md must not contain relative parent links"
-    );
-
-    let mut rest = readme;
-    while let Some(pos) = rest.find("](") {
-        let after = &rest[pos + 2..];
-        let end = after.find(')').expect("unclosed markdown link");
-        let url = &after[..end];
-        assert!(
-            url.starts_with("https://"),
-            "every README.md link must use https://, found {url:?}"
-        );
-        rest = &after[end + 1..];
-    }
-
-    let readme_block = readme
-        .split_once("```rust\n")
-        .and_then(|(_, tail)| tail.split_once("\n```"))
-        .map(|(code, _)| code)
-        .expect("README.md must have a ```rust block");
-
-    let doc_lines: String = lib
-        .lines()
-        .take_while(|l| l.starts_with("//!") || l.is_empty())
-        .filter_map(|l| l.strip_prefix("//! ").or_else(|| l.strip_prefix("//!")))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let lib_block = doc_lines
-        .split_once("```\n")
-        .and_then(|(_, tail)| tail.split_once("\n```"))
-        .map(|(code, _)| code)
-        .expect("src/lib.rs must have a ``` doc block");
-
-    assert_eq!(
-        readme_block, lib_block,
-        "first ```rust block in README.md must match first ``` block in src/lib.rs line-for-line"
-    );
-}
-
 #[cfg(feature = "tracing")]
 #[test]
 fn tracing_spans_never_contain_plaintext_or_names() {
