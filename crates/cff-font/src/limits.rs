@@ -37,7 +37,10 @@ pub struct Limits {
     pub working: usize,
     /// The most units of work a call may do in all ([`Budget::charge_work`]): a
     /// bound on its time, which a font's loops and subroutine calls could
-    /// otherwise make as long as they liked.
+    /// otherwise make as long as they liked. A unit's time varies with what's
+    /// run: an analysis whose subroutines each do next to nothing, so that
+    /// its work is mostly calls made and summarised, takes some eight times
+    /// as long a unit as a read or a drawing. Set it by the slowest.
     pub work: u64,
 }
 

@@ -308,14 +308,19 @@ impl Font<'_> {
     /// [`Font::closure`] gives them; the subset gives none of its own.
     ///
     /// **Hazard:** a CIDFont's Font DICTs may share one Private DICT, and so
-    /// its Local Subrs, which the font's read reads once; a subset writes
-    /// each Font DICT it keeps a Private DICT and Local Subrs of its own, so
-    /// it writes the shared subroutines once for each. A font of 218,596
-    /// bytes whose 256 Font DICTs share 1,001 subroutines, read for 7,991
-    /// units of work, subsets whole to 53,758,174 bytes, 246 times its size,
-    /// within [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s work. The size is
-    /// held to [`Limits::output`](crate::Limits::output) before a byte is
-    /// written: on untrusted fonts, set it to what a subset may come to.
+    /// its Local Subrs, which the font's read reads once. The closure runs
+    /// the shared subroutines once for each Font DICT the glyphs take
+    /// ([`Font::closure`]'s hazard), and a subset writes each Font DICT it
+    /// keeps a Private DICT and Local Subrs of its own, so it writes the
+    /// shared subroutines once for each too. A font of 218,596 bytes whose
+    /// 256 Font DICTs share 1,001 subroutines, read for 7,991 units of work,
+    /// subsets whole for 64,471,983 units, 53,280,399 of them the closure's,
+    /// to 53,758,174 bytes, 246 times its size, within
+    /// [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s work.
+    /// [`Limits::work`](crate::Limits::work) bounds the closure, and so the
+    /// subset's time; the size is held to
+    /// [`Limits::output`](crate::Limits::output) before a byte is written,
+    /// but after the closure is made: on untrusted fonts, set both.
     ///
     /// # Errors
     ///

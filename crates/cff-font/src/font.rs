@@ -418,6 +418,18 @@ impl<'a> Font<'a> {
     /// [`Font::glyph`] gives them, each glyph's once, and a summarised
     /// run's with the first glyph that ran it.
     ///
+    /// **Hazard:** a summary is of a run for one Font DICT, whose Local
+    /// Subrs the run calls, and a CIDFont's Font DICTs may share one Private
+    /// DICT, and so its Local Subrs, which the font's read reads once: the
+    /// closure runs the shared subroutines once for each Font DICT its
+    /// glyphs take, the Font DICTs times the shared bytes in work. A font of
+    /// 218,596 bytes whose 256 Font DICTs share 1,001 subroutines, read for
+    /// 7,991 units of work, has a closure of its glyphs that takes
+    /// 53,280,399 units, within [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s
+    /// work, and one of that shape of 782,596 bytes runs out of it.
+    /// [`Limits::work`](crate::Limits::work) bounds it: on untrusted fonts,
+    /// set it to what a closure may spend.
+    ///
     /// # Errors
     ///
     /// [`Error::CharstringType`] where the font's charstrings aren't Type

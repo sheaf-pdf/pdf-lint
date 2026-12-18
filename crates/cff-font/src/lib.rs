@@ -139,16 +139,20 @@
 //! # Hazards
 //!
 //! Each of these is bounded by the caller's [`Limits`], but costs more than
-//! its input's size suggests. A subset of a CIDFont whose Font DICTs share
-//! one Private DICT writes the shared subroutines once for each Font DICT,
-//! some 250 times the input within the default work ([`Font::subset`]): set
-//! [`Limits::output`] to what a subset may come to. A glyph's analysis is
-//! linear in what it reads ([`Font::glyph`]), but its drawing runs every
-//! call of a subroutine, so its work alone bounds it ([`Font::outline`]):
-//! give a drawing the work it may spend. And a `Vec` sink keeps a fault each
-//! time a subroutine's run gives it, as many as the work allows
-//! ([`Sink`]'s implementations): on untrusted data give a reader `()`, an
-//! `Option` or a sink of the caller's own.
+//! its input's size suggests. A CIDFont whose Font DICTs share one Private
+//! DICT is analysed as though each had its own: a closure runs the shared
+//! subroutines once for each Font DICT its glyphs take ([`Font::closure`]),
+//! and a subset writes them once for each, some 250 times the input within
+//! the default work ([`Font::subset`]): set [`Limits::work`] to what a
+//! closure or a subset may spend, and [`Limits::output`] to what a subset
+//! may come to. A glyph's analysis is linear in what it reads
+//! ([`Font::glyph`]), but its drawing runs every call of a subroutine, so
+//! its work alone bounds it ([`Font::outline`]): give a drawing the work it
+//! may spend. A unit of work's time varies with what's run, some eight times
+//! over ([`Limits::work`]). And a `Vec` sink keeps a fault each time a
+//! subroutine's run gives it, as many as the work allows ([`Sink`]'s
+//! implementations): on untrusted data give a reader `()`, an `Option` or a
+//! sink of the caller's own.
 //!
 //! # `no_std`
 //!
