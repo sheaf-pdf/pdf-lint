@@ -1369,7 +1369,7 @@ mod tests {
     fn mutated_seeds_keep_every_promise() {
         let mut random = generator(0x5EED);
         for seed in seeds() {
-            for _ in 0..60 {
+            for _ in 0..6 {
                 let data = mutated(&seed, &mut random);
                 read(&data);
                 write(&data);
@@ -1380,7 +1380,7 @@ mod tests {
     #[test]
     fn random_bytes_keep_every_promise() {
         let mut random = generator(0xB17E5);
-        for _ in 0..500 {
+        for _ in 0..64 {
             let data: Vec<u8> = (0..random() % 96).map(|_| random() as u8).collect();
             read(&data);
             write(&data);

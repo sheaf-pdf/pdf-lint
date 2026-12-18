@@ -217,49 +217,6 @@ mod doc_tests {
     }
 
     #[test]
-    fn readme_links_and_first_code_block_match_lib_rs() {
-        let readme = include_str!("../README.md");
-        let lib_rs = include_str!("lib.rs");
-        let repository = env!("CARGO_PKG_REPOSITORY");
-        for file in ["LICENSE-APACHE", "LICENSE-MIT"] {
-            let link = format!("[{file}]({repository}/blob/main/{file})");
-            assert!(
-                readme.contains(&link),
-                "{file}'s link isn't the repository's URL"
-            );
-        }
-        assert!(!readme.contains("](../"), "a link climbs out of the crate");
-
-        let readme_block = readme
-            .split_once("```rust\n")
-            .and_then(|(_, rest)| rest.split_once("\n```"))
-            .map(|(code, _)| code)
-            .expect("first ```rust block in README.md");
-
-        let mut lib_lines = Vec::new();
-        let mut inside = false;
-        for line in lib_rs.lines() {
-            let Some(doc) = line.strip_prefix("//!") else {
-                if inside {
-                    break;
-                }
-                continue;
-            };
-            let trimmed = doc.strip_prefix(' ').unwrap_or(doc);
-            if !inside {
-                if trimmed.starts_with("```") {
-                    inside = true;
-                }
-            } else if trimmed == "```" {
-                break;
-            } else {
-                lib_lines.push(trimmed);
-            }
-        }
-        assert_eq!(lib_lines.join("\n"), readme_block);
-    }
-
-    #[test]
     fn debug_redacts_pixel_samples_and_buffers() {
         let secret_rgb = vec![
             0xDE_u8, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,

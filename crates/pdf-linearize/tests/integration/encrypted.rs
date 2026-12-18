@@ -5,8 +5,6 @@
 //! each of the standard handler's revisions, by the keys of a file qpdf
 //! encrypted.
 
-#![cfg(feature = "family")]
-
 use chacha20::ChaCha20Rng;
 use pdf_linearize::family::{self, Error, Options, Rc4};
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
@@ -19,8 +17,7 @@ use pdf_structure::read::{self, Reading, XrefEntry};
 use pdf_structure::write::{self, Deflate, Encryptor};
 use pdf_structure::{Document, Encryption, XrefKind};
 
-mod written;
-use written::{KEYS, ROOT, encrypted_as, file, kinds, opened, stream, with_info};
+use super::written::{KEYS, ROOT, encrypted_as, file, kinds, opened, stream, with_info};
 
 /// What every string and stream of [`secrets`] holds, and nothing else in a
 /// file.

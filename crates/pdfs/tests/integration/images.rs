@@ -8,8 +8,6 @@
 //! `qpdf --check` finds the saved file clean, and gives each image's bytes
 //! back as they were coded, when run via `just test-qpdf`.
 
-#![cfg(feature = "images")]
-
 use std::path::{Path, PathBuf};
 
 use pdf_fixtures::qpdf::Qpdf;

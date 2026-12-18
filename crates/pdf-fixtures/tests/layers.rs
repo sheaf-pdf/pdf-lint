@@ -567,6 +567,7 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
         "clippy-all",
         "clippy-lib",
         "test",
+        "test-tracing",
         "doctest",
         "doc",
         "msrv",
@@ -647,6 +648,7 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
             "ci/feature-matrix.tsv:{line_no}: duplicate mode: {modes:?}"
         );
         let mut clippy_modes = 0;
+        let mut test_modes = 0;
         for &m in &modes {
             assert!(
                 VALID_MODES.contains(&m),
@@ -655,10 +657,17 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
             if m.starts_with("clippy") {
                 clippy_modes += 1;
             }
+            if m == "test" || m == "test-tracing" {
+                test_modes += 1;
+            }
         }
         assert!(
             clippy_modes <= 1,
             "ci/feature-matrix.tsv:{line_no}: multiple clippy modes in one row"
+        );
+        assert!(
+            test_modes <= 1,
+            "ci/feature-matrix.tsv:{line_no}: multiple test modes in one row"
         );
 
         let has_msrv = modes.contains(&"msrv");
@@ -689,7 +698,13 @@ fn the_feature_matrix_is_valid_and_each_batch_is_feature_disjoint() {
             );
             let eff = alone_en[c].clone();
             for &m in &modes {
-                let family = if m.starts_with("clippy") { "clippy" } else { m };
+                let family = if m.starts_with("clippy") {
+                    "clippy"
+                } else if m == "test-tracing" {
+                    "test"
+                } else {
+                    m
+                };
                 assert!(
                     seen.insert((c.to_string(), eff.clone(), family.to_string())),
                     "ci/feature-matrix.tsv:{line_no}: duplicate ({c}, {eff:?}, {family})"
@@ -1025,6 +1040,161 @@ fn the_fuzz_targets_table_matches_fuzz_manifest_and_sources() {
         assert!(
             count <= MAX_BUCKET_TARGETS,
             "ci/fuzz-targets.tsv: feature bucket `{feat}` has {count} targets (max {MAX_BUCKET_TARGETS} for fuzz.yml t1..t5 corpus restores)"
+        );
+    }
+}
+
+/// Every published crate's `README.md` is shown on crates.io and docs.rs, where
+/// a relative path beside the crate reaches nothing:
+/// - Its license links point at the repository's `https://` URLs (`LICENSE-APACHE`,
+///   plus `LICENSE-MIT` for dual-licensed crates, and `FTL.TXT` /
+///   `assets/afm/MustRead.html` for `pdf-fonts`, whose files must exist).
+/// - No link climbs out of the crate (`](../`), and every Markdown link uses
+///   `https://` (and `pdf-lint`'s README uses no bare `` `] `` reference links
+///   and defines every `[ref]:` target as `https://`).
+/// - For every crate whose crate-level `src/lib.rs` doc mirrors the README's
+///   lead example, the first ` ```rust ` block in `README.md` matches the first
+///   `//! ``` ` block in `src/lib.rs` line-for-line.
+#[test]
+fn every_published_crates_readme_keeps_its_links_and_first_example() {
+    const FIRST_EXAMPLE_PARITY: &[&str] = &[
+        "cff-font",
+        "pdf-annots",
+        "pdf-content-streams",
+        "pdf-crypt",
+        "pdf-fonts",
+        "pdf-forms",
+        "pdf-gfx",
+        "pdf-images",
+        "pdf-linearize",
+        "pdf-objects",
+        "pdf-raster",
+        "pdf-semantics",
+        "pdfs",
+    ];
+
+    let metadata = metadata();
+    let packages = packages(&metadata);
+    let mut published: BTreeSet<String> = BTreeSet::new();
+
+    for (name, pkg) in &packages {
+        let name = name.as_str();
+        let is_published = pkg["publish"]
+            .as_array()
+            .is_none_or(|list| !list.is_empty());
+        if !is_published {
+            continue;
+        }
+        published.insert(name.to_string());
+
+        let crate_dir = Path::new(pkg["manifest_path"].as_str().unwrap())
+            .parent()
+            .unwrap();
+        let readme = std::fs::read_to_string(crate_dir.join("README.md"))
+            .unwrap_or_else(|e| panic!("{name}/README.md: {e}"))
+            .replace("\r\n", "\n");
+        let repository = pkg["repository"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: Cargo.toml lacks `repository`"));
+        let license = pkg["license"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: Cargo.toml lacks `license`"));
+
+        let apache_link = format!("]({repository}/blob/main/LICENSE-APACHE)");
+        assert!(
+            readme.contains(&apache_link),
+            "{name}/README.md: LICENSE-APACHE link must point to `{repository}/blob/main/LICENSE-APACHE`"
+        );
+        if license.contains("MIT") {
+            let mit_link = format!("]({repository}/blob/main/LICENSE-MIT)");
+            assert!(
+                readme.contains(&mit_link),
+                "{name}/README.md: LICENSE-MIT link must point to `{repository}/blob/main/LICENSE-MIT`"
+            );
+        }
+        if license.contains("FTL") {
+            for file in ["FTL.TXT", "assets/afm/MustRead.html"] {
+                let link = format!("[`{file}`]({repository}/blob/main/crates/{name}/{file})");
+                assert!(
+                    readme.contains(&link),
+                    "{name}/README.md: `{file}` link must be `{link}`"
+                );
+                assert!(
+                    crate_dir.join(file).is_file(),
+                    "{name}: `{file}` isn't in the crate"
+                );
+            }
+        }
+
+        assert!(
+            !readme.contains("](../"),
+            "{name}/README.md: a link climbs out of the crate"
+        );
+        for (at, _) in readme.match_indices("](") {
+            let after = &readme[at + 2..];
+            let end = after
+                .find(')')
+                .unwrap_or_else(|| panic!("{name}/README.md: unclosed markdown link"));
+            let target = &after[..end];
+            assert!(
+                target.starts_with("https://"),
+                "{name}/README.md: every link must use https://, found {target:?}"
+            );
+        }
+
+        if name == "pdf-lint" {
+            for (at, _) in readme.match_indices("`]") {
+                let line = readme[..at].rsplit('\n').next().unwrap_or_default();
+                assert!(
+                    readme[at + 2..].starts_with(['(', ':']),
+                    "{name}/README.md: an item linked by reference: {line}`]"
+                );
+            }
+            for (ref_name, target) in readme
+                .lines()
+                .filter_map(|line| line.split_once("]: "))
+                .filter(|(ref_name, _)| ref_name.starts_with('['))
+            {
+                assert!(
+                    target.starts_with("https://"),
+                    "{name}/README.md: {ref_name}]'s reference isn't a URL: {target}"
+                );
+            }
+        }
+
+        if FIRST_EXAMPLE_PARITY.contains(&name) {
+            let readme_block: Vec<&str> = readme
+                .lines()
+                .skip_while(|line| *line != "```rust")
+                .skip(1)
+                .take_while(|line| *line != "```")
+                .collect();
+            assert!(
+                !readme_block.is_empty(),
+                "{name}/README.md: missing ```rust lead example"
+            );
+            let lib_rs = std::fs::read_to_string(crate_dir.join("src/lib.rs"))
+                .unwrap_or_else(|e| panic!("{name}/src/lib.rs: {e}"))
+                .replace("\r\n", "\n");
+            let doc_block: Vec<&str> = lib_rs
+                .lines()
+                .filter_map(|line| line.strip_prefix("//!"))
+                .map(|line| line.strip_prefix(' ').unwrap_or(line))
+                .skip_while(|line| *line != "```" && *line != "```rust")
+                .skip(1)
+                .take_while(|line| *line != "```")
+                .collect();
+            assert_eq!(
+                doc_block, readme_block,
+                "{name}: first ```rust block in README.md must match first //! ``` block in src/lib.rs line-for-line"
+            );
+        }
+    }
+
+    for &name in FIRST_EXAMPLE_PARITY {
+        assert!(
+            published.contains(name),
+            "FIRST_EXAMPLE_PARITY names `{name}`, which isn't a published workspace crate"
         );
     }
 }

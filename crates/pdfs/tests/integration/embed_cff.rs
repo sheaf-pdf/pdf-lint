@@ -4,8 +4,6 @@
 //! `/CIDFontType0` over its `CFF ` cut; saved again after more is drawn; and a
 //! program no cut can keep, refused.
 
-#![cfg(feature = "embed")]
-
 use std::ops::Range;
 
 use pdf_fixtures::font::{Cff, CffKeying, OTTO, sample, set, sfnt};

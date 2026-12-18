@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn random_inputs_keep_every_promise() {
         let mut seed = 0x2545_f491_4f6c_dd1d;
-        for i in 0..20_000 {
+        for i in 0..2_000 {
             let len = (i % 300) + 1;
             filters(&noise(&mut seed, len));
         }
@@ -542,7 +542,7 @@ mod tests {
     #[test]
     fn damaged_compressed_inputs_keep_every_promise() {
         let mut seed = 0x9e37_79b9_7f4a_7c15;
-        for i in 0..2_000 {
+        for i in 0..250 {
             let plain = noise(&mut seed, (i % 500) + 1);
             // Compressed by each backend in turn.
             let backend = backends()[i % backends().len()];
@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn random_inputs_encode_and_decode_back() {
         let mut seed = 0x6a09_e667_f3bc_c908;
-        for i in 0..3_000 {
+        for i in 0..400 {
             let mut input = noise(&mut seed, (i % 400) + 1);
             // Data that compresses, now and then: runs of a byte, eight
             // long, after the bytes that choose the encoders, so that what

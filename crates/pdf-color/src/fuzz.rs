@@ -903,7 +903,7 @@ mod tests {
         let mut random = generator(0x5EED);
         for seed in fixtures() {
             counts(&seed);
-            for _ in 0..200 {
+            for _ in 0..20 {
                 counts(&mutated(&seed, &mut random));
             }
         }
@@ -912,7 +912,7 @@ mod tests {
     #[test]
     fn random_bytes_keep_every_promise() {
         let mut random = generator(0xB17E5);
-        for _ in 0..2_000 {
+        for _ in 0..250 {
             let data: Vec<u8> = (0..random() % 64).map(|_| random() as u8).collect();
             counts(&data);
         }

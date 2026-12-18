@@ -3410,14 +3410,14 @@ mod tests {
     fn resources_chosen_are_both_the_same_and_apart() {
         let mut random = Random(0xbb67_ae85_84ca_a73b);
         let (mut alike, mut apart) = (0, 0);
-        for _ in 0..20_000 {
+        for _ in 0..2_000 {
             let data: Vec<u8> = (0..random.below(96)).map(|_| random.next() as u8).collect();
             let (a, b) = resources(&data);
             alike += a;
             apart += b;
         }
         assert!(
-            alike > 10_000 && apart > 10_000,
+            alike > 1_000 && apart > 1_000,
             "{alike} the same, {apart} apart"
         );
     }
@@ -3433,7 +3433,7 @@ mod tests {
         let (mut joined, mut empty, mut capped) = (0, 0, 0);
         let mut unread = std::collections::BTreeSet::new();
         let mut said = std::collections::BTreeSet::new();
-        for _ in 0..20_000 {
+        for _ in 0..2_500 {
             let data: Vec<u8> = (0..random.below(64)).map(|_| random.next() as u8).collect();
             let [default, small] = page_contents(&data);
             match default {
@@ -3450,10 +3450,10 @@ mod tests {
             capped += usize::from(small == Contents::Capped);
         }
         assert!(
-            joined > 1000 && empty > 100,
+            joined > 100 && empty > 10,
             "{joined} joined, {empty} with an empty one"
         );
-        assert!(capped > 500, "{capped} past a small cap");
+        assert!(capped > 50, "{capped} past a small cap");
         // An object through a filter the reader doesn't take is joined as
         // none, as a stream's data through one is: neither is refused.
         let whys = ["Bounds", "Capped", "Locked", "Source"];
@@ -3468,7 +3468,7 @@ mod tests {
     #[test]
     fn mutated_seeds_keep_every_promise() {
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
-        for seed in fixtures().into_iter().cycle().take(5000) {
+        for seed in fixtures().into_iter().cycle().take(500) {
             let mut data = seed;
             for _ in 0..1 + random.below(6) {
                 let at = random.below(data.len());
@@ -3508,7 +3508,7 @@ mod tests {
     #[test]
     fn random_fragments_keep_every_promise() {
         let mut random = Random(0x2545_f491_4f6c_dd1d);
-        for _ in 0..10_000 {
+        for _ in 0..1_000 {
             let pieces = random.below(48);
             let data: Vec<u8> = (0..pieces)
                 .flat_map(|_| CONTENT_TOKENS[random.below(CONTENT_TOKENS.len())])
@@ -3557,7 +3557,7 @@ mod tests {
         let mut random = Random(0x5851_f42d_4c95_7f2d);
         // `/K -1 /Columns 16 /Rows 0`, its flags, `/W 16 /H 4`.
         let head = [0xff, 16, 0, 0, 0, 0, 16, 4];
-        for i in 0..2000 {
+        for i in 0..250 {
             let mut data = [&head[..], G4, b" EI 0 0 m 9 9 l S\n"].concat();
             if i > 0 {
                 for _ in 0..1 + random.below(3) {

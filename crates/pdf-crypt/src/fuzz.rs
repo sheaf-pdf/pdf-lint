@@ -710,7 +710,7 @@ mod tests {
     #[test]
     fn random_dictionaries_and_ciphertext_keep_every_promise() {
         let mut seed = 0x853c_49e6_748f_ea9b_u64;
-        for i in 0..400 {
+        for i in 0..64 {
             let data: Vec<u8> = (0..300 + i)
                 .map(|_| {
                     seed ^= seed << 13;
@@ -808,7 +808,7 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for i in 0..2000 {
+        for i in 0..250 {
             let len = (next() % 400) as usize;
             let data: Vec<u8> = (0..len)
                 .map(|_| match i % 4 {

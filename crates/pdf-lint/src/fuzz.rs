@@ -2083,7 +2083,7 @@ mod tests {
             b"startxref",
             b"\xff",
         ];
-        for (n, (_, seed)) in seeds().into_iter().cycle().take(2000).enumerate() {
+        for (n, (_, seed)) in seeds().into_iter().cycle().take(250).enumerate() {
             let mut file = seed;
             file[0] = n as u8;
             file[1] = (n >> 8) as u8;

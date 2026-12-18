@@ -209,63 +209,6 @@ mod doc_tests {
         check::<RenderCache>();
     }
 
-    #[test]
-    fn readme_links_and_first_code_block_match_lib_rs() {
-        let readme = include_str!("../README.md");
-        let lib_rs = include_str!("lib.rs");
-        let repository = env!("CARGO_PKG_REPOSITORY");
-        for file in ["LICENSE-APACHE", "LICENSE-MIT"] {
-            let link = format!("[{file}]({repository}/blob/main/{file})");
-            assert!(
-                readme.contains(&link),
-                "{file}'s link isn't the repository's URL"
-            );
-        }
-        assert!(!readme.contains("](../"), "a link climbs out of the crate");
-        for (at, _) in readme.match_indices("](") {
-            let target = &readme[at + 2..];
-            let target = &target[..target.find(')').unwrap_or(target.len())];
-            assert!(
-                target.starts_with("https://"),
-                "a link in README.md isn't an https:// URL: {target}"
-            );
-        }
-
-        fn first_rust_block_readme(md: &str) -> &str {
-            let after = md
-                .split_once("```rust\n")
-                .expect("README.md has a ```rust block")
-                .1;
-            after.split_once("\n```").expect("closing fence").0
-        }
-
-        fn first_doc_block_lib(src: &str) -> String {
-            let mut lines = src.lines();
-            while let Some(line) = lines.next() {
-                if line.trim() == "//! ```" || line.trim() == "//! ```rust" {
-                    let mut out = Vec::new();
-                    for body in lines.by_ref() {
-                        if body.trim() == "//! ```" {
-                            return out.join("\n");
-                        }
-                        let stripped = body
-                            .strip_prefix("//! ")
-                            .or_else(|| body.strip_prefix("//!"))
-                            .expect("doc comment prefix");
-                        out.push(stripped);
-                    }
-                }
-            }
-            panic!("lib.rs has a //! ``` block");
-        }
-
-        assert_eq!(
-            first_rust_block_readme(readme),
-            first_doc_block_lib(lib_rs),
-            "first code block in README.md must match first //! block in src/lib.rs"
-        );
-    }
-
     /// A pixmap's `Debug` gives its pixels by their count, never a byte of
     /// them; a font query's gives a `/BaseFont` of 2,000 bytes, its family's
     /// name and its sample character bounded, never whole.

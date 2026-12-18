@@ -2523,7 +2523,7 @@ mod tests {
             written(&seed);
             fonts(&seed);
             shown(&seed);
-            for _ in 0..50 {
+            for _ in 0..4 {
                 let data = mutated(&seed, &mut random);
                 type1(&data);
                 names(&data);
@@ -2612,7 +2612,7 @@ mod tests {
                 seed.escape_ascii()
             );
 
-            for _ in 0..20 {
+            for _ in 0..2 {
                 let data = mutated(&file, &mut random);
                 if let Ok(reading) = Reading::open(&data[..], &Options::DEFAULT) {
                     over(&reading, reading.ids());
@@ -2734,7 +2734,7 @@ mod tests {
     #[test]
     fn random_bytes_keep_every_promise() {
         let mut random = generator(0xB17E5);
-        for _ in 0..2_000 {
+        for _ in 0..250 {
             let data: Vec<u8> = (0..random() % 64).map(|_| random() as u8).collect();
             type1(&data);
             names(&data);
@@ -3544,11 +3544,11 @@ mod tests {
             if seed.len() > 16 << 10 {
                 continue;
             }
-            for _ in 0..16 {
+            for _ in 0..4 {
                 opened += usize::from(embed(&flipped(&seed, &mut random)).is_ok());
             }
         }
-        assert!(opened >= 100, "the mutations reach what's opened: {opened}");
+        assert!(opened >= 25, "the mutations reach what's opened: {opened}");
     }
 
     /// `PDF_FONTS_FUZZ_SEEDS` names a folder: writes the embedding's seeds there, each

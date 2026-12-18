@@ -4,8 +4,6 @@
 //! drawn, linearized, as an update and encrypted; the font's objects as
 //! written; and what's refused, with nothing drawn.
 
-#![cfg(feature = "embed")]
-
 use pdf_fixtures::font::{TrueType, sample};
 use pdfs::pdf_content_streams::ResBody;
 use pdfs::pdf_fonts::Font;

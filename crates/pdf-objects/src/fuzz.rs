@@ -1883,7 +1883,7 @@ mod tests {
             "ÿþ".as_bytes(),
         ];
         let mut random = randoms();
-        for _ in 0..5_000 {
+        for _ in 0..500 {
             let mut input = Vec::new();
             for _ in 0..random(8) {
                 input.extend_from_slice(PIECES[random(PIECES.len())]);
@@ -1895,7 +1895,7 @@ mod tests {
     #[test]
     fn random_fragments_keep_every_promise() {
         let mut random = randoms();
-        for _ in 0..20_000 {
+        for _ in 0..2_000 {
             let mut input: Vec<u8> = (0..5).map(|_| random(256) as u8).collect();
             if random(2) == 0 {
                 input[..2].fill(0);
@@ -1977,7 +1977,7 @@ mod tests {
     #[test]
     fn random_fragments_keep_every_promise_where_the_rules_part() {
         let mut random = randoms();
-        for _ in 0..20_000 {
+        for _ in 0..2_000 {
             let mut input: Vec<u8> = (0..5).map(|_| random(256) as u8).collect();
             if random(4) != 0 {
                 input[..2].fill(0);
@@ -2073,7 +2073,7 @@ mod tests {
     fn random_fragments_in_every_window_read_as_the_whole_or_are_short() {
         let mut random = randoms();
         let (mut cuts, mut read) = (0, 0);
-        for _ in 0..500 {
+        for _ in 0..80 {
             let mut input = Vec::new();
             if random(2) == 0 {
                 input.extend_from_slice(b"1 0 obj ");

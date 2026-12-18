@@ -1,8 +1,6 @@
 //! `family::check` over what's written and what's been damaged since: the bytes
 //! of a file, read by pdf-structure's reader, the facts said by what's in them.
 
-#![cfg(feature = "family")]
-
 use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
@@ -17,8 +15,7 @@ use pdf_structure::pdf_crypt::Password;
 use pdf_structure::read::{self, ByteSource, Reading, WithReading, XrefEntry};
 use pdf_structure::write::{Deflate, Encryptor};
 
-mod written;
-use written::{KEYS, encrypted_as, opened};
+use super::written::{self, KEYS, encrypted_as, opened};
 
 /// A plain file, not linearized, with an inherited box and resources, a form
 /// and an outline, for the writer to lay out.

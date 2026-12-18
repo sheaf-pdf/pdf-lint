@@ -138,52 +138,6 @@ pub mod plan;
 
 #[cfg(test)]
 mod tests {
-    /// The README is shown on crates.io and docs.rs, where a path beside the
-    /// crate reaches nothing: its licence links are the repository's URLs, the
-    /// manifest's `repository` and the file, and every link it has is a URL.
-    #[test]
-    fn the_readmes_licence_links_reach_the_files() {
-        let readme = include_str!("../README.md");
-        let repository = env!("CARGO_PKG_REPOSITORY");
-        for file in ["LICENSE-APACHE", "LICENSE-MIT"] {
-            let link = format!("[{file}]({repository}/blob/main/{file})");
-            assert!(
-                readme.contains(&link),
-                "{file}'s link isn't the repository's URL"
-            );
-        }
-        for (at, _) in readme.match_indices("](") {
-            let target = &readme[at + 2..];
-            let target = &target[..target.find(')').unwrap_or(target.len())];
-            assert!(
-                target.starts_with("https://"),
-                "a link isn't a URL: {target}"
-            );
-        }
-    }
-
-    /// The crate doc's example is the README's, line for line, so that what
-    /// docs.rs shows and what crates.io shows are one example, and each runs
-    /// as a doctest, in every build. The crate doc's lines with `family` are
-    /// attributes, which this reads past.
-    #[test]
-    fn the_crate_docs_example_is_the_readmes() {
-        let readme: Vec<&str> = (include_str!("../README.md").lines())
-            .skip_while(|line| *line != "```rust")
-            .skip(1)
-            .take_while(|line| *line != "```")
-            .collect();
-        let doc: Vec<&str> = (include_str!("lib.rs").lines())
-            .filter_map(|line| line.strip_prefix("//!"))
-            .map(|line| line.strip_prefix(' ').unwrap_or(line))
-            .skip_while(|line| *line != "```")
-            .skip(1)
-            .take_while(|line| *line != "```")
-            .collect();
-        assert!(readme.len() > 10, "the README's example: {readme:?}");
-        assert_eq!(doc, readme);
-    }
-
     /// What the crate gives a caller is plain data, sent to and shared by any
     /// thread: a plan and its graph, a layout and its pieces, a file's facts,
     /// what's judged of them, and what a document's linearizing gives.

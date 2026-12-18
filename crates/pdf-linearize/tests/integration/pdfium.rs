@@ -13,8 +13,6 @@
 //! where the check says a file holds, what the page table has a page taking
 //! covers what PDFium asked for it.
 
-#![cfg(feature = "family")]
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
