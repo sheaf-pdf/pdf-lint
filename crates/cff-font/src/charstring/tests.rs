@@ -1870,3 +1870,21 @@ fn each_operator_tells_the_listener_its_arguments() {
     ];
     assert_eq!(heard, expected);
 }
+
+/// PDFium's `sqrt` rounds the exact root to the nearest unit: 0's is 0, a
+/// negative number has none, and a square of `root² + root` units, whose
+/// exact root is just short of `root + ½`, rounds down; one more unit, up.
+#[test]
+fn the_nearest_root_rounds_to_the_nearest_unit() {
+    assert_eq!(Fixed(0).nearest_sqrt(), Some(Fixed(0)));
+    assert_eq!(Fixed(-1).nearest_sqrt(), None);
+    assert_eq!(Fixed(i32::MIN).nearest_sqrt(), None);
+    // 65,535 units: their square in units is 65,535 × 65,536, root² +
+    // root for a root of 65,535, so the exact root is 65,535.49999...
+    assert_eq!(Fixed(65_535).nearest_sqrt(), Some(Fixed(65_535)));
+    // 65,536 units, 1: its root is 1 exactly.
+    assert_eq!(Fixed(65_536).nearest_sqrt(), Some(Fixed(65_536)));
+    // 2 units: sqrt(2 × 65,536) is 362.04, so 362; 3 units, 443.4, so 443.
+    assert_eq!(Fixed(2).nearest_sqrt(), Some(Fixed(362)));
+    assert_eq!(Fixed(3).nearest_sqrt(), Some(Fixed(443)));
+}

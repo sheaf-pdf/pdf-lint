@@ -1199,9 +1199,11 @@ fn spent(data: &[u8], glyphs: &[u16], keying: Keying<'_>) -> [u64; 4] {
 /// its own keying, by GIDs and by a map of CIDs, and on a font whose
 /// glyphs 1 and 3 share a name, subset to 2 and 3, and one of the
 /// Standard Encoding whose glyphs 1 and 2 share one, subset to both (the
-/// encoding kept) and to 2 (one of its own written): so a charge the docs
-/// state, left out or changed, moves a number here. Its bytes' count is
-/// pinned beside them.
+/// encoding kept) and to 2 (one of its own written), and one of 256 coded
+/// glyphs whose last shares the first's name, subset whole (the last's
+/// name looked up, its first kept): so a charge the docs state, left out
+/// or changed, moves a number here. Its bytes' count is pinned beside
+/// them.
 #[test]
 fn a_subsets_charges_are_as_they_were() {
     let shared = Built {
@@ -1244,10 +1246,25 @@ fn a_subsets_charges_are_as_they_were() {
     .build();
     got.push(spent(&standard.data, &[1, 2], Keying::Source));
     got.push(spent(&standard.data, &[2], Keying::Source));
+    // 256 glyphs coded in 131 ranges, the last named as the first is: the
+    // last's code stays in the main table, as its name finds the first.
+    let swapped = (0..65_u8).flat_map(|pair| [2 * pair + 1, 2 * pair]);
+    let codes: Vec<(u8, u8)> = swapped.map(|code| (code, 0)).chain([(130, 125)]).collect();
+    let sids: Vec<u16> = (1..=255).chain([1]).collect();
+    let wide = Built {
+        charset: Some(charset_0(&sids)),
+        encoding: Some(encoding_1(&codes)),
+        charstrings: vec![vec![14]; 257],
+        ..Built::default()
+    }
+    .build();
+    let all: Vec<u16> = (0..257).collect();
+    got.push(spent(&wide.data, &all, Keying::Source));
     // Work, peak, charged in all and bytes: `named`'s by its keys, by GIDs
     // and by a map, each of its four sets; `cid`'s the same; the shared
-    // name's; and the Standard Encoding's, kept and replaced.
-    let pinned: [[u64; 4]; 27] = [
+    // name's; the Standard Encoding's, kept and replaced; and the 256
+    // codes'.
+    let pinned: [[u64; 4]; 28] = [
         [638, 730, 1050, 151],
         [672, 730, 1062, 169],
         [730, 882, 1284, 209],
@@ -1275,6 +1292,7 @@ fn a_subsets_charges_are_as_they_were() {
         [615, 256, 320, 132],
         [90, 248, 312, 123],
         [589, 242, 306, 123],
+        [3397, 3830, 3932, 1160],
     ];
     assert_eq!(got, pinned);
 }

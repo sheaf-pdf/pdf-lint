@@ -915,3 +915,163 @@ fn a_bomb_of_a_subroutine_entered_at_each_depth_keeps_a_summary_a_depth() {
         assert_eq!((work, drawn), (budget.work_used(), 1 + bytes + 96 + 96));
     });
 }
+
+/// Where the table of numbers grows, it doubles, from 16: a summary of 16
+/// numbers, then one of 1, hold 32, charged, and no more.
+#[test]
+fn the_table_of_numbers_doubles_as_it_grows() {
+    let sixteen: Vec<T> = (1..=16).map(N).chain([Op(O::Return)]).collect();
+    let one: &[T] = &[N(1), Op(O::Return)];
+    let glyph = [
+        &[N(0), N(0), Op(O::Rmoveto)][..],
+        &local(0),
+        &[Op(O::Rlineto)],
+        &local(1),
+        &[Op(O::Drop), Op(O::Endchar)],
+    ]
+    .concat();
+    let built = name_keyed(&[&[Op(O::Endchar)][..], &glyph], &[&sixteen, one], &[]);
+    with_font(&built, |font| {
+        let mut summaries = Summaries::new();
+        let (made, _, budget) = run(font, 1, &mut summaries, Limits::DEFAULT);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries.values.capacity(), 32);
+        let held = ROOT + ENTRY + 32 * size_of::<Fixed>();
+        assert_eq!((summaries.held(), budget.working_used()), (held, held));
+    });
+}
+
+/// A summary taken restores what of §3.1's order its run had read, the
+/// vertical stems and the masks among it: a horizontal stem after a
+/// vertical one, and a mask's stems after a mask, are faulted after a
+/// subroutine's summary is taken as after its run. Each glyph calls a
+/// subroutine that leaves a number twice, dropping it, so the second call
+/// takes the first's summary.
+#[test]
+fn a_summary_taken_keeps_the_vertical_stems_and_masks_read() {
+    let five: &[T] = &[N(5), Op(O::Return)];
+    let twice = [&local(0)[..], &[Op(O::Drop)], &local(0), &[Op(O::Drop)]].concat();
+    let vertical = [
+        &[N(1), N(2), Op(O::Vstem)][..],
+        &twice,
+        &[N(3), N(4), Op(O::Hstem), Op(O::Endchar)],
+    ]
+    .concat();
+    let masked = [
+        &[N(1), N(2), Op(O::Hstem), Op(O::Cntrmask), Raw(vec![0x80])][..],
+        &twice,
+        &[N(3), N(4), Op(O::Cntrmask), Raw(vec![0xC0]), Op(O::Endchar)],
+    ]
+    .concat();
+    let glyphs = [&[Op(O::Endchar)][..], &vertical, &masked];
+    let built = name_keyed(&glyphs, &[five], &[]);
+    with_font(&built, |font| {
+        for (gid, operator) in [(1, O::Hstem), (2, O::Cntrmask)] {
+            let mut summaries = Summaries::new();
+            let (with, faults, _) = run(font, gid, &mut summaries, Limits::DEFAULT);
+            let mut budget = Budget::default();
+            let mut heard = Vec::new();
+            let without = font.analyse(gid, Recording::default(), &mut budget, &mut heard);
+            let with = with.unwrap();
+            assert_eq!(with.reused, 1, "glyph {gid}");
+            assert_eq!(with.glyph, without.unwrap().glyph, "glyph {gid}");
+            let kinds: Vec<Fault> = faults.iter().map(|&(_, fault)| fault).collect();
+            assert_eq!(kinds, [Fault::HintOrder { operator }], "glyph {gid}");
+            assert_eq!(faults, heard, "glyph {gid}");
+        }
+    });
+}
+
+/// Each glyph of `gids` run in turn with one table of summaries, as a
+/// closure keeps one across its glyphs, beside its run without summaries:
+/// the same glyph, or the same error. How many calls of the glyphs that
+/// read took a summary.
+fn across(font: &Font<'_>, gids: &[u16]) -> u64 {
+    let mut summaries = Summaries::new();
+    let mut taken = 0;
+    for &gid in gids {
+        let (with, _, _) = run(font, gid, &mut summaries, Limits::DEFAULT);
+        let mut budget = Budget::default();
+        let without = font.analyse(gid, Recording::default(), &mut budget, &mut ());
+        taken += with.as_ref().map_or(0, |run| run.reused);
+        let glyph = |run: Result<Run, Error>| run.map(|run| run.glyph);
+        assert_eq!(glyph(with), glyph(without), "glyph {gid} of {gids:?}");
+    }
+    taken
+}
+
+/// A summary is kept for the state its run was entered in, the width
+/// decided among it, so another glyph's call where it isn't decided runs
+/// the subroutine: here its `rmoveto` decides the width, and the
+/// `endchar` after it takes none.
+#[test]
+fn a_summary_kept_where_the_width_is_decided_is_not_taken_where_it_is_not() {
+    let moveto: &[T] = &[N(5), N(6), Op(O::Rmoveto), Op(O::Return)];
+    let decided = [
+        &[N(1), N(2), Op(O::Hstem)][..],
+        &local(0),
+        &[Op(O::Endchar)],
+    ]
+    .concat();
+    let undecided = [&local(0)[..], &[N(100), Op(O::Endchar)]].concat();
+    let glyphs = [&[Op(O::Endchar)][..], &decided, &undecided];
+    let built = name_keyed(&glyphs, &[moveto], &[]);
+    with_font(&built, |font| assert_eq!(across(font, &[1, 2]), 0));
+}
+
+/// A summary of a subroutine that calls another holds what the callee's
+/// run did, whether the callee ran or its summary was taken: that it
+/// cleared the stack, that it declared the stems, and that it read a
+/// moveto, after which they're all declared. Subroutine 1 calls 0; each
+/// font's glyph `n` calls subroutine `n % 2` after the same start, and
+/// the sequences run 1 then 1 (the callee run within the caller's run)
+/// and 2, 1 then 1 (the callee's summary taken within it), the last call
+/// of each taking the caller's summary or running it, by what it holds.
+#[test]
+fn a_callers_summary_holds_what_its_callee_did() {
+    let caller: &[T] = &[N(-107), Op(O::Callsubr), Op(O::Return)];
+    let fonts = |start: &[T], callee: &[T], end: &[T]| {
+        let call = |index| [start, &local(index)[..], end].concat();
+        let (one, zero) = (call(1), call(0));
+        let glyphs = [&[Op(O::Endchar)][..], &one[..], &zero[..]];
+        name_keyed(&glyphs, &[callee, caller], &[])
+    };
+    // Cleared: the callee leaves 5 alone, which the `endchar` takes for
+    // the width, not the 7 below it.
+    let cleared = fonts(
+        &[N(7)],
+        &[N(1), Op(O::Rlineto), N(5), Op(O::Return)],
+        &[Op(O::Endchar)],
+    );
+    // A moveto: a stem after it is refused.
+    let moveto = fonts(
+        &[N(1), N(2), Op(O::Hstem)],
+        &[N(5), N(6), Op(O::Rmoveto), Op(O::Return)],
+        &[N(3), N(4), Op(O::Hstem), Op(O::Endchar)],
+    );
+    for (built, sequences) in [(cleared, [1, 2]), (moveto, [0, 0])] {
+        with_font(&built, |font| {
+            assert_eq!(across(font, &[1, 1]), sequences[0]);
+            assert_eq!(across(font, &[2, 1, 1]), sequences[1]);
+        });
+    }
+    // Declared stems: after a `cntrmask`, which doesn't declare them, the
+    // callee's stem is read; after a `hintmask`, which does, the caller's
+    // summary isn't taken, and the stem is refused.
+    let callee: &[T] = &[N(3), N(4), Op(O::Hstem), Op(O::Return)];
+    let start = |mask| vec![N(1), N(2), Op(O::Hstem), Op(mask), Raw(vec![0x80])];
+    let call = |mask, index| [&start(mask)[..], &local(index), &[Op(O::Endchar)]].concat();
+    let glyphs = [
+        vec![Op(O::Endchar)],
+        call(O::Cntrmask, 1),
+        call(O::Cntrmask, 0),
+        call(O::Hintmask, 1),
+    ];
+    let glyphs: Vec<&[T]> = glyphs.iter().map(Vec::as_slice).collect();
+    let built = name_keyed(&glyphs, &[callee, caller], &[]);
+    with_font(&built, |font| {
+        assert_eq!(across(font, &[1, 3]), 0);
+        assert_eq!(across(font, &[2, 1, 3]), 1);
+    });
+}

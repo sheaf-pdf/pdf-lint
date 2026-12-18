@@ -380,15 +380,16 @@ fn width(glyph: &Glyph) -> Option<String> {
 
 /// The width: PDFium takes a first moveto's by its count over what it
 /// moves by, not by the count's parity, and moves by its last arguments;
-/// an `endchar`'s where it has one argument or five; and none after
+/// an `endchar`'s where it has one argument or five; none after
 /// `dotsection`, where the note's reading keeps the number for the next
-/// operator.
+/// operator; and none after a line drawn before any moveto, where the
+/// note's reading takes the `endchar`'s.
 #[test]
 fn the_width_is_taken_as_pdfium_takes_it() {
     let square = "300 0 rlineto 0 300 rlineto endchar";
     // Each glyph, with PDFium's width and box, and the note's reading's.
     type Row<'a> = (String, (Option<&'a str>, Seen), (Option<&'a str>, Seen));
-    let rows: [Row; 8] = [
+    let rows: [Row; 9] = [
         (
             format!("5 6 100 200 rmoveto {square}"),
             (Some("5"), B([100, 200, 400, 500])),
@@ -423,6 +424,11 @@ fn the_width_is_taken_as_pdfium_takes_it() {
         (
             format!("400 10 20 hintmask #80 0 0 rmoveto {LINE} endchar"),
             (Some("400"), DRAWN),
+            (Some("400"), DRAWN),
+        ),
+        (
+            format!("{LINE} 400 endchar"),
+            (None, DRAWN),
             (Some("400"), DRAWN),
         ),
     ];
@@ -1405,4 +1411,42 @@ fn the_analysis_the_closure_and_the_subset_are_the_notes_under_either_reading() 
         "{read_alike} read, {refused} refused"
     );
     assert!(parted >= 12, "{parted} drawn otherwise");
+}
+
+/// PDFium takes a number as written by its form wherever it is on the
+/// stack, and a roll moves that with each number it moves: a call by a
+/// number written as an integer is drawn, one by a five-byte number or a
+/// number an operator left draws nothing. Here each above a number an
+/// operator left, or rolled up from below a number, or round from the top
+/// to below the one rolled up. Global subroutine 0 returns, and 1 calls by
+/// the number below its own.
+#[test]
+fn a_call_is_by_a_number_as_written_wherever_a_roll_moves_it() {
+    let global = ["return", "callgsubr return"];
+    let refused = F(Refusal::Operand {
+        operator: O::Callgsubr,
+    });
+    let rows = [
+        (
+            format!("1 2 add -107.0 callgsubr 0 0 rmoveto {LINE} endchar"),
+            refused,
+        ),
+        (
+            format!("0 -107 5 2 1 roll callgsubr rmoveto {LINE} endchar"),
+            B([0, 5, 100, 205]),
+        ),
+        (
+            format!("-106 -107 2 1 roll callgsubr 0 0 rmoveto {LINE} endchar"),
+            DRAWN,
+        ),
+        (
+            format!("0 -110 3 add -106 2 1 roll callgsubr 0 0 rmoveto {LINE} endchar"),
+            refused,
+        ),
+    ];
+    for (glyph, pdfium) in rows {
+        let built = font_of(&["endchar", &glyph], &[], &global);
+        let drawn = draw(&built, 1, Reading::Pdfium);
+        assert_eq!(seen(&drawn, Reading::Pdfium), pdfium, "{glyph}");
+    }
 }

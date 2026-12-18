@@ -1520,17 +1520,21 @@ mod tests {
             ]
         );
         assert_eq!(dict.sid(Operator::Notice), Some(sid));
-        // ROS's two SIDs each at its own operand; its supplement no SID.
-        let bytes = entry(&[400, 401, 70_000], Operator::Ros);
-        let (_, faults) = read(&bytes, Kind::Top);
+        // ROS's two SIDs each at its own operand; its supplement no SID,
+        // past a SID's range or in it.
         let second = int(400).len();
-        assert_eq!(
-            faults,
-            [
-                (top(0), Fault::NoString(Sid::new(400))),
-                (top(second), Fault::NoString(Sid::new(401))),
-            ]
-        );
+        for supplement in [70_000, 402] {
+            let bytes = entry(&[400, 401, supplement], Operator::Ros);
+            let (_, faults) = read(&bytes, Kind::Top);
+            assert_eq!(
+                faults,
+                [
+                    (top(0), Fault::NoString(Sid::new(400))),
+                    (top(second), Fault::NoString(Sid::new(401))),
+                ],
+                "supplement {supplement}"
+            );
+        }
         let (_, faults) = read(
             &[int(400), vec![22], op(Operator::Notice)].concat(),
             Kind::Top,

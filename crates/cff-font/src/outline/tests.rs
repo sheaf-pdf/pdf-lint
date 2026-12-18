@@ -1480,6 +1480,13 @@ fn a_glyphs_matrix_is_its_font_dicts_then_the_top_dicts() {
     let scaled = ["4", "0", "0", "2", "0", "0"];
     let shear = cid(Some(matrix(scaled)), [Some(matrix(sheared)), None]);
     assert_eq!(of(shear, 2), Some([4.0, 0.0, 2.0, 2.0, 0.0, 0.0]));
+    // Every number of each at work, the product worked by hand: [2 3 5 7
+    // 11 13] then [17 19 23 29 31 37].
+    let own = ["2", "3", "5", "7", "11", "13"];
+    let top = ["17", "19", "23", "29", "31", "37"];
+    let general = cid(Some(matrix(top)), [Some(matrix(own)), None]);
+    let product = [103.0, 125.0, 246.0, 298.0, 517.0, 623.0];
+    assert_eq!(of(general, 0), Some(product));
 }
 
 /// Counts what it's told but a mask, which it leaves to the provided
@@ -1526,4 +1533,26 @@ fn a_path_is_lent_to_a_drawing() {
     let mut unmasked = Unmasked(0);
     font.outline(1, &mut unmasked, &mut budget, ()).unwrap();
     assert_eq!(unmasked.0, 3);
+    // A line and a `cntrmask`, lent.
+    let glyph = "1 2 hstem cntrmask #80 3 4 rmoveto 5 0 rlineto endchar";
+    let built = font_of(&["endchar", glyph], &[], &[]);
+    let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+    let font = set.font(0, &mut budget, ()).unwrap();
+    let mut lent = Told::default();
+    font.outline(1, &mut &mut lent, &mut budget, ()).unwrap();
+    assert_eq!(lent.0, calls(&["K 80", "M 3 4", "L 8 4", "Z"]));
+}
+
+/// A mask's bytes are a unit of work each, wherever in its program the
+/// mask is: here two, nine stems', past the program's middle.
+#[test]
+fn a_masks_bytes_are_a_unit_each() {
+    let stems = "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 hstemhm";
+    let glyph = format!("{stems} hintmask #ff80 0 0 rmoveto 10 0 rlineto endchar");
+    let drawn = draw(&font(&glyph), 1);
+    assert_eq!(drawn.faults, []);
+    assert_eq!(drawn.path, calls(&["H ff80", "M 0 0", "L 10 0", "Z"]));
+    let bytes = program(&tokens(&glyph)).len() as u64;
+    assert_eq!(bytes, 18 + 2 + 2 + 7);
+    assert_eq!(drawn.work, 1 + bytes);
 }

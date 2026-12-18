@@ -983,5 +983,13 @@ mod tests {
         assert_eq!(table.form(), (EncodingForm::Format0, 2 + 255));
         assert_eq!(table.pop(), Some(1));
         assert_eq!(table.codes().len(), 254);
+        // 0 and 1 in one range, then 255 down to 2 each a range: the 256th
+        // code is the 255th range, which format 1 holds.
+        let mut table = EncodingTable::default();
+        for code in [0, 1].into_iter().chain((2..=255).rev()) {
+            assert!(table.code(code), "code {code}");
+        }
+        assert_eq!(table.codes().len(), 256);
+        assert_eq!(table.form(), (EncodingForm::Format1, 2 + 2 * 255));
     }
 }
