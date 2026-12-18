@@ -10,11 +10,13 @@
 //!
 //! The calls are `FontSet::read` with `FontSet::font`, `Font::glyph` of
 //! every glyph, `Font::closure` of every glyph, every glyph drawn through
-//! `Font::outlines`, and `Font::subset` of every glyph; the inputs, a test
-//! each, are the ones where an undercount would show: a CIDFont of 65,535
-//! glyphs with subroutines, a CIDFont of 256 Font DICTs, a DAG of
-//! subroutines that computes until the default work runs out, and a small
-//! font.
+//! `Font::outlines`, and `Font::subset` of every glyph under each keying:
+//! as the font is, by their GIDs as CIDs, and by a map of CIDs that turns
+//! their order around, of a collection whose strings the font hasn't; the
+//! inputs, a test each, are the ones where an undercount would show: a
+//! CIDFont of 65,535 glyphs with subroutines, a CIDFont of 256 Font DICTs,
+//! a DAG of subroutines that computes until the default work runs out, and
+//! a small font, the last two name-keyed.
 //!
 //! A test binary of its own, since the counter it uses is the process's
 //! global allocator, and counts every allocation of the thread that
@@ -26,7 +28,8 @@ extern crate alloc;
 
 use allocation_counter::{AllocationInfo, measure};
 use cff_font::charstring::Operator as O;
-use cff_font::{Budget, Error, Exhausted, Font, FontSet, Keying, Limits, Path, Point};
+use cff_font::{Budget, Cids, Collection, Error, Exhausted, Font, FontSet, Keying, Limits};
+use cff_font::{Path, Point};
 use fixture::charstring::{T, program};
 use fixture::{Cid, Font as Built, FontDict, charset_0, entry, fd_select_0};
 
@@ -64,17 +67,23 @@ enum Call {
     Closure,
     /// Every glyph drawn through a handle `Font::outlines` makes.
     Outlines,
-    /// `Font::subset` to every glyph.
+    /// `Font::subset` to every glyph, keyed as the font is.
     Subset,
+    /// `Font::subset` to every glyph, keyed by their GIDs as CIDs.
+    SubsetGid,
+    /// `Font::subset` to every glyph, keyed by the input's map of CIDs.
+    SubsetMap,
 }
 
 /// Every call, in the order measured.
-const CALLS: [Call; 5] = [
+const CALLS: [Call; 7] = [
     Call::Read,
     Call::Glyph,
     Call::Closure,
     Call::Outlines,
     Call::Subset,
+    Call::SubsetGid,
+    Call::SubsetMap,
 ];
 
 /// A path that counts what it's told and allocates nothing.
@@ -96,8 +105,8 @@ impl Path for Counted {
     }
 }
 
-/// An input: its data, its first font read, and every GID of it, each
-/// made outside what's measured.
+/// An input: its data, its first font read, every GID of it, and a map of
+/// CIDs for its glyphs, each made outside what's measured.
 struct Input<'d> {
     /// The data.
     data: &'d [u8],
@@ -105,12 +114,20 @@ struct Input<'d> {
     font: Font<'d>,
     /// Every GID of the font.
     all: Vec<u16>,
+    /// A CID for each glyph, by its GID: 0 for `.notdef`, and the rest in
+    /// the order turned around, so a subset sorts them.
+    map: Vec<u16>,
 }
 
 /// Does `call` on `input` under `limits`: what it gives, `Ok` with the
 /// capacity of a subset's output, or its error.
 fn run(call: Call, input: &Input<'_>, limits: Limits) -> Result<usize, Error> {
-    let Input { data, font, all } = input;
+    let Input {
+        data,
+        font,
+        all,
+        map,
+    } = input;
     let glyphs = u16::try_from(all.len()).unwrap();
     let mut budget = Budget::new(limits);
     match call {
@@ -132,9 +149,20 @@ fn run(call: Call, input: &Input<'_>, limits: Limits) -> Result<usize, Error> {
             }
             outlines.release(&mut budget);
         }
-        Call::Subset => {
+        Call::Subset | Call::SubsetGid | Call::SubsetMap => {
+            let keying = match call {
+                Call::SubsetGid => Keying::Cid {
+                    cids: Cids::Gid,
+                    collection: Collection::ADOBE_IDENTITY,
+                },
+                Call::SubsetMap => Keying::Cid {
+                    cids: Cids::Map(map),
+                    collection: Collection::new(b"Registry", b"Ordering", 1),
+                },
+                _ => Keying::Source,
+            };
             let mut out = Vec::new();
-            font.subset(all, Keying::Source, &mut budget, (), &mut out)?
+            font.subset(all, keying, &mut budget, (), &mut out)?
                 .release(&mut budget);
             assert!(out.len() <= limits.output);
             return Ok(out.capacity());
@@ -336,8 +364,15 @@ fn held_to_the_charge(name: &str, data: &[u8]) {
     let mut budget = Budget::default();
     let set = FontSet::read(data, &mut budget, ()).unwrap();
     let font = set.font(0, &mut budget, ()).unwrap();
-    let all = (0..u16::try_from(font.glyph_count()).unwrap()).collect();
-    let input = Input { data, font, all };
+    let glyphs = u16::try_from(font.glyph_count()).unwrap();
+    let all = (0..glyphs).collect();
+    let map = (0..glyphs).map(|gid| (glyphs - gid) % glyphs).collect();
+    let input = Input {
+        data,
+        font,
+        all,
+        map,
+    };
     for call in CALLS {
         let started = std::time::Instant::now();
         let outcome = run(call, &input, limits);

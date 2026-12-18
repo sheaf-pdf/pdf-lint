@@ -935,6 +935,7 @@ impl<'p, 'a> Plan<'p, 'a> {
             }
         } else if by_cid.is_some() {
             budget.charge_working(size_of::<FontDictPlan<'p, 'a>>())?;
+            font_dicts.reserve_exact(1);
             font_dicts.push(FontDictPlan {
                 source: 0,
                 dict: None,
