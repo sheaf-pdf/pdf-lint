@@ -19,7 +19,7 @@
 //!   it, PDFium draws in no program of it. So does PDFium where the font's
 //!   encoding is of format 0, has no codes and no supplements, and ends
 //!   the program's file, which the crate leaves to a caller who has the
-//!   file (its README, "Two readings").
+//!   file ([`Reading::Pdfium`]'s docs).
 //! - **A code's glyph.** A symbolic font with no `/Encoding`
 //!   (`symbolic`) draws a code by the program's encoding
 //!   ([`Encoding::gid`](cff_font::Encoding::gid)), `.notdef` where it gives
@@ -35,26 +35,26 @@
 //!   glyph past the font's last is none.
 //! - **A character's box**, in the page's units from its origin, held to
 //!   PDFium's exactly: the points of the glyph's outline that a box of
-//!   FreeType's is of (each moveto's point where a line or a curve follows
-//!   it, a curve's control points among them, but no line to the point the
-//!   path is at, which FreeType leaves out) placed by [`Font::matrix`] at
-//!   the font's size; each side in whole units as FreeType has a point, up
-//!   to the next unit where within [`UP`] of it, else down; a CIDFont's top
-//!   raised by a 64th of itself, cut to whole units; 0 on every side for a
-//!   glyph of no point; then each side below 0 a unit nearer 0, as PDFium
-//!   has a box. For a glyph PDFium draws nothing of ([`Error::Undrawn`]),
-//!   or a code of no glyph, -1 on every side in a simple font and 0 in a
-//!   CIDFont. Then as a text page gives it: one of no width its advance
-//!   wide, and one of no height a unit high.
+//!   FreeType's is of (each subpath's first point where a line or a curve
+//!   follows it, a curve's control points among them, but no line to the
+//!   point the path is at, which FreeType leaves out) placed by
+//!   [`Font::matrix`] at the font's size; each side in whole units as
+//!   FreeType has a point, up to the next unit where within [`UP`] of it,
+//!   else down; a CIDFont's top made a 64th higher, cut to whole units; 0
+//!   on every side for a glyph of no point; then each side below 0 a unit
+//!   nearer 0, as PDFium has a box. For a glyph PDFium draws nothing of
+//!   ([`Error::Undrawn`]), or a code of no glyph, -1 on every side in a
+//!   simple font and 0 in a CIDFont. Then as a text page gives it: one of
+//!   no width its advance wide, and one of no height a unit high.
 //! - **A character's advance**, where the font gives none (`widths own`):
 //!   the glyph's width ([`Glyph::width`](cff_font::charstring::Glyph::width))
-//!   as a point (width, 0) placed by the matrix, its offset too, as FreeType
-//!   places an advance, at the font's size; 0 for a glyph PDFium draws
-//!   nothing of and for a code of no glyph; a width below 0 65,536 more, as
-//!   a simple font keeps its widths in 16 bits. Held to the step from the
-//!   character's origin to the next's, within a unit ([`UNIT`]). Where the
-//!   font gives the advances (`widths 500`), they're the font's and not
-//!   held.
+//!   in whole units ([`whole`]), as a point (width, 0) placed by the matrix,
+//!   its offset too, as FreeType places an advance, at the font's size; 0
+//!   for a glyph PDFium draws nothing of and for a code of no glyph; then
+//!   one below 0 a unit nearer 0, as a box's side, and 65,536 more, as a
+//!   simple font keeps its widths in 16 bits. Held to the step from the
+//!   character's origin to the next's exactly. Where the font gives the
+//!   advances (`widths 500`), they're the font's and not held.
 //!
 //! What PDFium's answer says of the PDF font alone, each character's text
 //! and its loose box, isn't held.
@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path as FilePath, PathBuf};
 
+use cff_font::charstring::Width;
 use cff_font::dict::Operator;
 use cff_font::{Budget, EncodingFormat, Error, Font, FontSet, Limits, Path, Point, Reading};
 
@@ -78,20 +79,33 @@ use cff_font::{Budget, EncodingFormat, Error, Font, FontSet, Limits, Path, Point
 /// fails here.
 const CASES: usize = 270;
 
-/// How far an advance may be from PDFium's step, in the page's units:
-/// PDFium rounds a width to whole units, and a width written as a real
-/// number FreeType reads in 65,536ths of a unit, not as it's written.
-const UNIT: f64 = 1.0;
-
 /// How far a side may be below the unit FreeType takes it up to: 32
 /// 65,536ths of a unit, or 31 below 0, as the probes
 /// `program-cff-draw-numbers` pin (`32 65,536ths below a unit` drawn to the
 /// unit, `33` down; `31 below 0` to the unit, `32` down).
 const UP: [f64; 2] = [32.0 / 65_536.0, 31.0 / 65_536.0];
 
-/// What a side placed by a matrix in `f64` may be off by, far below a
-/// 65,536th.
+/// What a side or an advance placed by a matrix in `f64` may be off by,
+/// far below a 65,536th.
 const NOISE: f64 = 1e-7;
+
+/// A glyph's width in whole units, as PDFium takes it: a Private DICT's
+/// width, `defaultWidthX` or `nominalWidthX`, down to the unit, and a
+/// charstring's delta to the nearest, a half up. As the probes
+/// `program-cff-draw-widths`, `-widths-real` and `-widths-negative` pin:
+/// a default of 300.75 steps 300 and of -300.5 steps 65,236 (-301 a unit
+/// nearer 0); a nominal of 100.75 with a delta of 200.25 steps 300, and
+/// with 200.5 steps 301; a nominal of -100.5 with a delta of 200 steps 99;
+/// and a nominal of 100 with a delta of -150.5 steps 65,487 (-50 a unit
+/// nearer 0).
+fn whole(width: Width) -> f64 {
+    match width {
+        Width::Default(width) => width.to_f64().floor(),
+        Width::Stated { nominal, delta } => {
+            nominal.to_f64().floor() + (delta.to_f64() + 0.5).floor()
+        }
+    }
+}
 
 /// The set's folder.
 fn set() -> PathBuf {
@@ -266,46 +280,45 @@ fn cff_of(program: &[u8]) -> (&[u8], usize) {
     (&program[at..at + len], at)
 }
 
-/// The points of a glyph's outline that FreeType's box of it is of: a
-/// moveto's point where a line or a curve follows it, as FreeType begins a
-/// contour at its first line or curve, and every point after, a curve's
-/// control points among them; but a line to the point the path is at,
-/// which FreeType leaves out.
+/// A glyph's outline as the subpaths it's told, each its first point and
+/// the points drawn after it: a line's end, and a curve's control points
+/// and end; but not a line's that ends where the path is, as the probe
+/// `program-cff-draw-path` pins (a line of no length leaves PDFium's box
+/// as it was).
 #[derive(Debug, Default)]
-struct Points {
-    /// The last moveto's point, until a line or a curve takes it.
-    moved: Option<Point>,
-    /// The point the path is at.
-    at: Option<Point>,
-    points: Vec<Point>,
-}
+struct Subpaths(Vec<(Point, Vec<Point>)>);
 
-impl Points {
-    /// The last moveto's point, where nothing has taken it yet.
-    fn begin(&mut self) {
-        self.points.extend(self.moved.take());
+impl Subpaths {
+    /// The points FreeType's box of the glyph is of, as the probes pin: each
+    /// subpath's, where anything is drawn after its first point (a moveto
+    /// alone leaves PDFium's box as it was).
+    fn boxed(&self) -> impl Iterator<Item = Point> + '_ {
+        (self.0.iter())
+            .filter(|(_, drawn)| !drawn.is_empty())
+            .flat_map(|(first, drawn)| std::iter::once(*first).chain(drawn.iter().copied()))
+    }
+
+    /// The subpath being told, which a moveto began, as the crate's drawing
+    /// begins every subpath.
+    fn told(&mut self) -> &mut (Point, Vec<Point>) {
+        self.0.last_mut().expect("a moveto begins every subpath")
     }
 }
 
-impl Path for Points {
+impl Path for Subpaths {
     fn move_to(&mut self, to: Point) {
-        self.moved = Some(to);
-        self.at = Some(to);
+        self.0.push((to, Vec::new()));
     }
 
     fn line_to(&mut self, to: Point) {
-        if self.at == Some(to) {
-            return;
+        let (first, drawn) = self.told();
+        if *drawn.last().unwrap_or(first) != to {
+            drawn.push(to);
         }
-        self.begin();
-        self.points.push(to);
-        self.at = Some(to);
     }
 
     fn curve_to(&mut self, c1: Point, c2: Point, to: Point) {
-        self.begin();
-        self.points.extend([c1, c2, to]);
-        self.at = Some(to);
+        self.told().1.extend([c1, c2, to]);
     }
 
     fn close(&mut self) {}
@@ -387,16 +400,18 @@ struct Drawn {
 fn drawn(font: &Font<'_>, show: &Show, sfnt: bool, place: usize, code: u16) -> Drawn {
     let simple = show.keyed != Keyed::Cid;
     let none = if simple { [-1.0; 4] } else { [0.0; 4] };
-    let mut points = Points::default();
+    let mut subpaths = Subpaths::default();
     let mut budget = Budget::new(Limits::DEFAULT);
     let (sides, own) = match glyph(font, show, sfnt, place, code) {
         None => (Ok(none), 0.0),
-        Some(gid) => match font.outline(gid, &mut points, &mut budget, ()) {
+        Some(gid) => match font.outline(gid, &mut subpaths, &mut budget, ()) {
             Ok(drawn) => {
                 let [a, b, c, d, tx, ty] = font.matrix(gid).expect("a glyph of the font");
                 let size = show.size;
                 let mut sides: [f64; 4] = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-                for point in &points.points {
+                let mut points = 0;
+                for point in subpaths.boxed() {
+                    points += 1;
                     let (x, y) = (point.x.to_f64(), point.y.to_f64());
                     let (x, y) = ((a * x + c * y + tx) * size, (b * x + d * y + ty) * size);
                     sides = [
@@ -406,7 +421,7 @@ fn drawn(font: &Font<'_>, show: &Show, sfnt: bool, place: usize, code: u16) -> D
                         sides[3].max(y),
                     ];
                 }
-                sides = match points.points.is_empty() {
+                sides = match points == 0 {
                     true => [0.0; 4],
                     false => sides.map(|side| (side + UP[usize::from(side < 0.0)] + NOISE).floor()),
                 };
@@ -414,11 +429,11 @@ fn drawn(font: &Font<'_>, show: &Show, sfnt: bool, place: usize, code: u16) -> D
                     sides[3] = (sides[3] + sides[3] / 64.0).trunc();
                 }
                 sides = sides.map(|side| if side < 0.0 { side + 1.0 } else { side });
-                let advance = (a * drawn.width().to_f64() + tx) * size;
+                let advance = (a * whole(drawn.width()) + tx) * size;
                 (
                     Ok(sides),
                     if advance < 0.0 {
-                        advance + 65_536.0
+                        advance + 1.0 + 65_536.0
                     } else {
                         advance
                     },
@@ -455,9 +470,10 @@ fn boxed(sides: [f64; 4]) -> String {
     sides.map(num).join(" ")
 }
 
-/// Whether an advance is within a [`UNIT`] of PDFium's.
+/// Whether an advance is PDFium's, but for what a matrix placed it by in
+/// `f64` ([`NOISE`]).
 fn near(ours: f64, pdfium: f64) -> bool {
-    (ours - pdfium).abs() <= UNIT
+    (ours - pdfium).abs() <= NOISE
 }
 
 /// What the reading makes of a case otherwise than PDFium's answer, each
