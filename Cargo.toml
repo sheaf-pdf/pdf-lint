@@ -145,6 +145,12 @@ opt-level = 3
 [profile.dev.package.ccitt]
 opt-level = 3
 
+# cff-font reads, analyses, draws and subsets fonts of thousands of glyphs
+# in its own tests and pdf-fonts'; keeping it optimized speeds up debug test
+# runs. Debug assertions and overflow checks stay on.
+[profile.dev.package.cff-font]
+opt-level = 3
+
 # The writer's tests write and read back whole files of millions of
 # cross-reference rows, and an object stream's worth of one string, 256
 # MiB: pdf-filters and the Flate under it built optimized, and the

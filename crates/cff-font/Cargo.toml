@@ -17,13 +17,30 @@ include = ["/src", "/README.md", "/CHANGELOG.md"]
 # alloc alone.
 thiserror = { version = "2", default-features = false }
 
+# `cargo bench` runs the benchmarks alone, not the unit tests' harness in
+# bench mode too, so criterion's options reach them as given.
+[lib]
+bench = false
+
 [dev-dependencies]
+# The benchmarks' harness, for `cargo bench`; without its plots and HTML
+# reports, which need more than the numbers. Never built for a user of
+# the crate.
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 # An outside witness for the tests: its standard strings, predefined charsets
 # and predefined encodings are held to the crate's, and so is its reading of
 # the fonts the tests build (names, strings, glyphs, charstrings, subrs and
-# widths). Never built for a user of the crate. Its float code takes its methods from std (or libm), and std is
-# what the workspace's other users of it already turn on.
+# widths); and the benchmarks time its drawing beside the crate's. Never
+# built for a user of the crate. Its float code takes its methods from std
+# (or libm), and std is what the workspace's other users of it already turn
+# on.
 read-fonts = { version = "0.47", default-features = false, features = ["std"] }
+
+# The benchmarks: `cargo bench -p cff-font`. `benches/` is outside
+# `include`, so the package carries neither them nor this target.
+[[bench]]
+name = "cff"
+harness = false
 
 [lints]
 workspace = true

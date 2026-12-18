@@ -816,10 +816,8 @@ fn a_computing_dag_bomb_is_refused_at_the_work_cap() {
     computing_dag_is_refused_at(1 << 22);
 }
 
-/// A computing DAG bomb spends the default work, and is refused there: run
-/// for the record, as it's seconds in the unoptimized test build.
+/// A computing DAG bomb spends the default work, and is refused there.
 #[test]
-#[ignore = "the default work, seconds unoptimized: run for the record"]
 fn a_computing_dag_bomb_spends_the_default_work() {
     computing_dag_is_refused_at(Limits::DEFAULT.work);
 }
