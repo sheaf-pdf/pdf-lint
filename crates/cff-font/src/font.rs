@@ -49,6 +49,7 @@ pub use encoding::{Encoding, EncodingFormat};
 /// dropped without it leaves it charged. So it isn't `Clone`. Its `Debug`
 /// gives its counts and where things are, never a byte of the data: its name
 /// by its length.
+#[must_use = "a font holds working memory charged to its budget until `Font::release`"]
 pub struct Font<'a> {
     /// The font's index in its set.
     index: usize,
@@ -350,14 +351,20 @@ impl<'a> Font<'a> {
     /// subroutine, the stack's depth, what of §3.1's order is read, and the
     /// stems where the run reads them) takes the summary for its unit and
     /// one for each number it left, so the work is linear in what the
-    /// programs read, not in the paths through their calls; the run's
-    /// faults are given once. The machine's stack, transient array and call
-    /// frames are fixed arrays of Appendix B's sizes; the summaries are
-    /// charged to the working memory before each is kept, and given back
-    /// when the analysis ends, so it holds none after. What
-    /// departs from the note and is read past is a fault, given to `faults`
-    /// placed with the glyph ([`Place::glyph`]): among them an operator
-    /// given a count of arguments its pattern doesn't take
+    /// programs read, not in the paths through their calls: subroutines
+    /// that each call the next eight times, ten deep, are 8^10 calls for a
+    /// reading that runs every one, and a few hundred units here. The run's
+    /// faults are given once. A run that computes is run at each call, a
+    /// unit a byte, as what it leaves is a value of the glyph's, not of the
+    /// bytes', so a font built of them spends the work limit and is refused
+    /// there. The machine's stack, transient array and call frames are fixed
+    /// arrays of Appendix B's sizes; the summaries are charged to the
+    /// working memory before each is kept (a bound on its share of their
+    /// table, a fifth of a node of eleven entries, some 76 bytes on a 64-bit
+    /// target), and given back when the analysis ends, so it holds none
+    /// after. What departs from the note and is read past is a fault, given
+    /// to `faults` placed with the glyph ([`Place::glyph`]): among them an
+    /// operator given a count of arguments its pattern doesn't take
     /// ([`Fault::Arguments`]) and operators out of §3.1's order
     /// ([`Fault::NoMoveto`], [`Fault::HintOrder`], [`Fault::MaskWithoutStems`]).
     ///
@@ -627,7 +634,9 @@ impl<'a> Subrs<'a> {
         &self.index
     }
 
-    /// The bias (§16).
+    /// The bias (§16): for Type 2 charstrings, 107 for an INDEX of fewer
+    /// than 1,240 subroutines, 1,131 for fewer than 33,900, and 32,768 for
+    /// more; for Type 1's, 0.
     #[must_use]
     #[inline]
     pub const fn bias(&self) -> u16 {

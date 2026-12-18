@@ -698,7 +698,7 @@ fn a_sites_memory_a_byte_short_is_refused() {
             &mut (),
         );
         let used = probe.first.unwrap();
-        closure.unwrap();
+        let _ = closure.unwrap();
         let block = FIRST * SITE;
         for limit in [used + block - 1, used + block] {
             let mut budget = Budget::new(Limits::DEFAULT.with_working(limit));
@@ -952,7 +952,7 @@ fn a_programs_end_is_one_site_however_many_runs_reach_it() {
     let taken = taken(&font, 0..2, &mut budget).unwrap();
     let mut sites = Sites::new(&font, false, taken, &mut budget).unwrap();
     let mut summaries = Summaries::new();
-    Closure::marked::<NoOutline, _, _, _>(
+    let _ = Closure::marked::<NoOutline, _, _, _>(
         &font,
         0..2,
         &mut sites,

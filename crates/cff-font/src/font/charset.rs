@@ -902,7 +902,7 @@ mod tests {
             assert_eq!(font.charset().sid(229), None);
         }
         let expert = named(166, None, vec![entry(&[1], Operator::Charset)]);
-        clean(&expert.data);
+        let _ = clean(&expert.data);
     }
 
     /// Two glyphs given one CID, as some CIDFonts give them: the glyph of
@@ -1057,7 +1057,7 @@ mod tests {
     fn a_charset_charges_its_format_entries_rows_and_sort() {
         let work = |built: FontAt| {
             let (font, _, budget) = read_font(&built.data, Limits::DEFAULT);
-            font.unwrap();
+            let _ = font.unwrap();
             budget.work_used()
         };
         let absent = work(named(6, None, Vec::new()));

@@ -143,6 +143,7 @@ struct ByCid<'k> {
 /// It holds the working memory its table takes ([`Subset::held`]), charged
 /// to the budget of the call that made it, until [`Subset::release`] gives it
 /// back. Its `Debug` gives its counts, not its table.
+#[must_use = "a subset holds working memory charged to its budget until `Subset::release`"]
 pub struct Subset {
     /// Each glyph's source GID, by its GID in the subset.
     glyphs: Vec<u16>,
@@ -305,6 +306,16 @@ impl Font<'_> {
     /// [`Limits::output`](crate::Limits::output) and to [`OUTPUT_BYTES`], and
     /// `out` is grown once, to it. Faults are given to `faults` as
     /// [`Font::closure`] gives them; the subset gives none of its own.
+    ///
+    /// **Hazard:** a CIDFont's Font DICTs may share one Private DICT, and so
+    /// its Local Subrs, which the font's read reads once; a subset writes
+    /// each Font DICT it keeps a Private DICT and Local Subrs of its own, so
+    /// it writes the shared subroutines once for each. A font of 218,596
+    /// bytes whose 256 Font DICTs share 1,001 subroutines, read for 7,991
+    /// units of work, subsets whole to 53,758,174 bytes, 246 times its size,
+    /// within [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s work. The size is
+    /// held to [`Limits::output`](crate::Limits::output) before a byte is
+    /// written: on untrusted fonts, set it to what a subset may come to.
     ///
     /// # Errors
     ///

@@ -150,6 +150,7 @@ impl Marker for NoMarker {}
 /// it back. Its lookups are a bit's test or an iteration of a set's words.
 /// Its `Debug` gives counts, never its sets.
 #[derive(PartialEq, Eq)]
+#[must_use = "a closure holds working memory charged to its budget until `Closure::release`"]
 pub struct Closure {
     /// The glyphs, a bit each.
     glyphs: Vec<u64>,

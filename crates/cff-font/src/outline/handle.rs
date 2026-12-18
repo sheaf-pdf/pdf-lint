@@ -49,6 +49,7 @@ type Components = [Option<u16>; 256];
 /// `Debug` gives its places and its tables, the table of a byte a glyph by
 /// its length.
 #[derive(Debug)]
+#[must_use = "a handle holds working memory charged to its budget until `Outlines::release`"]
 pub struct Outlines {
     /// The length of the data the font was read from, in bytes.
     len: usize,

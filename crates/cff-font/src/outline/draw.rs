@@ -520,8 +520,11 @@ impl Font<'_> {
     /// glyph, one for each byte its programs read, one for each call and
     /// one for each fault, but that it runs every call of a subroutine and
     /// summarises none, a unit a byte each time, so its work is that of the
-    /// path it tells; a `seac`'s components each charge the same, a glyph
-    /// each. It allocates nothing and holds no working memory. Faults are
+    /// path it tells: a font built to draw subroutines that each call the
+    /// next eight times, ten deep, 8^10 calls, spends the work limit and is
+    /// refused there, with the path told what was drawn before; a `seac`'s
+    /// components each charge the same, a glyph each. It allocates nothing
+    /// and holds no working memory. Faults are
     /// given to `faults` as [`Font::glyph`] gives them, a component's
     /// placed with the component; and one more, once a glyph, after its
     /// run and its components': a coordinate's sum that wrapped

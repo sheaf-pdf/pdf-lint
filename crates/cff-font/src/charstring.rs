@@ -18,7 +18,8 @@
 //! a subset that keeps them keeps of the font's charstrings.
 //!
 //! ```
-//! use cff_font::charstring::{Fixed, Operator};
+//! use cff_font::charstring::{Fixed, Operator, Width};
+//! use cff_font::dict::Number;
 //!
 //! // 10 is a subroutine call, 12 26 a square root; 12 0 is `dotsection`,
 //! // and 0 and 12 1 are reserved.
@@ -33,6 +34,11 @@
 //! assert_eq!(half.to_string(), "1.5");
 //! assert_eq!(half.integer(), None);
 //! assert_eq!(Fixed::from_i16(-3).integer(), Some(-3));
+//!
+//! // A width a charstring gives is its number with `nominalWidthX`.
+//! let nominal = Number::Integer(120);
+//! let width = Width::Stated { nominal, delta: half };
+//! assert_eq!(width.to_f64(), 121.5);
 //! ```
 
 use core::fmt;

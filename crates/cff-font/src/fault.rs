@@ -1086,7 +1086,7 @@ mod tests {
             let mut budget = crate::Budget::default();
             let set = crate::FontSet::read(&data, &mut budget, &mut faults).unwrap();
             if font {
-                set.font(0, &mut budget, &mut faults).unwrap();
+                let _ = set.font(0, &mut budget, &mut faults).unwrap();
             }
             assert_eq!(faults, expected);
             for (_, fault) in &expected {
@@ -1252,8 +1252,7 @@ mod tests {
             let mut budget = crate::Budget::default();
             let set = crate::FontSet::read(data, &mut budget, ()).unwrap();
             let mut faults = Vec::new();
-            set.font_as(0, crate::Reading::Pdfium, &mut budget, &mut faults)
-                .unwrap();
+            let _ = (set.font_as(0, crate::Reading::Pdfium, &mut budget, &mut faults)).unwrap();
             assert_eq!(faults, [(place, made)]);
             made_each[variant(&made)] = true;
         }

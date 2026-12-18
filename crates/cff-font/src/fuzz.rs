@@ -3894,7 +3894,7 @@ mod tests {
         let set = FontSet::read(data, &mut Budget::default(), ()).unwrap();
         assert_eq!(set.font_count(), 12);
         let mut budget = Budget::default();
-        set.font(0, &mut budget, ()).unwrap();
+        let _ = set.font(0, &mut budget, ()).unwrap();
         let one = budget.work_used();
         let first = Pick::EVERY[0];
         let mut took = Took::default();
