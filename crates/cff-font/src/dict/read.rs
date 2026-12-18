@@ -30,7 +30,7 @@ const _: () = assert!(DICT_OPERANDS <= u8::MAX as usize);
 /// operator. The read holds each entry to what its operator takes
 /// ([`Operator::takes`] and Table 6's kinds), to [`DICT_OPERANDS`] operands,
 /// and to the DICT it's in, and sets aside what isn't, with a
-/// [`Fault`](crate::Fault) at its place; of an operator given twice, the later
+/// [`Fault`] at its place; of an operator given twice, the later
 /// good entry is kept. What's kept is decoded into the `Dict`, so that a
 /// lookup ([`Dict::get`] and the getters after it) is a slice of what's
 /// decoded, whatever the bytes were, and can't fail.
@@ -40,7 +40,7 @@ const _: () = assert!(DICT_OPERANDS <= u8::MAX as usize);
 /// `SyntheticBase` is a CIDFont's or a synthetic font's, its entry kept or
 /// set aside, as the operator's being there says the kind of font (§§17,
 /// 18); and an offset to a structure the font's read reads, set aside, is an
-/// error ([`Malformed::Offset`](crate::Malformed::Offset)), as the
+/// error ([`Malformed::Offset`]), as the
 /// operator's default, or its lacking, would read a structure the font
 /// didn't give.
 ///

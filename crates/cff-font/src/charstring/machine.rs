@@ -151,18 +151,18 @@ impl<'f> Frame<'f> {
 /// PDFium does, and refuses where PDFium draws nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// The analysis, [`Font::glyph`]'s, a closure's and a subset's: each
-    /// call's number must be the number written just before it, a whole
-    /// one, as a subsetter rewrites it there
+    /// The analysis, [`Font::glyph`](crate::Font::glyph)'s, a closure's and
+    /// a subset's: each call's number must be the number written just
+    /// before it, a whole one, as a subsetter rewrites it there
     /// ([`Refusal::ComputedSubr`], [`Refusal::FractionalSubr`]).
     #[default]
     Analysis,
-    /// A drawing, [`Font::outline`]'s: it runs the program and rewrites
-    /// nothing, so a call calls the subroutine the stack's top names
-    /// however it came there, by its integer part, as `index`, `roll`,
-    /// `put` and `get` take an operand's (§§4.4, 4.5). Its [`Marker`] is
-    /// told such a call at a site of no bytes, so it's run with one that
-    /// keeps no site.
+    /// A drawing, [`Font::outline`](crate::Font::outline)'s: it runs the
+    /// program and rewrites nothing, so a call calls the subroutine the
+    /// stack's top names however it came there, by its integer part, as
+    /// `index`, `roll`, `put` and `get` take an operand's (§§4.4, 4.5). Its
+    /// [`Marker`] is told such a call at a site of no bytes, so it's run
+    /// with one that keeps no site.
     Drawing,
     /// A drawing of a font read as PDFium reads one
     /// ([`Reading::Pdfium`](crate::Reading::Pdfium), whose docs list each
