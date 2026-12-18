@@ -573,7 +573,7 @@ impl Font<'_> {
     /// `FontMatrix` whole, as this matrix does, its scale, its shear and
     /// its offset, and the last of two (the probes
     /// `program-cff-draw-matrix-real`, `-sheared`, `-moved` and `-twice`,
-    /// whose recorded boxes a test of pdf-fonts holds this matrix to); but
+    /// whose recorded boxes the crate's PDFium test holds this matrix to); but
     /// one that maps every point onto a line it draws by the identity
     /// (`-flat`), and one written with seven numbers by its first six
     /// (`-seven`). A CIDFont's glyphs it draws by this product where one of

@@ -1,0 +1,7 @@
+program	cff-keys-isoadobe-230
+keyed	winansi
+widths	500
+size	1000
+origin	0 100
+codes	41 42 43 44
+names	A B C D

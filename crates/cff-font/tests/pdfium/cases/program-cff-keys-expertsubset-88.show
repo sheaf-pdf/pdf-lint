@@ -1,0 +1,6 @@
+program	cff-keys-expertsubset-88
+keyed	symbolic
+widths	500
+size	1000
+origin	0 100
+codes	30 31 32 33

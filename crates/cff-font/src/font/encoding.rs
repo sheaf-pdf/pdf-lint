@@ -879,8 +879,9 @@ mod tests {
     const EACUTE: u16 = 207;
 
     /// A font laid out as the probes of PDFium's reading are, the programs
-    /// pdf-fonts' PDFium oracle draws (`cff-keys-<probe>`, whose answers it
-    /// records as the cases `program-cff-keys-<probe>`): one font, `Fix`, of
+    /// of this crate's PDFium set (`tests/pdfium/programs/cff-keys-<probe>`,
+    /// PDFium's answers for which it records as the cases
+    /// `program-cff-keys-<probe>`): one font, `Fix`, of
     /// `glyphs` glyphs, the header's and every INDEX's offsets of four bytes,
     /// its Top DICT its `FontBBox` in three-byte integers, then the offsets
     /// the builder writes; glyph g a rectangle 100 + 20g wide and 500 + 10g
@@ -1384,15 +1385,14 @@ mod tests {
         assert_eq!(unpinned, ["expert", "expert-none-latin"]);
     }
 
-    /// Where pdf-fonts' oracle's programs are at hand, this crate in its
-    /// workspace, each pin is its program's: the length and digest of
-    /// `cff-keys-<probe>` there, every probe's file there. So a program
-    /// written anew, and its answers recorded anew, fails here until the pin
-    /// is its own.
+    /// Where the PDFium set's programs are at hand (`tests/pdfium/programs`,
+    /// which the package leaves out), each pin is its program's: the length
+    /// and digest of `cff-keys-<probe>` there, every probe's file there. So a
+    /// program written anew, and its answers recorded anew, fails here until
+    /// the pin is its own.
     #[test]
     fn each_pin_is_the_oracles_program_where_its_at_hand() {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../pdf-fonts/tests/pdfium/programs");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdfium/programs");
         if !folder.is_dir() {
             return;
         }

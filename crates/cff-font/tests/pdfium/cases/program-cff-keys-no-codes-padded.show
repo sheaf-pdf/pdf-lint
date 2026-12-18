@@ -1,0 +1,6 @@
+program	cff-keys-no-codes-padded
+keyed	symbolic
+widths	500
+size	1000
+origin	0 100
+codes	41 42 43 44

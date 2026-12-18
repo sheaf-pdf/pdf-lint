@@ -1,0 +1,6 @@
+program	cff-keys-std-none-latin
+keyed	symbolic
+widths	500
+size	1000
+origin	0 100
+codes	c1 e9 a9 41

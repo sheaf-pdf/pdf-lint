@@ -1,0 +1,7 @@
+program	cff-keys-sup-unknown
+keyed	winansi
+widths	500
+size	1000
+origin	0 100
+codes	41 42 43 61 62
+names	A B C a b
