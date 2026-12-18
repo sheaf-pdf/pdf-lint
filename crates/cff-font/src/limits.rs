@@ -40,7 +40,7 @@ pub struct Limits {
     /// otherwise make as long as they liked. A unit's time varies with what's
     /// run: an analysis whose subroutines each do next to nothing, so that
     /// its work is mostly calls made and summarised, takes some eight times
-    /// as long a unit as a read or a drawing. Set it by the slowest.
+    /// as long a unit as a drawing or a subset. Set it by the slowest.
     pub work: u64,
 }
 
