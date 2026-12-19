@@ -658,6 +658,72 @@ mod tests {
         assert_eq!(offset_width(1 << 31), 5);
     }
 
+    /// A writer's output in an array, as long as Table 3's longest form, so
+    /// that the exhaustive test below allocates nothing.
+    #[derive(Default)]
+    struct Written {
+        /// The bytes written, the first `len` of them.
+        bytes: [u8; 5],
+        /// How many.
+        len: usize,
+    }
+
+    impl Out for Written {
+        fn put(&mut self, bytes: &[u8]) {
+            self.bytes[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+        }
+    }
+
+    /// `value` written as a DICT integer in a form of each width, 1, 2, 3 and
+    /// 5 bytes, is written in that form where it holds the value and in
+    /// Table 3's five-byte form where it doesn't, and reads back as that
+    /// integer, the reader ending where the writer did; and the width the
+    /// writer picks is the least that holds it. A Type 2 charstring's
+    /// integer is written by the same forms (#5177's Table 1).
+    fn reads_back_in_each_form(value: i32) {
+        let least = int_width(value);
+        assert!(holds(least, value), "{value}");
+        for width in [1, 2, 3, 5] {
+            assert!(width >= least || !holds(width, value), "{value} at {width}");
+            let mut out = Written::default();
+            int_at(&mut out, value, width);
+            let expected = if holds(width, value) { width } else { 5 };
+            assert_eq!(out.len, usize::from(expected), "{value} at {width}");
+            match token(&out.bytes[..out.len], 0) {
+                Some((Token::Operand(Number::Integer(read), false), end)) => {
+                    assert_eq!((read, end), (value, out.len), "{value} at {width}");
+                }
+                other => panic!("{value} at {width} reads back as {other:?}"),
+            }
+        }
+    }
+
+    /// [`reads_back_in_each_form`] for every `i32` (2^32 values, each at four
+    /// widths), with overflow checks on, as the test profile has them; the
+    /// values shared out across the machine's cores. It takes about a minute
+    /// and a half on four, so it's run on its own, by name with `--ignored`;
+    /// the default suite holds each form at its ends
+    /// ([`each_integer_form_is_the_smallest_at_its_ends_and_reads_back`]).
+    #[test]
+    #[ignore = "every i32 at each width, run on its own by name"]
+    fn every_dict_integer_reads_back_in_each_form() {
+        const VALUES: u64 = 1 << 32;
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
+        let share = VALUES.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for thread in 0..threads {
+                scope.spawn(move || {
+                    let (first, last) = (thread * share, ((thread + 1) * share).min(VALUES));
+                    // Each `u32`'s bits as an `i32`: every `i32` once.
+                    for n in first..last {
+                        reads_back_in_each_form(n as u32 as i32);
+                    }
+                });
+            }
+        });
+    }
+
     /// An entry's operands as given, its real a token copied: a `ROS` of a
     /// supplement of 20 digits keeps them, which no `Decimal` holds.
     #[test]

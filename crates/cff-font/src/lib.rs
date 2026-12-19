@@ -181,8 +181,6 @@ pub mod fuzz;
 mod index;
 mod limits;
 pub mod outline;
-#[cfg(kani)]
-mod proofs;
 mod reading;
 mod set;
 mod strings;

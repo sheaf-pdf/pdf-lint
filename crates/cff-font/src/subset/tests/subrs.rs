@@ -256,6 +256,56 @@ fn section_16s_tables_give_each_ranks_number() {
     }
 }
 
+/// A Subr INDEX of every count from 0 to 65,536 takes §16's bias for its
+/// count, and every subroutine of it is called by a number that's an
+/// `i16`, which a charstring writes as an integer (#5177 §3.2), and that
+/// the bias brings back to it. The subset's renumbering by the bias places
+/// each of the count's ordered subroutines at a place of its own below the
+/// count, the most called at the shortest numbers: the first 215 at one
+/// byte's, the next 2,048 at two bytes', the rest at three. Every count and
+/// every subroutine of it (2^31 of them), with overflow checks on, as the
+/// test profile has them; the counts shared out across the machine's
+/// cores.
+#[test]
+fn every_subroutine_of_every_count_is_numbered_within_its_bias() {
+    use super::super::subrs::{reorder, size};
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for thread in 0..threads {
+            scope.spawn(move || {
+                // The count whose pass last took each place, so that a place
+                // two ordered subroutines take under one count is seen
+                // without clearing.
+                let mut taken = vec![usize::MAX; 65_536];
+                for count in (thread..=65_536).step_by(threads) {
+                    let bias = crate::font::bias(count);
+                    let expected = match count {
+                        0..1_240 => 107,
+                        1_240..33_900 => 1_131,
+                        _ => 32_768,
+                    };
+                    assert_eq!(bias, expected, "{count}");
+                    for i in 0..count {
+                        let number = i as i64 - i64::from(bias);
+                        assert!(i16::try_from(number).is_ok(), "{count}: {i}");
+                        assert_eq!(usize::try_from(number + i64::from(bias)), Ok(i));
+                        let place = reorder(i, bias);
+                        assert!(place < count, "{count}: {i} at {place}");
+                        assert_ne!(taken[place], count, "{count}: {i} at a place taken");
+                        taken[place] = count;
+                        let shortest = match i {
+                            0..215 => 1,
+                            215..2_263 => 2,
+                            _ => 3,
+                        };
+                        assert_eq!(size(place as i32 - i32::from(bias)), shortest);
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Each call the closure's runs tell: its caller, its subroutine and its
 /// site, and each program's end with bytes after it.
 #[derive(Default)]

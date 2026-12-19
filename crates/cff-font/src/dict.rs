@@ -49,7 +49,7 @@ mod token;
 pub use decimal::Decimal;
 pub use read::Dict;
 pub(crate) use read::{Context, Kind};
-#[cfg(any(test, kani))]
+#[cfg(test)]
 pub(crate) use token::{Token, token};
 
 /// Defines `Operator` as written, and `VARIANTS`, every variant in their
