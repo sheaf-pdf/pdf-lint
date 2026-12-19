@@ -58,7 +58,7 @@ mod tests;
 pub use closure::Closure;
 pub(crate) use closure::{Marker, NoMarker, Site};
 pub(crate) use machine::{Machine, Mode, Run};
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 pub(crate) use outline::{Heard, Recording};
 pub(crate) use outline::{NoOutline, Outline};
 pub(crate) use programs::{Programs, Taken};

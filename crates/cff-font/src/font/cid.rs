@@ -29,7 +29,7 @@ pub(super) struct Cid<'a> {
 
 /// The working memory a Font DICT takes in a CIDFont's table of them, its
 /// DICTs' operands aside: what the fuzz bodies hold a font's to.
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 pub(crate) const FONT_DICT_BYTES: usize = size_of::<FontDict<'static>>();
 
 /// A Font DICT (§18), and the Private DICT it gives.

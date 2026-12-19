@@ -23,11 +23,11 @@ mod charset;
 mod cid;
 mod encoding;
 
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 pub(crate) use charset::ROW_BYTES as CHARSET_ROW_BYTES;
 pub use charset::{Charset, CharsetFormat};
 use cid::Cid;
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 pub(crate) use cid::FONT_DICT_BYTES;
 pub use encoding::{Encoding, EncodingFormat};
 

@@ -172,10 +172,10 @@ pub mod dict;
 mod encodings;
 mod error;
 mod fault;
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 mod fixture;
 mod font;
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
 mod index;

@@ -175,7 +175,7 @@ pub(crate) struct Summaries {
     /// The bytes of working memory charged for them.
     held: usize,
     /// How many calls a summary was taken for.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     reused: u64,
 }
 
@@ -186,7 +186,7 @@ impl Summaries {
             map: BTreeMap::new(),
             values: Vec::new(),
             held: 0,
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, cff_font_fuzzing))]
             reused: 0,
         }
     }
@@ -204,7 +204,7 @@ impl Summaries {
     }
 
     /// Counts a call a summary was taken for.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(super) const fn taken(&mut self) {
         self.reused += 1;
     }
@@ -280,7 +280,7 @@ impl Summaries {
     }
 
     /// How many calls a summary was taken for.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn reused(&self) -> u64 {
         self.reused
     }

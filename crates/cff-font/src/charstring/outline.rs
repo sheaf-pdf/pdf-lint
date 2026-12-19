@@ -6,7 +6,7 @@
 //! listener that draws ([`Outline::GEOMETRY`]) hears every run of every
 //! subroutine, so the machine summarises none of them for it.
 
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 use alloc::vec::Vec;
 
 use super::{Fixed, Operator};
@@ -63,7 +63,7 @@ impl Outline for NoOutline {
 }
 
 /// What a [`Recording`] heard, one hook's call.
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Heard {
     /// A stack-clearing operator, with its arguments.
@@ -75,14 +75,14 @@ pub(crate) enum Heard {
 /// Keeps every call of each hook, in order: the tests' listener, held to
 /// what each operator is given and to another reader's masks; and, as it
 /// draws, the run with no summary that the summaries are held to.
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Recording {
     /// The calls, in the order the machine made them.
     pub(crate) heard: Vec<Heard>,
 }
 
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 impl Outline for Recording {
     const GEOMETRY: bool = true;
 

@@ -85,9 +85,11 @@ pdf-linearize = { path = "crates/pdf-linearize", version = "=0.1.0-alpha.1", def
 pdf-arlington = { path = "crates/pdf-arlington", version = "=0.1.0-alpha.1" }
 
 # Every member's lints: no unsafe code; every public item documented and
-# with a `Debug`; and the `fuzzing` cfg known, as cargo-fuzz builds with
-# --cfg fuzzing, which compiles a crate's `fuzz` module. No library writes
-# to stdout or stderr, nor leaves a `dbg!` behind: a caller's output is its
+# with a `Debug`; and the `fuzzing` and `cff_font_fuzzing` cfgs known, as
+# cargo-fuzz builds with --cfg fuzzing, which compiles a crate's `fuzz`
+# module, and the fuzz recipes build cff-font's targets with --cfg
+# cff_font_fuzzing too, which compiles cff-font's. No library writes to
+# stdout or stderr, nor leaves a `dbg!` behind: a caller's output is its
 # own. The tests may print (`clippy.toml`), and pdf-lint's binary says where
 # it writes to stderr. What a crate that reads no file must not call is
 # `just zero-io`'s, apart from these (ci/zero-io/clippy.toml).
@@ -95,7 +97,7 @@ pdf-arlington = { path = "crates/pdf-arlington", version = "=0.1.0-alpha.1" }
 unsafe_code = "forbid"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(cff_font_fuzzing)"] }
 
 [workspace.lints.clippy]
 print_stdout = "warn"

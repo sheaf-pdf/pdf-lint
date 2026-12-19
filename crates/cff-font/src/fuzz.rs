@@ -6,7 +6,9 @@
 //! charstrings ([`charstrings`], [`programs`]), a glyph's drawing of any
 //! charstrings ([`outlines`]), and a subset of any font, of
 //! any glyphs, keyed any way ([`subset`]). It's compiled only for tests and
-//! under cargo-fuzz's `--cfg fuzzing`.
+//! under `--cfg cff_font_fuzzing`, which the crate's own fuzz builds set
+//! beside cargo-fuzz's `--cfg fuzzing`: a crate that fuzzes its own code
+//! builds this one as a caller does.
 
 use alloc::string::ToString;
 use alloc::vec;

@@ -117,7 +117,7 @@ pub struct Budget {
     work: u64,
     /// The most working memory held at once, for the tests and the fuzz
     /// bodies, which hold a call to it and to a byte less.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     peak: usize,
     /// The working memory charged in all, each charge granted counted once
     /// however long it's held, for the tests that pin a call's charges.
@@ -133,7 +133,7 @@ impl Budget {
             limits,
             working: 0,
             work: 0,
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, cff_font_fuzzing))]
             peak: 0,
             #[cfg(test)]
             charged: 0,
@@ -189,7 +189,7 @@ impl Budget {
         match self.working.checked_add(bytes) {
             Some(next) if next <= self.limits.working => {
                 self.working = next;
-                #[cfg(any(test, fuzzing))]
+                #[cfg(any(test, cff_font_fuzzing))]
                 {
                     self.peak = self.peak.max(next);
                 }
@@ -216,7 +216,7 @@ impl Budget {
 
     /// The most working memory held at once so far, for the tests and the
     /// fuzz bodies.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn working_peak(&self) -> usize {
         self.peak
     }
@@ -432,7 +432,7 @@ pub(crate) struct Caps {
     /// Whether a charstring's tokens are each read alone, never a run of
     /// them at once: the reading the tests and the fuzz bodies hold a
     /// run's to, which gives the same of every glyph.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) token_by_token: bool,
 }
 
@@ -448,75 +448,75 @@ impl Caps {
         output_bytes: OUTPUT_BYTES,
         pdfium_subr_depth: PDFIUM_SUBR_DEPTH,
         pdfium_operations: PDFIUM_OPERATIONS,
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, cff_font_fuzzing))]
         token_by_token: false,
     };
 
     /// The caps with `dict_operands` set to `operands`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_dict_operands(mut self, operands: usize) -> Caps {
         self.dict_operands = operands;
         self
     }
 
     /// The caps with `argument_stack` set to `arguments`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_argument_stack(mut self, arguments: usize) -> Caps {
         self.argument_stack = arguments;
         self
     }
 
     /// The caps with `stem_hints` set to `stems`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_stem_hints(mut self, stems: usize) -> Caps {
         self.stem_hints = stems;
         self
     }
 
     /// The caps with `subr_depth` set to `depth`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_subr_depth(mut self, depth: usize) -> Caps {
         self.subr_depth = depth;
         self
     }
 
     /// The caps with `charstring_bytes` set to `bytes`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_charstring_bytes(mut self, bytes: usize) -> Caps {
         self.charstring_bytes = bytes;
         self
     }
 
     /// The caps with `transient_array` set to `elements`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_transient_array(mut self, elements: usize) -> Caps {
         self.transient_array = elements;
         self
     }
 
     /// The caps with `output_bytes` set to `bytes`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_output_bytes(mut self, bytes: usize) -> Caps {
         self.output_bytes = bytes;
         self
     }
 
     /// The caps with a charstring's tokens each read alone.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_token_by_token(mut self) -> Caps {
         self.token_by_token = true;
         self
     }
 
     /// The caps with `pdfium_subr_depth` set to `depth`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_pdfium_subr_depth(mut self, depth: usize) -> Caps {
         self.pdfium_subr_depth = depth;
         self
     }
 
     /// The caps with `pdfium_operations` set to `operations`.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) const fn with_pdfium_operations(mut self, operations: u64) -> Caps {
         self.pdfium_operations = operations;
         self

@@ -18,6 +18,14 @@ export CARGO_INCREMENTAL := env("CARGO_INCREMENTAL", "0")
 # FUZZ_TOOLCHAIN names, as CI's fuzzing pins one.
 fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 
+# The cfg that compiles cff-font's `fuzz` module, which its fuzz targets
+# call (those whose `crates` in ci/fuzz-targets.tsv name cff-font):
+# cargo-fuzz's --cfg fuzzing compiles nothing of cff-font's, so that a
+# crate that fuzzes itself builds cff-font as any caller does. The fuzz
+# recipes build those targets with it beside cargo-fuzz's, and every other
+# target as before; `fuzzing` and `zero-io` lint with it.
+cff_fuzz_cfg := "--cfg cff_font_fuzzing"
+
 # The nightly `api` lists pdf-lint's public API on: the toolchain
 # API_TOOLCHAIN names, or the one CI's fuzzing pins, whose rustdoc JSON
 # cargo-public-api 0.52.0 reads. A pinned one, where `fuzz_toolchain` is
@@ -137,8 +145,8 @@ clippy: _clippy-workspace (_matrix "clippy")
 # network or the standard streams (ci/zero-io/clippy.toml, which this alone
 # reads, as clippy can't scope a configuration to some crates). With their
 # default features, with every feature, and as the fuzz targets build them
-# (--cfg fuzzing, in their target directory). Their tests may read files,
-# and pdf-structure, pdfs and pdf-lint do.
+# (--cfg fuzzing and cff-font's `cff_fuzz_cfg`, in their target directory).
+# Their tests may read files, and pdf-structure, pdfs and pdf-lint do.
 zero-io:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -148,7 +156,7 @@ zero-io:
     export CLIPPY_CONF_DIR=ci/zero-io
     cargo clippy --locked --no-deps --lib "${crates[@]}" -- "${deny[@]}"
     cargo clippy --locked --no-deps --lib --all-features "${crates[@]}" -- "${deny[@]}"
-    RUSTFLAGS="--cfg fuzzing" cargo clippy --locked --no-deps --lib "${crates[@]}" --target-dir target/fuzzing -- "${deny[@]}"
+    RUSTFLAGS="--cfg fuzzing {{ cff_fuzz_cfg }}" cargo clippy --locked --no-deps --lib "${crates[@]}" --target-dir target/fuzzing -- "${deny[@]}"
 
 # Workspace unit and integration tests through cargo-nextest (no doctests;
 # pass extra nextest arguments, e.g. `just test-unit -p pdf-structure`).
@@ -289,7 +297,8 @@ pdfium-answers: _pdfium
 fixtures: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-structure --lib qpdf::tests::the_fixtures_are_written -- --ignored --exact
 
-# Build the fuzz targets as cargo-fuzz does (`--cfg fuzzing`), on stable,
+# Build the fuzz targets as cargo-fuzz does (`--cfg fuzzing`, and
+# cff-font's `cff_fuzz_cfg`, which its targets are built with), on stable,
 # so that what only they compile, the fuzz modules, can't break unseen; and
 # lint the libraries so with no feature, as a crate that depends on one and
 # fuzzes itself builds them, pdf-lint's among them: the seeds that use the
@@ -299,9 +308,9 @@ fixtures: _qpdf
 # feature for it, which fuzz/ turns on: what of their fuzz bodies needs it
 # is compiled with it alone, and what they do without it is linted too.
 fuzzing:
-    RUSTFLAGS="--cfg fuzzing" cargo check --locked --manifest-path fuzz/Cargo.toml --target-dir target/fuzzing
-    RUSTFLAGS="--cfg fuzzing" cargo clippy --locked --workspace --lib --target-dir target/fuzzing -- -D warnings
-    RUSTFLAGS="--cfg fuzzing" cargo clippy --locked -p pdf-crypt -p pdf-structure -p pdf-linearize --lib --target-dir target/fuzzing -- -D warnings
+    RUSTFLAGS="--cfg fuzzing {{ cff_fuzz_cfg }}" cargo check --locked --manifest-path fuzz/Cargo.toml --target-dir target/fuzzing
+    RUSTFLAGS="--cfg fuzzing {{ cff_fuzz_cfg }}" cargo clippy --locked --workspace --lib --target-dir target/fuzzing -- -D warnings
+    RUSTFLAGS="--cfg fuzzing {{ cff_fuzz_cfg }}" cargo clippy --locked -p pdf-crypt -p pdf-structure -p pdf-linearize --lib --target-dir target/fuzzing -- -D warnings
 
 _doc-workspace:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
@@ -820,7 +829,10 @@ fuzz target="tokenize" seconds="60" features="":
         echo "just fuzz: unknown target \`$target\` ($names)" >&2
         exit 2
     fi
-    IFS=$'\t' read -r _t _group _crates _extra_feats dict extra_args _sc _sf _st _se seed_dir <<< "$row"
+    IFS=$'\t' read -r _t _group crates _extra_feats dict extra_args _sc _sf _st _se seed_dir <<< "$row"
+    if [[ ",$crates," == *,cff-font,* ]]; then
+        export RUSTFLAGS="{{ cff_fuzz_cfg }}${RUSTFLAGS:+ $RUSTFLAGS}"
+    fi
     "{{ just_executable() }}" fuzz-seeds "$target"
     host=$(rustc -vV | sed -n 's/^host: //p')
     feat_list="target-$target"
@@ -878,12 +890,16 @@ fuzz-pr seconds +specs:
     for key in "${flavors[@]}"; do
         read -ra group <<< "${flavor_specs[$key]}"
         feat_list=""
+        cff=()
         for spec in "${group[@]}"; do
             t="${spec%%:*}"
             feat_list+="${feat_list:+,}target-$t"
+            if awk -F'\t' -v t="$t" '!/^#/ && $1 == t && index("," $3 ",", ",cff-font,") { found = 1 } END { exit !found }' ci/fuzz-targets.tsv; then
+                cff=(env RUSTFLAGS="{{ cff_fuzz_cfg }}${RUSTFLAGS:+ $RUSTFLAGS}")
+            fi
         done
         if [ "$key" != "_default" ]; then feat_list+=",$key"; fi
-        if ! cargo +{{ fuzz_toolchain }} fuzz build --target "$host" --no-default-features --features "$feat_list"; then
+        if ! "${cff[@]}" cargo +{{ fuzz_toolchain }} fuzz build --target "$host" --no-default-features --features "$feat_list"; then
             status=1
             continue
         fi
@@ -904,6 +920,9 @@ fuzz-cmin target="tokenize":
         exit 2
     fi
     host=$(rustc -vV | sed -n 's/^host: //p')
+    if awk -F'\t' -v t="$target" '!/^#/ && $1 == t && index("," $3 ",", ",cff-font,") { found = 1 } END { exit !found }' ci/fuzz-targets.tsv; then
+        export RUSTFLAGS="{{ cff_fuzz_cfg }}${RUSTFLAGS:+ $RUSTFLAGS}"
+    fi
     cargo +{{ fuzz_toolchain }} fuzz cmin --target "$host" --no-default-features --features "target-$target" "$target"
 
 # Remove workspace crate artifacts and compiled fuzz binaries from `fuzz/target`

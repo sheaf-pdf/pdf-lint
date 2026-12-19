@@ -410,7 +410,7 @@ impl Closure {
 
     /// The width in bytes subroutine `subr`'s own masks were read at, where
     /// the closure read one.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) fn mask_bytes(&self, subr: SubrRef) -> Option<u8> {
         let width = match subr {
             SubrRef::Global { index } => self.global_widths.get(usize::from(index)),
