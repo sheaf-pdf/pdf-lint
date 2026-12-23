@@ -7,7 +7,7 @@ use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Why};
 
 use crate::{Error, Fault, FieldFlags, FieldType, FieldValue, Form, FormPage, Quadding};
 
@@ -677,4 +677,147 @@ fn a_listed_nameless_widget_is_its_parents_under_pdfiums_rules() {
     ]);
     let (form, _) = file.form(&[], Rules::Pdfium);
     assert_eq!(form.fields()[0].field_type, None);
+}
+
+/// Objects, some of which don't read, each for the reason beside it.
+#[derive(Clone, Copy)]
+struct Unreads<'m>(&'m File, &'m [(u32, Why)]);
+
+impl<'m> Resolve<'m> for Unreads<'m> {
+    fn resolve(&self, at: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+        match self.1.iter().find(|(number, _)| id(*number) == at) {
+            Some(&(_, why)) => Err(Unreadable::new(at, why, format!("{at} R doesn't read"))),
+            None => Ok(self.0.0.get(&at)),
+        }
+    }
+}
+
+/// An annotation that doesn't read, a page's whole `/Annots`, or what makes a
+/// widget a field's, leaves the form, the other annotations and the other
+/// pages as they are, and is told where the page names it; but behind a
+/// password, or where the source gives no bytes, it's the call's error.
+#[test]
+fn an_annotation_that_doesnt_read_leaves_the_form() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [5 0 R] >> >>"),
+        (2, "<< /Annots [7 0 R 5 0 R 8 0 R 6 0 R] >>"),
+        (3, "<< /Annots 10 0 R >>"),
+        (4, "<< /Annots [5 0 R] >>"),
+        (5, "<< /T (a) /FT /Tx /Subtype /Widget >>"),
+        (6, "<< /T (b) /FT /Tx /Subtype /Widget >>"),
+        (7, "<< /Subtype /Text >>"),
+        (8, "<< /T (c) /FT /Tx /Subtype /Widget /Parent 9 0 R >>"),
+        (9, "<< /T (up) >>"),
+        (10, "[6 0 R]"),
+    ]);
+    let read = |unread: &[(u32, Why)], rules| {
+        let mut told: Vec<(Place, Fault)> = Vec::new();
+        let pages = [2, 3, 4].into_iter().enumerate();
+        let on = pages.map(|(index, page)| FormPage::new(index, file.dict(page), Some(id(page))));
+        let budget = &mut Budget::default();
+        let form = Form::read_on(
+            Unreads(&file, unread),
+            file.dict(1),
+            on,
+            rules,
+            budget,
+            &mut told,
+        )?;
+        let form = form.expect("a form");
+        told.retain(|(_, fault)| *fault != Fault::WidgetInNoField);
+        let told: Vec<_> = (told.into_iter())
+            .map(|(place, fault)| match fault {
+                Fault::AnnotUnread(unread) => (place.object, unread.id, unread.why),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        Ok::<_, Error>((places(&form), told))
+    };
+    for why in [
+        Why::Damaged,
+        Why::Limit,
+        Why::Bounds,
+        Why::Capped,
+        Why::Filter,
+        Why::Detached,
+    ] {
+        let unread = [(7, why), (9, why), (10, why)];
+        let (iso, told) = read(&unread, Rules::Iso).unwrap();
+        assert_eq!(iso, [at(0, 1, "a", 0), at(2, 0, "a", 0)], "{why:?}");
+        // What's damaged is no object, by the read triage, and is told where
+        // the page's annotations are read.
+        let of = |page: u32, number: u32| (Some(id(page)), id(number), why);
+        if why == Why::Damaged {
+            assert_eq!(told, []);
+        } else {
+            assert_eq!(told, [of(2, 7), of(3, 10)], "{why:?}");
+        }
+
+        let (pdfium, told) = read(&unread, Rules::Pdfium).unwrap();
+        let adopted = |name: &str| pdfium.iter().any(|(_, _, held, _)| held == name);
+        assert!(adopted("a") && adopted("b"), "{why:?}: {pdfium:?}");
+        if why != Why::Damaged {
+            assert_eq!(told, [of(2, 7), of(2, 9), of(3, 10)], "{why:?}");
+            assert!(!adopted("up.c") && !adopted("c"), "{why:?}: {pdfium:?}");
+        }
+    }
+    for why in [Why::Locked, Why::Source] {
+        for number in [7, 10] {
+            for rules in BOTH {
+                let Err(Error::Unreadable(unread)) = read(&[(number, why)], rules) else {
+                    panic!("{why:?} is the call's");
+                };
+                assert_eq!((unread.id, unread.why), (id(number), why));
+            }
+        }
+    }
+}
+
+/// A widget adopted into a field of the tree is told from one whose field a
+/// page made: `/Fields` reaches the first's field, and neither the second's
+/// nor a `/Parent` above it that only it led to.
+#[test]
+fn a_field_a_page_made_is_told_from_the_trees() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [6 0 R 10 0 R] >> >>"),
+        (2, "<< /Annots [6 0 R 8 0 R 9 0 R 11 0 R 12 0 R] >>"),
+        (6, "<< /T (a) /FT /Tx /Subtype /Widget >>"),
+        (8, "<< /T (a) /FT /Tx /Subtype /Widget >>"),
+        (9, "<< /T (b) /FT /Tx /Subtype /Widget >>"),
+        (
+            10,
+            "<< /T (up) /FT /Tx /Kids [<< /T (kid) /Subtype /Widget >>] >>",
+        ),
+        (11, "<< /T (own) /Subtype /Widget /Parent 10 0 R >>"),
+        (12, "<< /T (d) /FT /Tx /Subtype /Widget /Parent 13 0 R >>"),
+        (13, "<< /T (new) >>"),
+    ]);
+    let (form, _) = file.form(&[2], Rules::Pdfium);
+    let mut said: Vec<_> = (0..form.fields().len())
+        .map(|index| {
+            let field = &form.fields()[index];
+            let widgets = field.widgets().iter().map(|widget| widget.is_adopted());
+            (
+                form.full_name(index).unwrap(),
+                field.is_adopted(),
+                widgets.collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    said.sort();
+    let of = |name: &str, field, widgets: &[bool]| (name.to_owned(), field, widgets.to_vec());
+    assert_eq!(
+        said,
+        [
+            of("a", false, &[false, true]),
+            of("b", true, &[true]),
+            of("new", true, &[]),
+            of("new.d", true, &[true]),
+            of("up", false, &[]),
+            of("up.kid", false, &[false]),
+            of("up.own", true, &[true]),
+        ]
+    );
+    let (form, _) = file.form(&[2], Rules::Iso);
+    assert!(form.fields().iter().all(|field| !field.is_adopted()));
 }

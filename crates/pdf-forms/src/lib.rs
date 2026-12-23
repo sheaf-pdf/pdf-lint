@@ -16,12 +16,13 @@
 //!   is the first of the field's widgets' to hold one ([`Field::max_len`]).
 //! - A [`Widget`] is a kid with no partial name and no kids of its own (beside
 //!   a kid that is a field, under PDFium's rules alone), or the field's own
-//!   dictionary; [`Form::terminals`] reaches each one, and [`Widget::annot`] reads it as a
-//!   [`pdf_annots::Annot`].
+//!   dictionary; [`Form::terminals`] reaches each one, and [`Widget::annot`]
+//!   reads it as a [`pdf_annots::Annot`].
 //! - [`Form::read_on`] reads the form with its document's pages, and says
 //!   where each widget is on them ([`Form::placed`]), adopting under
 //!   PDFium's rules those no field of `/Fields` has
-//!   ([`Widget::is_adopted`]); [`Form::read`] reads no page.
+//!   ([`Widget::is_adopted`], [`Field::is_adopted`]); [`Form::read`] reads no
+//!   page.
 //! - [`Form::calculation_order`] gives the fields `/CO` lists, in the order
 //!   their scripts calculate them, and [`Form::alternate_name`] a field's
 //!   name for a person (`/TU`). [`Form::additional_actions`] gives what a

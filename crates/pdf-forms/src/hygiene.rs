@@ -31,8 +31,7 @@ const WORD: &str = "\u{1b}[2J\r\n\"\\\u{202e}nnnnnnnnnnnnnnnnnnnnnnnnnnnné and 
 
 /// Each fault's and error's message is one line, its own words quoting
 /// none of a file: a key's name, an object's number, a lower crate's words.
-/// So are
-/// those reading a form whose fields' names, values and default
+/// So are those reading a form whose fields' names, values and default
 /// appearances hold [`WORD`] tells.
 #[test]
 fn each_message_is_one_line_its_quotes_escaped_and_cut() {
@@ -55,6 +54,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::ParentMismatch,
         Fault::MissingName,
         Fault::WidgetInNoField,
+        Fault::AnnotUnread(Unreadable::new(id, Why::Capped, "4 0 R doesn't read")),
         Fault::CalculationNoField,
         Fault::Annot(pdf_annots::Fault::InvalidRect),
         Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceUnreadable(lexed)),

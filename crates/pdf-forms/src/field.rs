@@ -227,6 +227,7 @@ pub struct Field<'o> {
     pub(crate) parent: Option<usize>,
     pub(crate) kids: Vec<usize>,
     pub(crate) widgets: Vec<Widget<'o>>,
+    pub(crate) adopted: bool,
     pub(crate) name: Option<String>,
     pub(crate) field_type: Option<FieldType>,
     pub(crate) kind: Option<FieldKind>,
@@ -274,6 +275,21 @@ impl<'o> Field<'o> {
         &self.kids
     }
 
+    /// Whether `/Fields` doesn't reach the field, and a page's widget made it
+    /// one, as PDFium as of chromium/8152 has it: the widget's own dictionary,
+    /// or a `/Parent` above it, by [`Rules::Pdfium`] in a form read with its
+    /// pages ([`Form::read_on`](crate::Form::read_on)).
+    ///
+    /// A writer that keeps to ISO 32000-2 (§12.7.3) has to have the form reach
+    /// such a field: list it in its [`parent`](Self::parent)'s `/Kids`, where
+    /// that's in the tree, else in `/Fields`. A widget adopted into a field
+    /// that isn't one is that field's to take, not the form's
+    /// ([`Widget::is_adopted`]).
+    #[must_use]
+    pub const fn is_adopted(&self) -> bool {
+        self.adopted
+    }
+
     /// Whether the field is terminal: none of its kids is a field. One that
     /// isn't may have widgets too ([`widgets`](Self::widgets)).
     #[must_use]
@@ -283,10 +299,10 @@ impl<'o> Field<'o> {
 
     /// The field's widgets: the kids that are widgets, in `/Kids` order, then
     /// the field's own dictionary when it is a widget too
-    /// ([`Widget::is_merged`]). A kid with no name and
-    /// no kids of its own, beside one that is a field, is a widget of this
-    /// field under [`Rules::Pdfium`], as PDFium as of chromium/8152 has it,
-    /// and a terminal field of its own under [`Rules::Iso`].
+    /// ([`Widget::is_merged`]). A kid with no name and no kids of its own,
+    /// beside one that is a field, is a widget of this field under
+    /// [`Rules::Pdfium`], as PDFium as of chromium/8152 has it, and a terminal
+    /// field of its own under [`Rules::Iso`].
     #[must_use]
     pub fn widgets(&self) -> &[Widget<'o>] {
         &self.widgets
@@ -739,9 +755,13 @@ impl<'o> Widget<'o> {
     /// Whether `/Fields` doesn't reach the widget, and a page's `/Annots`
     /// made it its field's, as PDFium as of chromium/8152 has it: by
     /// [`Rules::Pdfium`], in a form read with its pages
-    /// ([`Form::read_on`](crate::Form::read_on), which says how). A writer
-    /// that keeps to ISO 32000-2 has to list its field in `/Fields`. False of
+    /// ([`Form::read_on`](crate::Form::read_on), which says how). False of
     /// every widget of a form read with no pages.
+    ///
+    /// Its field is one a page made too ([`Field::is_adopted`]), or one of the
+    /// tree that has its name, or is its `/Parent`. A writer that keeps to ISO
+    /// 32000-2 has the form reach the first; in the second, which the form has
+    /// already, it adds the widget to the field's `/Kids`.
     #[must_use]
     pub const fn is_adopted(&self) -> bool {
         self.adopted

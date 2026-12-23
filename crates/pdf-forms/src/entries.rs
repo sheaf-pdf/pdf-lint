@@ -1,6 +1,6 @@
 //! What of a form is read only when it's asked for: the order its fields are
-//! calculated in, and, by a field's index, its alternate name, its additional actions and
-//! the scripts among them.
+//! calculated in, and, by a field's index, its alternate name, its additional
+//! actions and the scripts among them.
 
 use std::collections::HashMap;
 

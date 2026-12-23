@@ -638,7 +638,10 @@ impl<S: ByteSource> Pdf<S> {
     /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
     /// fails; [`Error::Forms`] where the form's fields, widgets and items, or
     /// what's kept of them, are past the budget, or an object of it doesn't
-    /// read for the reader's own reason, behind a password among them; and
+    /// read for the reader's own reason, behind a password among them (of a
+    /// page's annotation, only behind a password or where the source gives no
+    /// bytes: any other is passed over, and told to [`Pdf::form_with`]'s sink);
+    /// and
     /// [`Error::Semantics`] where one of the page tree doesn't, as
     /// [`Pdf::pages`] fails.
     pub fn form(&self) -> Result<Option<pdf_forms::Form<'_>>, Error> {

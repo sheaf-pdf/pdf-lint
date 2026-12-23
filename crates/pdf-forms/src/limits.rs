@@ -12,10 +12,10 @@
 //! place, and its `/CO` a unit of work each element, and of memory what's
 //! kept of it; a field's alternate name a unit of work each field it's
 //! looked for in, and of memory its text, and its actions and scripts such
-//! a unit too, and of memory what's kept of them. What's kept of a field, an item or a widget holds the text
-//! decoded for it: a string many of them reach by reference is kept, and
-//! charged, once for each. A reference is followed as far as `pdf-objects`'
-//! `HOPS`.
+//! a unit too, and one each action gone through, and of memory what's kept of
+//! them. What's kept of a field, an item or a widget holds the text decoded
+//! for it: a string many of them reach by reference is kept, and charged, once
+//! for each. A reference is followed as far as `pdf-objects`' `HOPS`.
 
 /// How deep the field tree is read: a field this deep under `/Fields` or deeper
 /// is left out with [`Fault::TooDeep`](crate::Fault::TooDeep), and the tree

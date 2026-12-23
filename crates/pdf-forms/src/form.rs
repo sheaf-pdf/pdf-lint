@@ -139,14 +139,21 @@ impl<'o> Form<'o> {
     /// A page listed twice, or two that share an `/Annots` array, give their
     /// widgets' places at each; nothing else of a page is read. What's wrong
     /// in `/Annots` itself, and in its other annotations, is
-    /// [`pdf_annots::page_annots_with`]'s to tell.
+    /// [`pdf_annots::page_annots_with`]'s to tell. But one that doesn't read,
+    /// past a cap or behind a filter the reader doesn't take, say, is passed
+    /// over and told here ([`Fault::AnnotUnread`]): the form is no worse for
+    /// an annotation of a page's, a widget of its own among them, which is
+    /// then on no page.
     ///
     /// # Errors
     ///
-    /// Same error conditions as [`Self::read`], a page's `/Annots` and what
-    /// it lists among what's read; and [`Error::Budget`] where the pages and
-    /// the elements of each one's `/Annots`, a unit of work each, or what's
-    /// kept of them, are past what's left of `budget`.
+    /// Same error conditions as [`Self::read`]; [`Error::Unreadable`] for a
+    /// page's `/Annots`, or what it lists, behind a password
+    /// ([`Why::Locked`](pdf_objects::Why::Locked)) or whose bytes the source
+    /// didn't give ([`Why::Source`](pdf_objects::Why::Source)); and
+    /// [`Error::Budget`] where the pages and the elements of each one's
+    /// `/Annots`, a unit of work each, or what's kept of them, are past what's
+    /// left of `budget`.
     pub fn read_on<R, P, S>(
         objects: R,
         catalog: &'o Dict,
@@ -502,6 +509,9 @@ pub(crate) struct Walk<'o> {
     count: usize,
     /// How deep a field is read ([`FIELD_DEPTH`](crate::FIELD_DEPTH)).
     pub(crate) depth: usize,
+    /// Whether a page's widgets are being placed, so that a field read now is
+    /// one `/Fields` doesn't reach ([`Field::is_adopted`]).
+    pub(crate) adopting: bool,
 }
 
 impl<'o> Walk<'o> {
@@ -635,6 +645,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         seen: HashSet::new(),
         count: 0,
         depth: caps.depth,
+        adopting: false,
     };
     let Some((dict, id)) = written else {
         return Ok(Read { form, walk });
@@ -1287,6 +1298,7 @@ fn own_field<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         parent,
         kids: Vec::new(),
         widgets: Vec::new(),
+        adopted: walk.adopting,
         name,
         field_type,
         kind: field_type.map(|ft| kind_of(ft, flags.unwrap_or_default(), reader.rules)),
@@ -1346,15 +1358,21 @@ pub(crate) fn type_from<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     at: Option<ObjectId>,
 ) -> Result<(), Error> {
-    if let Some(held) = reader.attribute(dict, at, "FT")? {
-        let named = reader.name_of(held, "FT")?;
-        field.field_type = named.and_then(|ft| known_type(reader, at, ft));
-    }
-    if let Some(held) = reader.attribute(dict, at, "Ff")?
-        && let Some(bits) = reader.flags_of(held, "Ff")?
-    {
-        field.flags = FieldFlags::from_bits(bits);
-    }
+    // Both are read before either is given, so one that doesn't read leaves
+    // the field as it was.
+    let field_type = match reader.attribute(dict, at, "FT")? {
+        Some(held) => {
+            let named = reader.name_of(held, "FT")?;
+            Some(named.and_then(|ft| known_type(reader, at, ft)))
+        }
+        None => None,
+    };
+    let flags = match reader.attribute(dict, at, "Ff")? {
+        Some(held) => reader.flags_of(held, "Ff")?,
+        None => None,
+    };
+    field.field_type = field_type.unwrap_or(field.field_type);
+    field.flags = flags.map_or(field.flags, FieldFlags::from_bits);
     field.kind = (field.field_type).map(|ft| kind_of(ft, field.flags, reader.rules));
     Ok(())
 }

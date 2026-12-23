@@ -7,7 +7,7 @@ use std::fmt;
 use pdf_objects::access;
 use pdf_objects::fault::Sink;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, ObjectId, Resolve};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Why};
 
 use crate::adopt::Widgets;
 use crate::error::Error;
@@ -87,7 +87,8 @@ impl Key {
 
 /// Finds where on `pages` each widget of `walk`'s fields is, telling each
 /// widget of theirs that's none of the tree's, and under [`Rules::Pdfium`]
-/// making it one of a field as PDFium does ([`Widgets::load`]).
+/// making it one of a field as PDFium does ([`Widgets::load`]). An element
+/// that doesn't read for a reason of its own is told, and passed over.
 pub(crate) fn place<'o, R, S, P>(
     reader: &mut Reader<'_, R, S>,
     walk: &mut Walk<'o>,
@@ -99,6 +100,7 @@ where
     P: IntoIterator<Item = FormPage<'o>>,
 {
     let mut widgets = Widgets::of(walk, reader.budget)?;
+    walk.adopting = true;
     // Each widget the pages list, and where: one that's in no field yet may
     // be made one's by a later one, whose kid it is.
     let mut listed = Vec::new();
@@ -106,7 +108,7 @@ where
     for page in pages {
         reader.budget.charge_work(1)?;
         // Read quietly, as what's wrong in the array is told where the
-        // page's annotations are read.
+        // page's annotations are read, but for what doesn't read.
         let objects: &dyn Resolve<'o> = &reader.objects;
         let annots = access::array_for_with(
             objects,
@@ -115,34 +117,22 @@ where
             b"Annots",
             reader.rules,
             &mut (),
-        )?;
-        let Some((items, within, _)) = annots else {
-            continue;
+        );
+        let (items, within) = match annots {
+            Ok(Some((items, within, _))) => (items, within),
+            Ok(None) => continue,
+            Err(unreadable) => {
+                pass_over(reader, page.id, page.dict.get(b"Annots"), unreadable.into())?;
+                continue;
+            }
         };
         reader.budget.charge_work(items.len() as u64)?;
         for (slot, item) in items.iter().enumerate() {
-            let Some((dict, id)) = reader.dict_element(item, within)? else {
-                continue;
-            };
-            let key = Key::of(dict, id);
-            let known = widgets.get(key);
-            if known.is_none() && !is_widget(reader, dict, id.or(within))? {
-                continue;
+            match widget_at(reader, walk, &mut widgets, &mut told, item, within) {
+                Ok(Some(key)) => listed.push((page.index, slot, key)),
+                Ok(None) => {}
+                Err(error) => pass_over(reader, within, Some(item), error)?,
             }
-            let of_the_tree =
-                known.is_some_and(|(field, index)| !walk.fields[field].widgets[index].adopted);
-            reader
-                .budget
-                .charge_memory(size_of::<(usize, usize, Key)>() + size_of::<Key>())?;
-            if !of_the_tree && told.insert(key) {
-                // Said of the widget's object, or of its place in the array's.
-                let at = item.at().filter(|_| id.is_none());
-                reader.say(id.or(within), at, Fault::WidgetInNoField);
-            }
-            if known.is_none() && reader.rules == Rules::Pdfium {
-                widgets.load(reader, walk, (dict, id), within, 0)?;
-            }
-            listed.push((page.index, slot, key));
         }
     }
 
@@ -161,6 +151,76 @@ where
     }
     phase!(DEBUG, "form_pages", placed = placed.len());
     Ok(placed)
+}
+
+/// Which widget the element `item` of a page's `/Annots`, in the object
+/// `within`, is: one of the tree's, or one that's told as none, once in
+/// `told`, and under [`Rules::Pdfium`] adopted where PDFium has it a field's.
+/// None for what's no widget.
+fn widget_at<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    walk: &mut Walk<'o>,
+    widgets: &mut Widgets,
+    told: &mut HashSet<Key>,
+    item: &'o Object,
+    within: Option<ObjectId>,
+) -> Result<Option<Key>, Error> {
+    let Some((dict, id)) = reader.dict_element(item, within)? else {
+        return Ok(None);
+    };
+    let key = Key::of(dict, id);
+    let known = widgets.get(key);
+    if known.is_none() && !is_widget(reader, dict, id.or(within))? {
+        return Ok(None);
+    }
+    let of_the_tree =
+        known.is_some_and(|(field, index)| !walk.fields[field].widgets[index].adopted);
+    reader
+        .budget
+        .charge_memory(size_of::<(usize, usize, Key)>() + size_of::<Key>())?;
+    if !of_the_tree && told.insert(key) {
+        // Said of the widget's object, or of its place in the array's.
+        let at = item.at().filter(|_| id.is_none());
+        reader.say(id.or(within), at, Fault::WidgetInNoField);
+    }
+    if known.is_none() && reader.rules == Rules::Pdfium {
+        // What fails partway leaves what was read before it: the widget may
+        // be a field's already.
+        if let Err(error) = widgets.load(reader, walk, (dict, id), within, 0) {
+            pass_over(reader, within, Some(item), error)?;
+        }
+    }
+    Ok(Some(key))
+}
+
+/// Tells `error`, met reading `value`, an element of a page's `/Annots` or
+/// that entry, in the object `within`, where it's an object's that doesn't
+/// read for a reason of its own, which the form and the page's other widgets
+/// are read without, as `pdf_annots::page_annots_each` reads a page's. Any
+/// other is the call's.
+fn pass_over<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    within: Option<ObjectId>,
+    value: Option<&Object>,
+    error: Error,
+) -> Result<(), Error> {
+    match error {
+        Error::Unreadable(unreadable)
+            if matches!(
+                unreadable.why,
+                Why::Damaged | Why::Limit | Why::Bounds | Why::Capped | Why::Filter | Why::Detached
+            ) =>
+        {
+            reader.budget.charge_failed(&unreadable)?;
+            reader.say(
+                within,
+                value.and_then(Object::at),
+                Fault::AnnotUnread(unreadable),
+            );
+            Ok(())
+        }
+        error => Err(error),
+    }
 }
 
 /// Whether `dict`, read within `within`, is a widget annotation: its

@@ -510,6 +510,12 @@ fn holds_as_a_tree<'o, R: Resolve<'o> + Streams + Copy>(
     let mut widgets = fields.iter().flat_map(|field| field.widgets());
     let adopted = widgets.any(|widget| widget.is_adopted());
     assert!(!adopted || rules == Rules::Pdfium);
+    // A field a page made has none but adopted widgets and kids.
+    for field in fields.iter().filter(|field| field.is_adopted()) {
+        assert!(rules == Rules::Pdfium);
+        assert!(field.widgets().iter().all(|widget| widget.is_adopted()));
+        assert!((field.kids().iter()).all(|&kid| fields[kid].is_adopted()));
+    }
     assert!(adopted || form.dict().is_some());
     // Every widget is one of `terminals`' fields'.
     let shown: usize = form
