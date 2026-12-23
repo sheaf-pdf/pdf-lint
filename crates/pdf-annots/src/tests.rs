@@ -129,6 +129,7 @@ fn public_types_are_send_and_sync() {
     check::<AnnotSubtype>();
     check::<TextIcon>();
     check::<TextAnnot>();
+    check::<crate::AnnotState>();
     check::<HighlightMode>();
     check::<LinkAnnot>();
     check::<FreeTextIntent>();

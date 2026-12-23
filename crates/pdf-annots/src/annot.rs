@@ -88,13 +88,14 @@ pub fn page_tabs<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 /// Common entries shared by markup annotations (ISO 32000-2 §12.5.6.2 Table
 /// 172).
 ///
-/// Its `Debug` implementation reports string lengths rather than author names,
-/// subjects, or rich text.
+/// `/T`, the author's label, is [`Annot::author`], since files give it on
+/// other annotations too.
+///
+/// Its `Debug` implementation reports string lengths rather than subjects or
+/// rich text.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MarkupInfo {
-    /// `/T`: title / author label displayed in the pop-up header.
-    pub author: Option<String>,
     /// `/Subj`: short description of the subject being addressed.
     pub subject: Option<String>,
     /// `/CA`: constant stroking/overall opacity (`1.0` by default).
@@ -118,7 +119,6 @@ pub struct MarkupInfo {
 impl fmt::Debug for MarkupInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MarkupInfo")
-            .field("author_len", &self.author.as_ref().map(String::len))
             .field("subject_len", &self.subject.as_ref().map(String::len))
             .field("opacity", &self.opacity)
             .field("fill_opacity", &self.fill_opacity)
@@ -127,6 +127,34 @@ impl fmt::Debug for MarkupInfo {
             .field("popup", &self.popup)
             .field("in_reply_to", &self.in_reply_to)
             .field("reply_kind", &self.reply_kind)
+            .finish()
+    }
+}
+
+/// The state an annotation says it sets on the one it replies to
+/// (`/StateModel` and `/State`, ISO 32000-2 §12.5.6.3 and §12.5.6.4 Table
+/// 175), as written: the standard gives the two to a `/Text` annotation
+/// alone, and files put them on others.
+///
+/// Its `Debug` implementation reports byte lengths rather than the strings.
+#[derive(Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AnnotState {
+    /// `/StateModel`: `"Marked"` or `"Review"` in the standard's words. `None`
+    /// where a `/State` has none beside it, which the standard asks for: what
+    /// to take for one is the caller's to say.
+    pub model: Option<String>,
+    /// `/State`: the state in that model (`"Accepted"`, `"Marked"`). `None`
+    /// where a `/StateModel` has none beside it, which stands for the model's
+    /// first (`"Unmarked"`, `"None"`).
+    pub state: Option<String>,
+}
+
+impl fmt::Debug for AnnotState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AnnotState")
+            .field("model_len", &self.model.as_ref().map(String::len))
+            .field("state_len", &self.state.as_ref().map(String::len))
             .finish()
     }
 }
@@ -156,6 +184,8 @@ pub struct Annot<'o> {
     struct_parent: Option<i32>,
     oc: Option<ObjectId>,
     additional_actions: Option<AdditionalActions>,
+    author: Option<String>,
+    state: Option<AnnotState>,
     markup: Option<MarkupInfo>,
     typed: TypedAnnot,
 }
@@ -177,6 +207,8 @@ impl fmt::Debug for Annot<'_> {
             .field("appearances", &self.appearances)
             .field("struct_parent", &self.struct_parent)
             .field("oc", &self.oc)
+            .field("author_len", &self.author.as_ref().map(String::len))
+            .field("state", &self.state)
             .field("markup", &self.markup)
             .field("typed", &self.typed)
             .finish()
@@ -357,7 +389,27 @@ impl<'o> Annot<'o> {
         self.additional_actions.as_ref()
     }
 
-    /// Common markup metadata (`/T`, `/CA`, `/IRT`, `/Popup`, etc.) when
+    /// `/T`: the author's label, as a pop-up's title shows it (ISO 32000-2
+    /// §12.5.6.2 Table 172), on an annotation of any subtype but a widget's,
+    /// where the standard has it for markup annotations alone. A widget's
+    /// `/T` is its form field's partial name (§12.7.4.1), so a `/Widget` or
+    /// an `/XFAWidget` has none.
+    #[must_use]
+    pub fn author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    /// `/StateModel` and `/State`: the state set on the annotation this one
+    /// replies to, on an annotation of any subtype; `None` where it has
+    /// neither. [`resolve_threads`](crate::resolve_threads) takes one from a
+    /// `/Text` annotation alone, the only subtype the standard gives them to
+    /// (ISO 32000-2 §12.5.6.4 Table 175).
+    #[must_use]
+    pub const fn state(&self) -> Option<&AnnotState> {
+        self.state.as_ref()
+    }
+
+    /// Common markup metadata (`/Subj`, `/CA`, `/IRT`, `/Popup`, etc.) when
     /// `self.subtype().is_markup()`.
     #[must_use]
     pub const fn markup(&self) -> Option<&MarkupInfo> {
@@ -505,8 +557,11 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         .and_then(|(_, oc_id)| oc_id);
     let additional_actions = reader.additional_actions(dict, id)?;
 
+    let author = match subtype {
+        AnnotSubtype::Widget | AnnotSubtype::XfaWidget => None,
+        _ => reader.text_entry(dict, id, "T")?,
+    };
     let markup = if subtype.is_markup() {
-        let author = reader.text_entry(dict, id, "T")?;
         let subject = reader.text_entry(dict, id, "Subj")?;
         let opacity = reader
             .float_entry(dict, id, "CA")?
@@ -529,7 +584,6 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             .name_entry(dict, id, "RT")?
             .map_or(ReplyKind::Reply, |name| ReplyKind::from_name(&name));
         Some(MarkupInfo {
-            author,
             subject,
             opacity,
             fill_opacity,
@@ -544,6 +598,11 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     };
 
     let typed = read_typed(reader, &subtype, dict, id)?;
+    let state = AnnotState {
+        model: reader.text_entry(dict, id, "StateModel")?,
+        state: reader.text_entry(dict, id, "State")?,
+    };
+    let state = (state != AnnotState::default()).then_some(state);
 
     Ok(Annot {
         dict,
@@ -564,6 +623,8 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         struct_parent,
         oc,
         additional_actions,
+        author,
+        state,
         markup,
         typed,
     })

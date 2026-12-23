@@ -14,8 +14,10 @@
 //!     or [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules::Pdfium), decoding `/Subtype`
 //!     ([`AnnotSubtype`]), `/Rect`, [`AnnotFlags`], [`AnnotColor`] (`/C`, `/IC`), [`Border`]
 //!     (`/BS`, legacy `/Border`, `/BE`), [`AppearanceChars`] (`/MK`), [`DefaultAppearance`]
-//!     (`/DA`, `pdf-gfx`'s shared parser and serializer, re-exported), and [`MarkupInfo`] (`/T`,
-//!     `/Subj`, `/CA`, `/CreationDate`, `/IRT`, `/Popup`).
+//!     (`/DA`, `pdf-gfx`'s shared parser and serializer, re-exported), and [`MarkupInfo`] (`/Subj`,
+//!     `/CA`, `/CreationDate`, `/IRT`, `/Popup`); and, on any subtype, since files put them on
+//!     others than the standard does, an author ([`Annot::author`], `/T`) and a review state
+//!     ([`Annot::state`], `/StateModel` and `/State`).
 //!   - [`Annot::from_dict`] and [`Annot::from_dict_with`] inspect any `&Dict` directly (including
 //!     merged Field+Widget dictionaries).
 //!   - [`Border::read`] reads an annotation's border (`/BS`, legacy `/Border`, `/BE`) and nothing
@@ -164,7 +166,7 @@
 //! let TypedAnnot::TextMarkup(hl) = annots[1].typed() else { unreachable!() };
 //! assert_eq!(hl.kind, TextMarkupKind::Highlight);
 //! assert_eq!(hl.quad_points.len(), 1);
-//! assert_eq!(annots[1].markup().unwrap().author.as_deref(), Some("Reviewer"));
+//! assert_eq!(annots[1].author(), Some("Reviewer"));
 //! ```
 
 #[cfg(doctest)]
@@ -205,9 +207,13 @@ mod tests_apply;
 #[cfg(test)]
 mod tests_border;
 #[cfg(test)]
+mod tests_reading;
+#[cfg(test)]
 mod tests_setters;
 
-pub use annot::{Annot, MarkupInfo, TabOrder, page_annots, page_annots_with, page_tabs};
+pub use annot::{
+    Annot, AnnotState, MarkupInfo, TabOrder, page_annots, page_annots_with, page_tabs,
+};
 pub use ap::{
     AppearanceEntry, AppearanceMode, Appearances, placement_matrix, stream_placement_matrix,
 };

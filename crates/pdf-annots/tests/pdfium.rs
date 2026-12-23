@@ -159,11 +159,7 @@ fn annots_answer(bytes: &[u8]) -> String {
         if let Some(c) = a.contents().filter(|s| !s.is_empty()) {
             words.extend(["contents".into(), esc(c.as_bytes())]);
         }
-        if let Some(t) = a
-            .markup()
-            .and_then(|m| m.author.as_deref())
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(t) = a.author().filter(|s| !s.is_empty()) {
             words.extend(["author".into(), esc(t.as_bytes())]);
         }
         if let Some(nm) = a.name().filter(|s| !s.is_empty()) {

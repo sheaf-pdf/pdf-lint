@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use pdf_objects::ObjectId;
 use pdf_objects::fault::{Place, Sink};
 
-use crate::annot::Annot;
+use crate::annot::{Annot, AnnotState};
 use crate::fault::Fault;
 use crate::limits::REPLY_DEPTH;
 use crate::subtypes::TypedAnnot;
@@ -105,6 +105,10 @@ pub struct AnnotThread {
 /// Groups a page's parsed [`Annot`]s into reply threads by `/IRT` and computes
 /// each root annotation's effective [`MarkedState`] and [`ReviewState`].
 ///
+/// A state is taken from a `/Text` annotation alone, as ISO 32000-2
+/// (§12.5.6.4) has it: a reply of another subtype that has one
+/// ([`Annot::state`]) is a reply.
+///
 /// Cycles, chains past [`REPLY_DEPTH`] hops, or dangling `/IRT` targets
 /// report [`Fault::InvalidReplyChain`] to `sink` and treat the affected
 /// annotation as a standalone root.
@@ -173,13 +177,8 @@ pub fn resolve_threads<S: Sink<Fault> + ?Sized>(
             thread_pos.insert(idx, pos);
             let mut marked = MarkedState::Unmarked;
             let mut review = ReviewState::None;
-            if let TypedAnnot::Text(t) = annot.typed() {
-                apply_state(
-                    t.state_model.as_deref(),
-                    t.state.as_deref(),
-                    &mut marked,
-                    &mut review,
-                );
+            if let Some(set) = state_set(annot) {
+                apply_state(set, &mut marked, &mut review);
             }
             threads.push(AnnotThread {
                 root_index: idx,
@@ -201,15 +200,8 @@ pub fn resolve_threads<S: Sink<Fault> + ?Sized>(
             continue;
         };
         let thread = &mut threads[pos];
-        if let TypedAnnot::Text(t) = annot.typed()
-            && (t.state_model.is_some() || t.state.is_some())
-        {
-            apply_state(
-                t.state_model.as_deref(),
-                t.state.as_deref(),
-                &mut thread.marked,
-                &mut thread.review,
-            );
+        if let Some(set) = state_set(annot) {
+            apply_state(set, &mut thread.marked, &mut thread.review);
             continue;
         }
         let kind = annot.markup().map_or(ReplyKind::Reply, |m| m.reply_kind);
@@ -222,16 +214,20 @@ pub fn resolve_threads<S: Sink<Fault> + ?Sized>(
     threads
 }
 
-fn apply_state(
-    model: Option<&str>,
-    state: Option<&str>,
-    marked: &mut MarkedState,
-    review: &mut ReviewState,
-) {
-    let Some(state) = state else {
+/// The state `annot` sets on its thread: a `/Text` annotation's alone, the
+/// one subtype that may have a `/State` (ISO 32000-2 §12.5.6.4 Table 175).
+fn state_set<'a>(annot: &'a Annot<'_>) -> Option<&'a AnnotState> {
+    match annot.typed() {
+        TypedAnnot::Text(_) => annot.state(),
+        _ => None,
+    }
+}
+
+fn apply_state(set: &AnnotState, marked: &mut MarkedState, review: &mut ReviewState) {
+    let Some(state) = set.state.as_deref() else {
         return;
     };
-    match model {
+    match set.model.as_deref() {
         Some("Marked") => match state {
             "Marked" => *marked = MarkedState::Marked,
             "Unmarked" => *marked = MarkedState::Unmarked,
