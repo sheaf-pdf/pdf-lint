@@ -2709,6 +2709,30 @@ impl LayoutFont for Only {
     }
 }
 
+/// The clusters a value is measured by are Unicode's (Unicode Standard Annex
+/// #29), each at its byte offset, whether or not anything in it may join.
+#[test]
+fn a_values_clusters_are_its_grapheme_clusters() {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let low: String = ('\0'..'\u{300}').filter(|&ch| ch != '\r').collect();
+    for text in [
+        "",
+        "a b\nc",
+        "Ren\u{E9} \u{2AF}",
+        "a\r\nb",
+        "\u{E9}\r\n\r",
+        "e\u{300}\u{E9}",
+        "\u{AE}\u{200D}\u{AE}",
+        "\u{D55C}\u{1112}\u{1161}",
+        &low,
+    ] {
+        let ours: Vec<_> = super::text::clusters(text).collect();
+        let theirs: Vec<_> = text.grapheme_indices(true).collect();
+        assert_eq!(ours, theirs, "{text:?}");
+    }
+}
+
 /// A cluster is drawn composed where a font has it so, else as given where
 /// it has that: so `e` and a combining acute are Helvetica's `é`, text
 /// already composed draws as it is, and a font that has a character's given

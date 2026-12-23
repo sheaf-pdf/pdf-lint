@@ -690,14 +690,15 @@ fn is_break(ch: char) -> bool {
 }
 
 /// Each extended grapheme cluster of `text` (Unicode Standard Annex #29),
-/// with its byte offset: a byte at a time where it's ASCII but `\r`, each
-/// byte a cluster of its own, as `pdf_gfx::layout_text` lays such text out
-/// a character at a time.
-fn clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let ascii = text.is_ascii() && !text.contains('\r');
-    let bytes = ascii.then(|| (0..text.len()).map(move |at| (at, &text[at..=at])));
-    let graphemes = (!ascii).then(|| text.grapheme_indices(true));
-    bytes
+/// with its byte offset: a character at a time where it has no `\r` and
+/// none from U+0300, the first combining mark, on, each character a cluster
+/// of its own, as `pdf_gfx::layout_text` lays such text out.
+pub(super) fn clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let apart = text.chars().all(|ch| ch < '\u{300}' && ch != '\r');
+    let characters = apart
+        .then(|| (text.char_indices()).map(move |(at, ch)| (at, &text[at..at + ch.len_utf8()])));
+    let graphemes = (!apart).then(|| text.grapheme_indices(true));
+    characters
         .into_iter()
         .flatten()
         .chain(graphemes.into_iter().flatten())
