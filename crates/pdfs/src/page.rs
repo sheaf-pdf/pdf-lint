@@ -434,7 +434,8 @@ pub fn geom<'o, O: Resolve<'o> + Copy>(
 }
 
 /// Reads `page`'s `/Annots` array under `rules`, within `budget`, without
-/// collecting non-fatal faults.
+/// collecting non-fatal faults. One annotation that doesn't read fails it:
+/// [`annots_each`](fn@annots_each) gives the others.
 ///
 /// # Errors
 ///
@@ -470,6 +471,35 @@ where
         return Ok(Vec::new());
     };
     Ok(pdf_annots::page_annots_with(
+        objects, dict, page.id, rules, budget, sink,
+    )?)
+}
+
+/// [`annots_with`](fn@annots_with), but reading on past an annotation that
+/// doesn't read, which is a [`pdf_annots::UnreadAnnot`] in its place
+/// ([`pdf_annots::page_annots_each`]): a page with one whose action chain is
+/// past a cap, say, gives the others.
+///
+/// # Errors
+///
+/// [`Error::Annots`] for what's no annotation's own: `/Annots` itself doesn't
+/// read, an object doesn't for a password or the byte source, or `budget` runs
+/// out.
+pub fn annots_each<'o, O, K>(
+    objects: O,
+    page: &pages::Page<'o>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut K,
+) -> Result<Vec<Result<pdf_annots::Annot<'o>, pdf_annots::UnreadAnnot>>, Error>
+where
+    O: Resolve<'o>,
+    K: Sink<pdf_annots::Fault> + ?Sized,
+{
+    let Some(dict) = page.dict else {
+        return Ok(Vec::new());
+    };
+    Ok(pdf_annots::page_annots_each(
         objects, dict, page.id, rules, budget, sink,
     )?)
 }

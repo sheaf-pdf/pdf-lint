@@ -1107,7 +1107,9 @@ impl<'a, S: ByteSource> Page<'a, S> {
     }
 
     /// Reads the page's `/Annots` array under the file's rules, within a
-    /// budget of its bounds, without collecting non-fatal faults.
+    /// budget of its bounds, without collecting non-fatal faults. One
+    /// annotation that doesn't read fails it: [`Page::annots_each`] gives the
+    /// others.
     ///
     /// # Errors
     ///
@@ -1128,6 +1130,23 @@ impl<'a, S: ByteSource> Page<'a, S> {
     ) -> Result<Vec<pdf_annots::Annot<'a>>, Error> {
         let pdf = self.pdf;
         page::annots_with(&pdf.reading, self.page, pdf.rules, &mut pdf.budget(), sink)
+    }
+
+    /// [`Page::annots_with`], but reading on past an annotation that doesn't
+    /// read, which is in its place as a
+    /// [`pdf_annots::UnreadAnnot`]: its slot in `/Annots`, its object, and why
+    /// ([`page::annots_each`](fn@page::annots_each)). `&mut ()` collects no
+    /// faults.
+    ///
+    /// # Errors
+    ///
+    /// As [`page::annots_each`](fn@page::annots_each) fails.
+    pub fn annots_each<K: Sink<pdf_annots::Fault> + ?Sized>(
+        &self,
+        sink: &mut K,
+    ) -> Result<Vec<Result<pdf_annots::Annot<'a>, pdf_annots::UnreadAnnot>>, Error> {
+        let pdf = self.pdf;
+        page::annots_each(&pdf.reading, self.page, pdf.rules, &mut pdf.budget(), sink)
     }
 
     /// Plans flattening of eligible annotations on this page according to

@@ -206,6 +206,11 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
                 .map(|a| a.len())
                 .map_err(words);
             assert_eq!(annots, annots_with, "annots fault sink invariance");
+            let each = page.annots_each(&mut ()).map_err(words);
+            if annots.is_ok() {
+                let read = each.map(|each| each.iter().filter(|annot| annot.is_ok()).count());
+                assert_eq!(read, annots, "each annotation of a page that reads");
+            }
             let _ = page.plan_flatten(pdf_annots::FlattenOpts::DEFAULT);
             let opts = pdf_annots::FlattenOpts::DEFAULT.with_redactions(true);
             let _ = page.plan_flatten(opts.with_artifact(true));
@@ -362,9 +367,10 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// catalog, document information dictionary, claims, page tree, each page's
 /// content joined within its bounds and its operations walked, its fonts and
 /// its text, which fails only as its content does, its linearization's
-/// verdict, which holds and is judged whole only where it's linearized, and
-/// its form's fields, counted, each of its widgets' places on a page it has. With faults kept, every answer the same as with
-/// none looked for, which finds none; and under small bounds, the same
+/// verdict, which holds and is judged whole only where it's linearized, its
+/// own scripts and their text, and its form's fields, counted, each of its
+/// widgets' places on a page it has. With faults kept, every answer the same
+/// as with none looked for, which finds none; and under small bounds, the same
 /// promises. Its file edited, a page added to its page tree's root and a
 /// `/FreeText` to a page whose font the form's default resources are to hold,
 /// and saved whole: the annotation added or refused, and where it's added, the

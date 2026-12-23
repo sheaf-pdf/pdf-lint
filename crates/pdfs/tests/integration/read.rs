@@ -1316,3 +1316,54 @@ fn destinations_and_actions_that_dont_read_are_pdf_semantics_errors() {
     }
     assert!(refusals > 0);
 }
+
+/// A page with an annotation whose action chain is past the cap fails its
+/// annotations' read, and gives the others by `annots_each`, that one said in
+/// its place.
+#[test]
+fn a_pages_annotations_are_each_read_past_one_that_isnt() {
+    use pdfs::annots::{Cap, Error as Unread};
+
+    let act = |next: Option<u32>| {
+        let mut act = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
+        if let Some(next) = next {
+            act.set("Next", r(next));
+        }
+        act
+    };
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(9),
+            Object::from(9),
+        ]
+    };
+    let of = |subtype| dict! { "Subtype" => Object::name(subtype), "Rect" => rect() };
+    let mut link = of("Link");
+    link.set("A", r(20));
+    let mut more = vec![
+        (10, Body::from(of("Square"))),
+        (11, Body::from(link)),
+        (12, Body::from(of("Circle"))),
+    ];
+    let last = 20 + pdfs::pdf_semantics::ACTION_CHAIN as u32;
+    more.extend((20..=last).map(|n| (n, Body::from(act((n < last).then_some(n + 1))))));
+    let page = dict! { "Annots" => vec![r(10), r(11), r(12)] };
+    let file = file_of("1.7", &[page], &more, catalog());
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let pages = pdf.pages().unwrap();
+    let page = pages.iter().next().unwrap();
+
+    let past = Unread::Limit(Cap::ActionChain);
+    assert!(matches!(page.annots(), Err(Error::Annots(error)) if error == past));
+    let each = page.annots_each(&mut ()).unwrap();
+    let said: Vec<_> = (each.iter())
+        .map(|annot| match annot {
+            Ok(annot) => Ok(annot.index()),
+            Err(unread) => Err((unread.index, unread.id, unread.error.clone())),
+        })
+        .collect();
+    let id = Some(ObjectId::new(11, 0));
+    assert_eq!(said, [Ok(Some(0)), Err((1, id, past)), Ok(Some(2))]);
+}
