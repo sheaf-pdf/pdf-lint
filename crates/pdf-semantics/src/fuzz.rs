@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Bounds;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
@@ -1022,15 +1022,38 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o
     let pages_pair = both_tables(objects, catalog);
     for (idx, rules) in [Rules::Iso, Rules::Pdfium].into_iter().enumerate() {
         let mut kept = Kept::default();
-        let oa = action::open_action(objects, catalog, rules, &mut kept);
-        assert_eq!(action::open_action(objects, catalog, rules, &mut ()), oa);
+        let oa = action::open_action(objects, catalog, rules, &mut Budget::default(), &mut kept);
         assert_eq!(
-            action::open_action(objects, catalog, rules, &mut Unwanted),
+            action::open_action(objects, catalog, rules, &mut Budget::default(), &mut ()),
             oa
         );
-        let aa = action::read_additional(objects, catalog, None, rules, &mut kept);
         assert_eq!(
-            action::read_additional(objects, catalog, None, rules, &mut ()),
+            action::open_action(
+                objects,
+                catalog,
+                rules,
+                &mut Budget::default(),
+                &mut Unwanted
+            ),
+            oa
+        );
+        let aa = action::read_additional(
+            objects,
+            catalog,
+            None,
+            rules,
+            &mut Budget::default(),
+            &mut kept,
+        );
+        assert_eq!(
+            action::read_additional(
+                objects,
+                catalog,
+                None,
+                rules,
+                &mut Budget::default(),
+                &mut ()
+            ),
             aa
         );
         if let Ok(table) = &pages_pair[idx] {
@@ -1224,18 +1247,57 @@ pub fn scripts<'o, R: Resolve<'o> + Streams + Copy>(
         for (holder, within) in [(catalog, None)].into_iter().chain(fields) {
             out.extend(TRIGGERS.map(|trigger| {
                 let mut kept = Kept::default();
-                let run = script::triggered(objects, holder, within, trigger, rules, &mut kept);
-                let again = script::triggered(objects, holder, within, trigger, rules, &mut ());
+                let run = script::triggered(
+                    objects,
+                    holder,
+                    within,
+                    trigger,
+                    rules,
+                    &mut bounds.budget(),
+                    &mut kept,
+                );
+                let again = script::triggered(
+                    objects,
+                    holder,
+                    within,
+                    trigger,
+                    rules,
+                    &mut bounds.budget(),
+                    &mut (),
+                );
                 assert_eq!(again, run);
-                let again =
-                    script::triggered(objects, holder, within, trigger, rules, &mut Unwanted);
+                let again = script::triggered(
+                    objects,
+                    holder,
+                    within,
+                    trigger,
+                    rules,
+                    &mut bounds.budget(),
+                    &mut Unwanted,
+                );
                 assert_eq!(again, run);
                 let actions = match trigger {
                     Trigger::Activate => (holder.get(b"A"))
-                        .map(|a| action::read_chain(objects, a, within, rules, &mut ()))
+                        .map(|a| {
+                            action::read_chain(
+                                objects,
+                                a,
+                                within,
+                                rules,
+                                &mut bounds.budget(),
+                                &mut (),
+                            )
+                        })
                         .transpose(),
-                    _ => action::read_additional(objects, holder, within, rules, &mut ())
-                        .map(|aa| aa.map(|aa| aa.calculate)),
+                    _ => action::read_additional(
+                        objects,
+                        holder,
+                        within,
+                        rules,
+                        &mut bounds.budget(),
+                        &mut (),
+                    )
+                    .map(|aa| aa.map(|aa| aa.calculate)),
                 };
                 if let (Ok(run), Ok(actions)) = (&run, actions) {
                     let scripts =

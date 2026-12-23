@@ -842,9 +842,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Vec<pdf_semantics::action::Action>, Error> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        let chain = pdf_semantics::action::read_chain(r, raw, within, self.rules, &mut fwd)?;
-        self.charge(chain.len(), size_of::<pdf_semantics::action::Action>())?;
-        Ok(chain)
+        let (rules, budget) = (self.rules, &mut *self.budget);
+        Ok(pdf_semantics::action::read_chain(
+            r, raw, within, rules, budget, &mut fwd,
+        )?)
     }
 
     pub(crate) fn additional_actions(
@@ -854,12 +855,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Option<pdf_semantics::action::AdditionalActions>, Error> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        let actions =
-            pdf_semantics::action::read_additional(r, dict, within, self.rules, &mut fwd)?;
-        if actions.is_some() {
-            self.charge(1, size_of::<pdf_semantics::action::AdditionalActions>())?;
-        }
-        Ok(actions)
+        let (rules, budget) = (self.rules, &mut *self.budget);
+        Ok(pdf_semantics::action::read_additional(
+            r, dict, within, rules, budget, &mut fwd,
+        )?)
     }
 
     /// `raw`, a value in the object `within`, as a file specification

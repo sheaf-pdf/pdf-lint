@@ -229,14 +229,16 @@ pub fn dests<S: ByteSource, K: Sink<Fault> + ?Sized>(
 /// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
 /// the catalog doesn't read for the reader's own reason, or
 /// [`Error::Semantics`] if `/OpenAction` exceeds pdf-semantics'
-/// `ACTION_CHAIN` or an object of it doesn't read for such a reason.
+/// `ACTION_CHAIN` or `budget`, or an object of it doesn't read for such a
+/// reason.
 pub fn open_action<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Option<OpenAction>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(action::open_action(reading, root, rules, sink)?)
+    Ok(action::open_action(reading, root, rules, budget, sink)?)
 }
 
 /// Reads standard Dublin Core, XMP Basic, Adobe PDF, and conformance metadata

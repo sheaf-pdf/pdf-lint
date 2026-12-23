@@ -221,7 +221,8 @@ fn annotations_that_dont_read_spend_the_calls_work() {
         )
         .map(|read| read.len())
     };
-    let each = 20 * pdf_semantics::ACTION_CHAIN as u64;
+    // Beside the chain's actions, the one past the cap among them.
+    let each = 21 * pdf_semantics::ACTION_CHAIN as u64 + 1;
     assert_eq!(read(10 + 10 * each), Ok(10));
     assert!(matches!(read(9 + 10 * each), Err(Error::Budget(_))));
 }

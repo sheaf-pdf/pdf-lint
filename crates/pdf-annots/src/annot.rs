@@ -498,9 +498,10 @@ pub struct UnreadAnnot {
     pub error: Error,
 }
 
-/// The work an annotation that didn't read is charged: the actions of the
-/// longest chain its `/A` and each entry of its `/AA` may have, as what was
-/// read of it before it failed is kept, and so charged, nowhere.
+/// The work an annotation that didn't read is charged, beside what its action
+/// chains were as they were read: as many units as the longest its `/A` and
+/// each entry of its `/AA` may have, as not all that was read of it before it
+/// failed is charged.
 const UNREAD_WORK: u64 = 20 * pdf_semantics::ACTION_CHAIN as u64;
 
 /// Reads each dictionary annotation in `page_dict`'s `/Annots` array as

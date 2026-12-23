@@ -391,7 +391,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::action::OpenAction>, Error> {
-        file::open_action(&self.reading, self.rules, sink)
+        file::open_action(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads standard Dublin Core, XMP Basic, Adobe PDF, and conformance

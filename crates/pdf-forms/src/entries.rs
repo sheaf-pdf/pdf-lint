@@ -164,8 +164,9 @@ impl<'o> Form<'o> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Budget`] where the fields gone through, a unit of
-    /// work each, or what's kept are past what's left of `budget`,
+    /// Returns [`Error::Budget`] where the fields and the actions gone
+    /// through, a unit of work each, or what's kept of the actions are past
+    /// what's left of `budget`,
     /// [`Error::Limit`] where an action's `/Next` chain is past
     /// [`ACTION_CHAIN`](pdf_semantics::ACTION_CHAIN), or
     /// [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
@@ -188,12 +189,9 @@ impl<'o> Form<'o> {
         };
         let objects: &dyn Resolve<'o> = &reader.objects;
         let mut sink = map_sink(&mut *reader.sink, |at, fault| Some((at, of_action(fault))));
-        let read = action::read_additional(objects, dict, id, rules, &mut sink);
-        let actions = read.map_err(pdf_annots::Error::from)?;
-        if actions.is_some() {
-            (reader.budget).charge_memory(size_of::<AdditionalActions>())?;
-        }
-        Ok(actions)
+        let budget = &mut *reader.budget;
+        let read = action::read_additional(objects, dict, id, rules, budget, &mut sink);
+        Ok(read.map_err(pdf_annots::Error::from)?)
     }
 
     /// The scripts `trigger` runs of the field at `index` in
@@ -242,10 +240,9 @@ impl<'o> Form<'o> {
         };
         let objects: &dyn Resolve<'o> = &reader.objects;
         let mut sink = map_sink(&mut *reader.sink, |at, fault| Some((at, of_action(fault))));
-        let read = script::triggered(objects, dict, id, trigger, rules, &mut sink);
-        let scripts = read.map_err(pdf_annots::Error::from)?;
-        (reader.budget).charge_memory(scripts.len().saturating_mul(size_of::<Script<'_>>()))?;
-        Ok(scripts)
+        let budget = &mut *reader.budget;
+        let read = script::triggered(objects, dict, id, trigger, rules, budget, &mut sink);
+        Ok(read.map_err(pdf_annots::Error::from)?)
     }
 
     /// The dictionary whose `/AA` the field at `index` goes by, with its

@@ -16,6 +16,7 @@ use pdfs::pdf_crypt::{Encoded, Password, Protection, Refused};
 use pdfs::pdf_filters::Backend;
 use pdfs::pdf_linearize::family;
 use pdfs::pdf_objects::fault::Place;
+use pdfs::pdf_objects::limits::Budget;
 use pdfs::pdf_objects::object::Stream;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Bounds, Dict, Object, ObjectId, Why, dict};
@@ -1219,8 +1220,16 @@ fn a_documents_scripts_are_found_and_their_text_read_when_asked_for() {
     let reading = pdf.reading();
     let root = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
     let root = root.unwrap().unwrap();
-    let saved =
-        script::triggered(reading, root, None, Trigger::WillSave, pdf.rules(), &mut ()).unwrap();
+    let saved = script::triggered(
+        reading,
+        root,
+        None,
+        Trigger::WillSave,
+        pdf.rules(),
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
     assert_eq!(saved, [scripts[0].script]);
     assert!(matches!(told[..], [(_, Fault::Damaged { id })] if id == ObjectId::new(12, 0)));
 

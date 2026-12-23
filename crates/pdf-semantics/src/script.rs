@@ -30,11 +30,12 @@
 //! let streams = |_: ObjectId, _: usize| Ok::<_, Unreadable>(b"AFNumber_Format(2)".to_vec());
 //! let file = WithStreams::new(&objects, streams);
 //!
-//! let found = script::triggered(&file, &field, None, Trigger::Format, Rules::Iso, &mut ()).unwrap();
+//! let budget = &mut Budget::default();
+//! let found = script::triggered(&file, &field, None, Trigger::Format, Rules::Iso, budget, &mut ()).unwrap();
 //! assert_eq!(found[0].id(), Some(ObjectId::new(4, 0)));
-//! let text = found[0].text(&file, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
+//! let text = found[0].text(&file, Rules::Iso, budget, &mut ()).unwrap();
 //! assert_eq!(text.as_deref(), Some("AFNumber_Format(2)"));
-//! let none = script::triggered(&file, &field, None, Trigger::Keystroke, Rules::Iso, &mut ());
+//! let none = script::triggered(&file, &field, None, Trigger::Keystroke, Rules::Iso, budget, &mut ());
 //! assert!(none.unwrap().is_empty());
 //! ```
 
@@ -121,7 +122,8 @@ impl Script<'_> {
     /// # Errors
     ///
     /// [`Error::Unreadable`] for one past `budget`'s `stream_bytes`
-    /// ([`Why::Limit`]), and for a stream that doesn't read for the reader's
+    /// ([`Why::Limit`]), its [`Unreadable::id`] `0 0`, which is no object's,
+    /// where [`id`](Self::id) is none, and for a stream that doesn't read for the reader's
     /// own reason; [`Error::Budget`] past what's left of `budget`'s memory, or
     /// where the work of a decode that failed is past what's left of its work.
     pub fn text<R: Streams, S: Sink<Fault> + ?Sized>(
@@ -134,11 +136,12 @@ impl Script<'_> {
         match self.held {
             Held::String(bytes) => {
                 if bytes.len() > budget.stream_limit() {
-                    let (id, cap) = (
-                        self.id.unwrap_or(ObjectId::new(0, 0)),
-                        budget.stream_bytes(),
-                    );
-                    let message = format!("a script in {id} R is past {cap} bytes");
+                    let cap = budget.stream_bytes();
+                    let message = match self.id {
+                        Some(id) => format!("a script in {id} R is past {cap} bytes"),
+                        None => format!("a script is past {cap} bytes"),
+                    };
+                    let id = self.id.unwrap_or(ObjectId::new(0, 0));
                     let past = Unreadable::new(id, Why::Limit, message);
                     return Err(Refused::past(budget, id, Some(past)).into());
                 }
@@ -284,12 +287,14 @@ impl From<Refused> for Error {
 /// ([`Fault::ActionInvalid`], [`Fault::ActionWrongType`]).
 ///
 /// Nothing is decoded, and of the chain's other actions only the type is
-/// read.
+/// read. The chain costs the work [`action::read_chain`] has it cost, whatever
+/// its actions' types, and each script given its size in memory.
 ///
 /// # Errors
 ///
 /// As [`action::read_chain`] fails: [`action::Error::TooLong`] past
-/// [`ACTION_CHAIN`](crate::ACTION_CHAIN) actions, whatever their type, and
+/// [`ACTION_CHAIN`](crate::ACTION_CHAIN) actions, whatever their type,
+/// [`action::Error::Budget`] past what's left of `budget`, and
 /// [`action::Error::Unreadable`] for an object that doesn't read for the
 /// reader's own reason, a script a password would open among them.
 pub fn triggered<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
@@ -298,6 +303,7 @@ pub fn triggered<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     trigger: Trigger,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<Script<'o>>, action::Error> {
     let mut w = Walk {
@@ -316,18 +322,31 @@ pub fn triggered<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some(root) = from.get(trigger.key().as_bytes()) else {
         return Ok(out);
     };
-    walk_chain(&mut w, root, within, &Caps::DEFAULT, |w, action, id| {
-        match name_entry(w, action, id, "S")? {
-            Some(b"JavaScript") => out.extend(of_action(w, action, id)?),
-            Some(_) => {}
-            None => {
-                w.say(id, None, Fault::ActionInvalid);
-                // By PDFium's rules it's an action of no type, and counts.
-                return Ok(w.rules == Rules::Pdfium);
+    let caps = &Caps::DEFAULT;
+    walk_chain(
+        &mut w,
+        root,
+        within,
+        caps,
+        budget,
+        |w, budget, action, id| {
+            match name_entry(w, action, id, "S")? {
+                Some(b"JavaScript") => {
+                    if let Some(script) = of_action(w, action, id)? {
+                        budget.charge_memory(size_of::<Script<'_>>())?;
+                        out.push(script);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    w.say(id, None, Fault::ActionInvalid);
+                    // By PDFium's rules it's an action of no type, and counts.
+                    return Ok(w.rules == Rules::Pdfium);
+                }
             }
-        }
-        Ok(true)
-    })?;
+            Ok(true)
+        },
+    )?;
     Ok(out)
 }
 
@@ -516,6 +535,7 @@ mod tests {
             None,
             Trigger::Activate,
             Rules::Iso,
+            &mut Budget::default(),
             &mut (),
         );
         let [script] = read.unwrap()[..] else {
@@ -666,7 +686,16 @@ mod tests {
         let holder = dict! { "A" => runs(Object::text("A")), "AA" => id(2) };
         for (trigger, key) in AA.into_iter().chain([(Trigger::Activate, "A")]) {
             for rules in [Rules::Iso, Rules::Pdfium] {
-                let read = triggered(&objects, &holder, None, trigger, rules, &mut ()).unwrap();
+                let read = triggered(
+                    &objects,
+                    &holder,
+                    None,
+                    trigger,
+                    rules,
+                    &mut Budget::default(),
+                    &mut (),
+                )
+                .unwrap();
                 assert_eq!(read.len(), 1, "{trigger:?}");
                 let within = (trigger != Trigger::Activate).then_some(id(2));
                 assert_eq!(read[0].id(), within, "{trigger:?}");
@@ -683,7 +712,14 @@ mod tests {
             additional.set(key, uri);
         }
         let holder = dict! { "AA" => additional };
-        let read = read_additional(&objects, &holder, None, Rules::Iso, &mut ());
+        let read = read_additional(
+            &objects,
+            &holder,
+            None,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        );
         let aa = read.unwrap().unwrap();
         let fields = [
             aa.enter,
@@ -716,7 +752,15 @@ mod tests {
 
         let bare = dict! {};
         for trigger in [Trigger::Activate, Trigger::Format] {
-            let read = triggered(&objects, &bare, None, trigger, Rules::Iso, &mut ());
+            let read = triggered(
+                &objects,
+                &bare,
+                None,
+                trigger,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut (),
+            );
             assert_eq!(read, Ok(Vec::new()));
         }
 
@@ -726,9 +770,17 @@ mod tests {
         ]);
         let holder = dict! { "A" => runs(id(3)) };
         let read = |rules| {
-            triggered(&objects, &holder, None, Trigger::Activate, rules, &mut ())
-                .unwrap()
-                .len()
+            triggered(
+                &objects,
+                &holder,
+                None,
+                Trigger::Activate,
+                rules,
+                &mut Budget::default(),
+                &mut (),
+            )
+            .unwrap()
+            .len()
         };
         assert_eq!((read(Rules::Iso), read(Rules::Pdfium)), (1, 0));
     }
@@ -758,7 +810,16 @@ mod tests {
         let holder = dict! { "A" => id(2) };
         for rules in [Rules::Iso, Rules::Pdfium] {
             let mut told = Vec::new();
-            let read = triggered(file, &holder, None, Trigger::Activate, rules, &mut told).unwrap();
+            let read = triggered(
+                file,
+                &holder,
+                None,
+                Trigger::Activate,
+                rules,
+                &mut Budget::default(),
+                &mut told,
+            )
+            .unwrap();
             let ids: Vec<_> = read.iter().map(Script::id).collect();
             assert_eq!(ids, [Some(id(2)), Some(id(9)), Some(id(5))]);
             assert_eq!(kinds(&told), [Fault::ActionInvalid], "the loop is told");
@@ -786,9 +847,17 @@ mod tests {
                 None,
                 Trigger::Activate,
                 Rules::Iso,
+                &mut Budget::default(),
                 &mut (),
             );
-            let chain = read_chain(&objects, &Object::from(id(1)), None, Rules::Iso, &mut ());
+            let chain = read_chain(
+                &objects,
+                &Object::from(id(1)),
+                None,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut (),
+            );
             if ends {
                 assert_eq!(read, Err(action::Error::TooLong));
                 assert_eq!(chain, Err(action::Error::TooLong));
@@ -825,12 +894,20 @@ mod tests {
                     Some(id(8)),
                     Trigger::Keystroke,
                     rules,
+                    &mut Budget::default(),
                     &mut told,
                 );
                 assert_eq!(read, Ok(Vec::new()));
                 assert_eq!(told, [(Place::new(Some(id(8)), None), fault)]);
                 let mut again = Vec::new();
-                let read = read_additional(&objects, &holder, Some(id(8)), rules, &mut again);
+                let read = read_additional(
+                    &objects,
+                    &holder,
+                    Some(id(8)),
+                    rules,
+                    &mut Budget::default(),
+                    &mut again,
+                );
                 let keystroke = read.unwrap().unwrap().keystroke;
                 assert_eq!(
                     keystroke,
@@ -850,6 +927,7 @@ mod tests {
             None,
             Trigger::Activate,
             Rules::Iso,
+            &mut Budget::default(),
             &mut (),
         );
         let Err(action::Error::Unreadable(locked)) = read else {
@@ -859,8 +937,9 @@ mod tests {
     }
 
     /// The document's scripts come in the tree's order, a name listed twice
-    /// with both of its scripts and Adobe's version check among them; a value that's no JavaScript action, or one with no script, is
-    /// told and left out; `/Next` isn't followed.
+    /// with both of its scripts and Adobe's version check among them; a value
+    /// that's no JavaScript action, or one with no script, is told and left
+    /// out; `/Next` isn't followed.
     #[test]
     fn the_documents_scripts_are_the_trees_in_its_order() {
         let mut chained = runs(Object::text("c"));

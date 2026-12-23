@@ -240,6 +240,8 @@ impl Error {
             | Error::Annots(pdf_annots::Error::Budget(spent))
             | Error::Semantics(
                 pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Budget(spent))
+                | pdf_semantics::Error::Action(pdf_semantics::action::Error::Budget(spent))
+                | pdf_semantics::Error::Outlines(outlines::Error::Budget(spent))
                 | pdf_semantics::Error::Script(pdf_semantics::script::Error::Budget(spent))
                 | pdf_semantics::Error::Budget(spent),
             )
@@ -706,6 +708,11 @@ mod tests {
                 "dests",
                 Error::from(pdf_semantics::dest::Error::Budget(spent)),
             ),
+            (
+                "actions",
+                Error::from(pdf_semantics::action::Error::Budget(spent)),
+            ),
+            ("outlines", Error::from(outlines::Error::Budget(spent))),
             (
                 "scripts",
                 Error::from(pdf_semantics::script::Error::Budget(spent)),

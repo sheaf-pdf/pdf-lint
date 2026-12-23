@@ -509,8 +509,8 @@ fn a_widgets_events_are_not_inherited() {
     assert!(keystroke("top.own").is_empty());
 }
 
-/// Each field gone through is a unit of work, what's kept memory, and a chain
-/// of too many actions is this crate's limit.
+/// Each field and action gone through is a unit of work, what's kept memory,
+/// and a chain of too many actions is this crate's limit.
 #[test]
 fn a_fields_actions_are_within_the_budget_and_the_cap() {
     let mut objects = file(&[
@@ -543,20 +543,68 @@ fn a_fields_actions_are_within_the_budget_and_the_cap() {
             read.map(|acts| acts.unwrap().calculate.len()),
         ]
     };
-    let two = Bounds::DEFAULT.with_work(2);
-    assert_eq!(of(two, index), [Ok(1), Ok(1)]);
-    for spent in of(two.with_work(1), index) {
+    let three = Bounds::DEFAULT.with_work(3);
+    assert_eq!(of(three, index), [Ok(1), Ok(1)]);
+    for spent in of(three.with_work(2), index) {
         assert!(matches!(
             spent,
             Err(Error::Budget(BudgetExhausted::Work { .. }))
         ));
     }
-    for spent in of(two.with_memory(1), index) {
+    for spent in of(three.with_memory(1), index) {
         assert!(matches!(
             spent,
             Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ));
     }
     let cap = Error::Limit(Cap::Annots(pdf_annots::Cap::ActionChain));
-    assert_eq!(of(two, long), [Err(cap.clone()), Err(cap)]);
+    assert_eq!(of(Bounds::DEFAULT, long), [Err(cap.clone()), Err(cap)]);
+}
+
+/// Fields that share an `/AA` whose entries all start one long chain spend
+/// the call's work and memory by each action walked and kept, though the file
+/// holds the chain once.
+#[test]
+fn a_chain_many_fields_share_runs_the_budget_out() {
+    let mut objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R 3 0 R] >> >>"),
+        (2, "<< /T (a) /FT /Tx /AA 4 0 R >>"),
+        (3, "<< /T (b) /FT /Tx /AA 4 0 R >>"),
+        (4, "<< /K 100 0 R /F 100 0 R /V 100 0 R /C 100 0 R >>"),
+    ]);
+    let end = 100 + pdf_semantics::ACTION_CHAIN as u32;
+    for number in 100..end {
+        let mut action = dict! { "S" => Object::name("JavaScript"), "JS" => Object::text("x") };
+        if number + 1 < end {
+            action.set("Next", Object::reference(number + 1));
+        }
+        objects.insert(id(number), Object::from(action));
+    }
+    let form = read(&objects, Rules::Iso);
+    let actions = 4 * pdf_semantics::ACTION_CHAIN;
+    for rules in BOTH {
+        let both = |bounds: Bounds| {
+            let mut budget = bounds.budget();
+            for index in 0..2 {
+                form.additional_actions(&objects, index, rules, &mut budget, &mut ())?;
+            }
+            Ok((budget.work_used(), budget.memory_used()))
+        };
+        // Each field a unit, and each action of its four chains.
+        let (work, memory) = both(Bounds::DEFAULT).unwrap();
+        assert_eq!(work, 2 * (1 + actions as u64));
+        assert!(memory > 2 * actions * size_of::<pdf_semantics::action::Action>());
+        for less in [
+            Bounds::DEFAULT.with_work(work - 1),
+            Bounds::DEFAULT.with_memory(memory - 1),
+        ] {
+            assert!(matches!(both(less), Err(Error::Budget(_))), "{rules:?}");
+        }
+
+        // One event's scripts, of its one chain.
+        let (mut budget, calculate) = (Budget::default(), Trigger::Calculate);
+        let found = form.scripts(&objects, 0, calculate, rules, &mut budget, &mut ());
+        assert_eq!(found.unwrap().len(), pdf_semantics::ACTION_CHAIN);
+        assert_eq!(budget.work_used(), 1 + pdf_semantics::ACTION_CHAIN as u64);
+    }
 }

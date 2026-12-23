@@ -65,6 +65,7 @@ impl From<pdf_semantics::action::Error> for Error {
     fn from(err: pdf_semantics::action::Error) -> Self {
         match err {
             pdf_semantics::action::Error::TooLong => Self::Limit(Cap::ActionChain),
+            pdf_semantics::action::Error::Budget(spent) => Self::Budget(spent),
             pdf_semantics::action::Error::Unreadable(u) => Self::Unreadable(u),
             other => Self::Semantics(other.into()),
         }

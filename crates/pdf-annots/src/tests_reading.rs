@@ -318,6 +318,41 @@ fn an_attachment_s_text_is_charged() {
     assert!(matches!(read(least - 1), Err(Error::Budget(_))));
 }
 
+/// An `/AA` that many annotations name, each of its entries one chain, is
+/// charged for each annotation by the actions walked and kept.
+#[test]
+fn an_additional_actions_chain_is_charged_for_each_annotation() {
+    let mut store = Store::default();
+    let act = || dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
+    let mut chain = store.put(act());
+    for _ in 1..pdf_semantics::ACTION_CHAIN {
+        let mut before = act();
+        before.set("Next", chain);
+        chain = store.put(before);
+    }
+    let aa = store.put(dict! { "E" => chain, "X" => chain, "D" => chain });
+    let page = dict! {
+        "Annots" => vec![Object::from(of("Widget", dict! { "AA" => aa })); 10],
+    };
+    let actions = 30 * pdf_semantics::ACTION_CHAIN;
+    for rules in BOTH {
+        let read = |bounds: Bounds| {
+            let mut budget = bounds.budget();
+            page_annots(&store.objects, &page, None, rules, &mut budget)?;
+            Ok((budget.work_used(), budget.memory_used()))
+        };
+        let (work, memory) = read(Bounds::DEFAULT).unwrap();
+        assert!(work >= actions as u64);
+        assert!(memory >= actions * size_of::<pdf_semantics::action::Action>());
+        for less in [
+            Bounds::DEFAULT.with_work(work - 1),
+            Bounds::DEFAULT.with_memory(memory - 1),
+        ] {
+            assert!(matches!(read(less), Err(Error::Budget(_))), "{rules:?}");
+        }
+    }
+}
+
 /// A widget's `/MK /I` is the number of the stream it names, through as many
 /// references as the rules follow, and none, told, where it's no stream.
 #[test]
