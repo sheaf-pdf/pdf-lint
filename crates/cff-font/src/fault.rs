@@ -290,7 +290,7 @@ pub enum Fault {
     /// after an `endchar` in its program. Placed at the first. (After a call
     /// whose subroutine's `endchar` ended the glyph, a calling program's own
     /// last operator alone is read with no fault, and other bytes are
-    /// refused: [`Refusal::AfterEndingCall`](crate::Refusal::AfterEndingCall).)
+    /// refused: [`Refusal::AfterEndingCall`].)
     #[error("bytes after a program's endchar or return")]
     AfterEnd,
     /// A program that ends without its last operator, where a subroutine
@@ -367,22 +367,22 @@ pub enum Fault {
     /// ([`Reading::Pdfium`](crate::Reading::Pdfium), whose docs say how
     /// each is read on), with the refusal every other run of the glyph
     /// gives there. A reserved operator
-    /// ([`Refusal::Reserved`](crate::Refusal::Reserved)); `random`
-    /// ([`Refusal::Random`](crate::Refusal::Random)); `index` of an
+    /// ([`Refusal::Reserved`]); `random`
+    /// ([`Refusal::Random`]); `index` of an
     /// element below the stack and `roll` of a count below 0
-    /// ([`Refusal::OutOfRange`](crate::Refusal::OutOfRange)); a `put` or
+    /// ([`Refusal::OutOfRange`]); a `put` or
     /// a `get` outside the transient array
-    /// ([`Refusal::TransientIndex`](crate::Refusal::TransientIndex)); a call
-    /// nested past ten deep ([`Refusal::TooDeep`](crate::Refusal::TooDeep));
+    /// ([`Refusal::TransientIndex`]); a call
+    /// nested past ten deep ([`Refusal::TooDeep`]);
     /// a program past 65,535 bytes
-    /// ([`Refusal::TooLong`](crate::Refusal::TooLong)); a number, an
+    /// ([`Refusal::TooLong`]); a number, an
     /// escape or a mask its program's end cuts short
-    /// ([`Refusal::Truncated`](crate::Refusal::Truncated)); bytes after a
+    /// ([`Refusal::Truncated`]); bytes after a
     /// call whose subroutine ended the glyph
-    /// ([`Refusal::AfterEndingCall`](crate::Refusal::AfterEndingCall)); and
+    /// ([`Refusal::AfterEndingCall`]); and
     /// a `seac`'s code the Standard Encoding doesn't encode, or one in a
-    /// CIDFont ([`Refusal::SeacCode`](crate::Refusal::SeacCode),
-    /// [`Refusal::SeacInCidFont`](crate::Refusal::SeacInCidFont)). Placed
+    /// CIDFont ([`Refusal::SeacCode`],
+    /// [`Refusal::SeacInCidFont`]). Placed
     /// where the refusal is.
     #[error("read past as PDFium reads it: {0}")]
     ReadPast(Refusal),
@@ -1086,7 +1086,7 @@ mod tests {
             let mut budget = crate::Budget::default();
             let set = crate::FontSet::read(&data, &mut budget, &mut faults).unwrap();
             if font {
-                set.font(0, &mut budget, &mut faults).unwrap();
+                let _ = set.font(0, &mut budget, &mut faults).unwrap();
             }
             assert_eq!(faults, expected);
             for (_, fault) in &expected {
@@ -1252,8 +1252,7 @@ mod tests {
             let mut budget = crate::Budget::default();
             let set = crate::FontSet::read(data, &mut budget, ()).unwrap();
             let mut faults = Vec::new();
-            set.font_as(0, crate::Reading::Pdfium, &mut budget, &mut faults)
-                .unwrap();
+            let _ = (set.font_as(0, crate::Reading::Pdfium, &mut budget, &mut faults)).unwrap();
             assert_eq!(faults, [(place, made)]);
             made_each[variant(&made)] = true;
         }

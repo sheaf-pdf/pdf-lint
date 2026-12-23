@@ -33,7 +33,7 @@ fn read(data: &[u8], reading: Reading) -> Read<'_> {
 /// The faults alone, of a font the reading reads.
 fn told(data: &[u8], reading: Reading) -> Vec<Fault> {
     let (font, faults) = read(data, reading);
-    font.unwrap();
+    let _ = font.unwrap();
     faults.into_iter().map(|(_, fault)| fault).collect()
 }
 
@@ -82,8 +82,7 @@ fn subset(font: &Font<'_>) -> Vec<u8> {
     let glyphs: Vec<u16> = (0..font.glyph_count() as u16).collect();
     let mut budget = Budget::default();
     let mut out = Vec::new();
-    font.subset(&glyphs, Keying::Source, &mut budget, (), &mut out)
-        .unwrap();
+    let _ = (font.subset(&glyphs, Keying::Source, &mut budget, (), &mut out)).unwrap();
     let (read, faults) = read(&out, Reading::Strict);
     assert_eq!(read.unwrap().glyph_count(), glyphs.len());
     assert_eq!(faults, []);
@@ -104,11 +103,11 @@ fn a_headers_offsize_past_4_is_refused_by_pdfiums_reading() {
         }
         .build();
         let (strict, _) = read(&built.data, Reading::Strict);
-        strict.unwrap();
+        let _ = strict.unwrap();
         let (pdfium, faults) = read(&built.data, Reading::Pdfium);
         match offset_size {
             0..=4 => {
-                pdfium.unwrap();
+                let _ = pdfium.unwrap();
             }
             _ => {
                 let place = Place::new(Structure::Header, 3);
@@ -234,7 +233,7 @@ fn a_cid_font_with_no_fdselect_is_refused_by_pdfiums_reading() {
         let (strict, faults) = read(&data, Reading::Strict);
         match font_dicts {
             1 => {
-                strict.unwrap();
+                let _ = strict.unwrap();
                 assert_eq!(faults.len(), 1);
                 assert_eq!(faults[0].1, Fault::NoFdSelect);
             }

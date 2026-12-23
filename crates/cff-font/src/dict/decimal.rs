@@ -367,6 +367,22 @@ mod tests {
         }
     }
 
+    /// A real below 1 whose digits are as many as its places after the
+    /// point is written with a 0 before the point, as one of fewer is.
+    #[test]
+    fn display_writes_a_zero_before_a_point_its_digits_follow() {
+        let written = [
+            (Decimal::new(false, 5, -1), "0.5"),
+            (Decimal::new(true, 75, -2), "-0.75"),
+            (Decimal::new(false, 125, -3), "0.125"),
+            (Decimal::new(false, 125, -4), "0.0125"),
+            (Decimal::new(false, 125, -2), "1.25"),
+        ];
+        for (decimal, text) in written {
+            assert_eq!(decimal.to_string(), text, "{decimal:?}");
+        }
+    }
+
     #[test]
     fn display_writes_the_ends_within_43_bytes() {
         let written = [

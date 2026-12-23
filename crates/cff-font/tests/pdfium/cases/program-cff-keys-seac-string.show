@@ -1,0 +1,6 @@
+program	cff-keys-seac-string
+keyed	symbolic
+widths	500
+size	1000
+origin	0 100
+codes	41 c1 c0 42

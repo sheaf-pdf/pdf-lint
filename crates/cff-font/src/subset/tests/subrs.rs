@@ -256,6 +256,56 @@ fn section_16s_tables_give_each_ranks_number() {
     }
 }
 
+/// A Subr INDEX of every count from 0 to 65,536 takes §16's bias for its
+/// count, and every subroutine of it is called by a number that's an
+/// `i16`, which a charstring writes as an integer (#5177 §3.2), and that
+/// the bias brings back to it. The subset's renumbering by the bias places
+/// each of the count's ordered subroutines at a place of its own below the
+/// count, the most called at the shortest numbers: the first 215 at one
+/// byte's, the next 2,048 at two bytes', the rest at three. Every count and
+/// every subroutine of it (2^31 of them), with overflow checks on, as the
+/// test profile has them; the counts shared out across the machine's
+/// cores.
+#[test]
+fn every_subroutine_of_every_count_is_numbered_within_its_bias() {
+    use super::super::subrs::{reorder, size};
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for thread in 0..threads {
+            scope.spawn(move || {
+                // The count whose pass last took each place, so that a place
+                // two ordered subroutines take under one count is seen
+                // without clearing.
+                let mut taken = vec![usize::MAX; 65_536];
+                for count in (thread..=65_536).step_by(threads) {
+                    let bias = crate::font::bias(count);
+                    let expected = match count {
+                        0..1_240 => 107,
+                        1_240..33_900 => 1_131,
+                        _ => 32_768,
+                    };
+                    assert_eq!(bias, expected, "{count}");
+                    for i in 0..count {
+                        let number = i as i64 - i64::from(bias);
+                        assert!(i16::try_from(number).is_ok(), "{count}: {i}");
+                        assert_eq!(usize::try_from(number + i64::from(bias)), Ok(i));
+                        let place = reorder(i, bias);
+                        assert!(place < count, "{count}: {i} at {place}");
+                        assert_ne!(taken[place], count, "{count}: {i} at a place taken");
+                        taken[place] = count;
+                        let shortest = match i {
+                            0..215 => 1,
+                            215..2_263 => 2,
+                            _ => 3,
+                        };
+                        assert_eq!(size(place as i32 - i32::from(bias)), shortest);
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Each call the closure's runs tell: its caller, its subroutine and its
 /// site, and each program's end with bytes after it.
 #[derive(Default)]
@@ -460,6 +510,35 @@ pub(super) fn shared() -> FontAt {
     ];
     let global = vec![program(&[N(-107), O(C::Callsubr), O(C::Return)])];
     cid_keyed(glyphs, (0..4).map(line).collect(), global).build()
+}
+
+/// A Private DICT whose Local Subrs no shared global subroutine calls is
+/// renumbered on its own, while those a shared one calls keep their
+/// INDEXes' numbers: [`shared`]'s global subroutine, shared by glyphs 1
+/// and 2, of Font DICTs 1 and 0, and a third Font DICT, whose glyph 3
+/// calls its local subroutine 1 alone.
+#[test]
+fn local_subrs_no_shared_global_subroutine_calls_are_renumbered_alone() {
+    let moved = [N(0), N(0), O(C::Rmoveto)];
+    let glyph = |calls: &[T]| program(&[&moved[..], calls, &[O(C::Endchar)]].concat());
+    let glyphs = vec![
+        vec![14],
+        glyph(&[N(-107), O(C::Callgsubr)]),
+        glyph(&[N(-107), O(C::Callgsubr)]),
+        glyph(&[N(-106), O(C::Callsubr)]),
+    ];
+    let global = vec![program(&[N(-107), O(C::Callsubr), O(C::Return)])];
+    let mut font = cid_keyed(glyphs, (0..4).map(line).collect(), global);
+    let cid = font.cid.as_mut().unwrap();
+    cid.font_dicts.push(cid.font_dicts[0].clone());
+    cid.fd_select = Some(crate::fixture::fd_select_0(&[0, 1, 0, 2]));
+    let built = font.build();
+    let (out, _) = held_to_source(&built.data, &[1, 2, 3], false);
+    let (subset, faults) = read(&out);
+    assert_eq!(faults, []);
+    let counts = [0, 1, 2].map(|fd| locals(&subset, fd).len());
+    assert_eq!(counts, [4, 4, 1]);
+    assert_eq!(locals(&subset, 2)[0], line(1));
 }
 
 /// The Local Subr INDEX of `font`'s Font DICT `fd`, each subroutine's
@@ -669,7 +748,7 @@ fn a_sites_memory_a_byte_short_is_refused() {
             &mut (),
         );
         let used = probe.first.unwrap();
-        closure.unwrap();
+        let _ = closure.unwrap();
         let block = FIRST * SITE;
         for limit in [used + block - 1, used + block] {
             let mut budget = Budget::new(Limits::DEFAULT.with_working(limit));
@@ -851,4 +930,91 @@ fn a_subsets_tables_are_of_the_font_dicts_its_glyphs_take() {
     assert!(more_work <= work + 62, "{more_work} units, of {work}");
     assert!(more_peak <= peak + 62 * 256, "{more_peak} bytes, of {peak}");
     assert_eq!(more_out, out, "the same subset");
+}
+
+/// The sites, their grouping and the renumbering made of them, as their
+/// `Debug`s tell them, each holding what it was charged: the sites' rows
+/// and their table, which doubles from [`FIRST`] as it grows; the
+/// grouping's tables, once the sites' table is given back. A program's
+/// end is a site once, however many runs end there: [`renumbered`]'s
+/// glyphs, all kept, call its subroutines from many places.
+#[test]
+fn the_sites_and_what_is_made_of_them_hold_what_they_were_charged() {
+    let built = renumbered();
+    let mut budget = Budget::default();
+    let (font, _) = read_with(&built.data, Caps::DEFAULT, &mut budget);
+    let gids = 0..u16::try_from(font.glyph_count()).unwrap();
+    let taken = taken(&font, gids.clone(), &mut budget).unwrap();
+    let before = budget.working_used();
+    let mut sites = Sites::new(&font, false, taken, &mut budget).unwrap();
+    let rows = budget.working_used() - before;
+    let mut summaries = Summaries::new();
+    let closure = Closure::marked::<NoOutline, _, _, _>(
+        &font,
+        gids,
+        &mut sites,
+        &mut summaries,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
+    summaries.release(&mut budget);
+    let mut table = FIRST;
+    while table < 1038 {
+        table *= 2;
+    }
+    let held = budget.working_used() - before - closure.held();
+    assert_eq!(held, rows + SITE * table);
+    assert_eq!(
+        format!("{sites:?}"),
+        format!("Sites {{ programs: 640, sites: 1038, held: {held}, .. }}")
+    );
+    let grouped = sites.group(&mut budget).unwrap();
+    let held = budget.working_used() - before - closure.held();
+    assert_eq!(
+        format!("{grouped:?}"),
+        format!("Grouped {{ programs: 640, sites: 1038, held: {held}, .. }}")
+    );
+    let kept: Vec<u16> = closure.glyphs().collect();
+    let programs = Renumbered::new(&font, &closure, grouped, &kept, &mut budget).unwrap();
+    let global = "Numbering { fd: None, source: 300, subset: 246, bias: 107, data: 984 }";
+    assert_eq!(
+        format!("{programs:?}"),
+        format!(
+            "Renumbered {{ grouped: Grouped {{ programs: 640, sites: 1038, held: {held}, .. }}, \
+             global: {global}, locals: 1, glyphs: 40, .. }}"
+        )
+    );
+}
+
+/// A program's end before bytes it leaves unread is one site however many
+/// runs reach it: here a subroutine of a `return` and an `endchar` after
+/// it, run twice, from two depths of the stack, so that its second run
+/// takes no summary of its first.
+#[test]
+fn a_programs_end_is_one_site_however_many_runs_reach_it() {
+    let calls = [N(-107), O(C::Callsubr), N(5), N(-107), O(C::Callsubr)];
+    let glyph = program(&[&calls[..], &[O(C::Endchar)]].concat());
+    let returns = program(&[O(C::Return), O(C::Endchar)]);
+    let built = name_keyed(vec![vec![14], glyph], vec![returns], vec![]).build();
+    let mut budget = Budget::default();
+    let (font, _) = read_with(&built.data, Caps::DEFAULT, &mut budget);
+    let taken = taken(&font, 0..2, &mut budget).unwrap();
+    let mut sites = Sites::new(&font, false, taken, &mut budget).unwrap();
+    let mut summaries = Summaries::new();
+    let _ = Closure::marked::<NoOutline, _, _, _>(
+        &font,
+        0..2,
+        &mut sites,
+        &mut summaries,
+        &mut budget,
+        &mut (),
+    )
+    .unwrap();
+    // Glyph 1's two calls, and the subroutine's end, once.
+    let debug = format!("{sites:?}");
+    assert!(
+        debug.starts_with("Sites { programs: 3, sites: 3,"),
+        "{debug}"
+    );
 }

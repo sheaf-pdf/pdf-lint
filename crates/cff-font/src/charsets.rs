@@ -837,4 +837,14 @@ mod tests {
         assert_eq!(Expert.gid(Sid::new(34)), None);
         assert_eq!(ExpertSubset.gid(Sid::new(229)), None);
     }
+
+    /// The compile-time check holds each row: a row whose name isn't its
+    /// SID's standard string, the fifth of ISOAdobe's here, stops it.
+    #[test]
+    #[should_panic(expected = "a charset's name isn't its SID's standard string")]
+    fn the_check_of_a_charsets_rows_holds_each_row() {
+        let mut rows = ISO_ADOBE_ROWS;
+        rows[4].1 = b"dollar.alt";
+        held(&rows, &ISO_ADOBE, &ISO_ADOBE_GIDS);
+    }
 }

@@ -737,4 +737,14 @@ mod tests {
             assert_eq!(Sid::new(sid).standard(), Some(name), "SID {sid}");
         }
     }
+
+    /// The compile-time check holds each row: a row out of its code's
+    /// place, the Standard Encoding's code 65 written as 66's, stops it.
+    #[test]
+    #[should_panic(expected = "an encoding's code isn't its place")]
+    fn the_check_of_an_encodings_rows_holds_each_row() {
+        let mut rows = STANDARD_ROWS;
+        rows[65].0 = 66;
+        held(&rows, &STANDARD, 149);
+    }
 }

@@ -520,8 +520,11 @@ impl Font<'_> {
     /// glyph, one for each byte its programs read, one for each call and
     /// one for each fault, but that it runs every call of a subroutine and
     /// summarises none, a unit a byte each time, so its work is that of the
-    /// path it tells; a `seac`'s components each charge the same, a glyph
-    /// each. It allocates nothing and holds no working memory. Faults are
+    /// path it tells: a font built to draw subroutines that each call the
+    /// next eight times, ten deep, 8^10 calls, spends the work limit and is
+    /// refused there, with the path told what was drawn before; a `seac`'s
+    /// components each charge the same, a glyph each. It allocates nothing
+    /// and holds no working memory. Faults are
     /// given to `faults` as [`Font::glyph`] gives them, a component's
     /// placed with the component; and one more, once a glyph, after its
     /// run and its components': a coordinate's sum that wrapped
@@ -573,7 +576,7 @@ impl Font<'_> {
     /// `FontMatrix` whole, as this matrix does, its scale, its shear and
     /// its offset, and the last of two (the probes
     /// `program-cff-draw-matrix-real`, `-sheared`, `-moved` and `-twice`,
-    /// whose recorded boxes a test of pdf-fonts holds this matrix to); but
+    /// whose recorded boxes the crate's PDFium test holds this matrix to); but
     /// one that maps every point onto a line it draws by the identity
     /// (`-flat`), and one written with seven numbers by its first six
     /// (`-seven`). A CIDFont's glyphs it draws by this product where one of

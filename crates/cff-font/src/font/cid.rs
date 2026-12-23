@@ -29,7 +29,7 @@ pub(super) struct Cid<'a> {
 
 /// The working memory a Font DICT takes in a CIDFont's table of them, its
 /// DICTs' operands aside: what the fuzz bodies hold a font's to.
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, cff_font_fuzzing))]
 pub(crate) const FONT_DICT_BYTES: usize = size_of::<FontDict<'static>>();
 
 /// A Font DICT (§18), and the Private DICT it gives.
@@ -753,6 +753,9 @@ mod tests {
         cases.push((data, truncated(fd_select(at + 6))));
         let (data, at) = fd_select_last(&[3, 0, 1, 0, 0, 0, 0]);
         cases.push((data, truncated(fd_select(at + 6))));
+        // Format 3 cut in its third range, at it: past its two whole ones.
+        let (data, at) = fd_select_last(&[3, 0, 3, 0, 0, 0, 0, 2, 1, 0]);
+        cases.push((data, truncated(fd_select(at + 9))));
 
         // Format 3's ranges: none; a first not 0; decreasing, by a range
         // and by the sentinel; the sentinel short of the glyphs; a Font
@@ -1004,6 +1007,42 @@ mod tests {
         assert!(budget.work_used() < 2 * built.data.len() as u64);
         // Each of the 256 its own, one apart, are read.
         let (font, _, _) = read_font(&built.data, Limits::DEFAULT);
+        assert_eq!(font.unwrap().fd_count(), 256);
+    }
+
+    /// Private DICTs of exactly as many bytes in all as the data has are
+    /// read: those of the test before, each two bytes into the one before's,
+    /// up to the one that would pass the data's length, which is given the
+    /// bytes left to it instead, and every Font DICT after it the first's.
+    #[test]
+    fn private_dicts_of_as_many_bytes_as_the_data_are_read() {
+        let built = cid(|cid| {
+            let private = vec![entry(&[0], Operator::DefaultWidthX); 300];
+            cid.font_dicts = (0..256)
+                .map(|fd| {
+                    BuiltDict::of(
+                        if fd == 0 { private.clone() } else { Vec::new() },
+                        Vec::new(),
+                    )
+                })
+                .collect();
+            cid.fd_select = Some(fd_select_0(&[0, 1, 2, 255]));
+        });
+        let (at, len) = (built.font_dicts[0].private, 600);
+        let mut data = built.data.clone();
+        let (mut read, mut fd) = (len, 1);
+        while read + len - 2 * fd <= built.data.len() {
+            give_private(&mut data, &built, fd, len - 2 * fd, at + 2 * fd);
+            read += len - 2 * fd;
+            fd += 1;
+        }
+        let left = built.data.len() - read;
+        assert!(left > 0 && fd < 255, "{left} bytes left at Font DICT {fd}");
+        give_private(&mut data, &built, fd, left, at + 2 * fd);
+        for shared in fd + 1..256 {
+            give_private(&mut data, &built, shared, len, at);
+        }
+        let (font, _, _) = read_font(&data, Limits::DEFAULT);
         assert_eq!(font.unwrap().fd_count(), 256);
     }
 

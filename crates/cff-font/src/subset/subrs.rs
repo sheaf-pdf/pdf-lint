@@ -52,7 +52,7 @@ const RETURN: u8 = 11;
 
 /// The bytes a number of a Type 2 charstring of `value` takes at the least
 /// (§3.2), as the place of a subroutine, less its bias, is one.
-const fn size(value: i32) -> u8 {
+pub(super) const fn size(value: i32) -> u8 {
     match value.unsigned_abs() {
         0..=107 => 1,
         108..=1131 => 2,

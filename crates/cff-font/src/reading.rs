@@ -137,13 +137,36 @@ pub enum Reading {
     ///   too ([`Malformed::FirstRange`]).
     ///
     /// PDFium reads none of the Font DICTs of a CIDFont with more than
-    /// [`FONT_DICTS`], 256, so the rules for a DICT's entries and its end
-    /// aren't held to such a font's Font DICTs or their Private DICTs.
+    /// [`FONT_DICTS`], 256, and draws none of its glyphs, so the rules for a
+    /// DICT's entries and its end aren't held to such a font's Font DICTs or
+    /// their Private DICTs; this reading draws its glyphs by its first 256,
+    /// as [`Reading::Strict`] does.
+    ///
+    /// And damage both readings refuse is refused under this one too, where
+    /// PDFium, as of chromium/8152, loads a program of the font and draws
+    /// all of its glyphs, some or none: an INDEX whose first offset is 0
+    /// ([`Malformed::FirstOffset`]) or whose offsets go back
+    /// ([`Malformed::Offsets`]); an FDSelect that gives a glyph a Font DICT
+    /// the font hasn't ([`Malformed::FontDict`]) or whose ranges end short
+    /// of its glyphs ([`Malformed::Ranges`]); a font of no glyph
+    /// ([`Error::NoGlyphs`]) and a CIDFont of no Font DICT
+    /// ([`Error::NoFontDicts`]); and, in a CIDFont of more than 256 Font
+    /// DICTs, a Font DICT's Private DICT that reaches past the data
+    /// ([`Malformed::Offset`], [`Error::Truncated`]) or whose `Subrs` has no
+    /// operand.
     ///
     /// [`Font::subset`]: crate::Font::subset
     /// [`Malformed::OffsetSize`]: crate::Malformed::OffsetSize
     /// [`Malformed::Escape`]: crate::Malformed::Escape
     /// [`Malformed::FirstRange`]: crate::Malformed::FirstRange
+    /// [`Malformed::FirstOffset`]: crate::Malformed::FirstOffset
+    /// [`Malformed::Offsets`]: crate::Malformed::Offsets
+    /// [`Malformed::FontDict`]: crate::Malformed::FontDict
+    /// [`Malformed::Ranges`]: crate::Malformed::Ranges
+    /// [`Malformed::Offset`]: crate::Malformed::Offset
+    /// [`Error::NoGlyphs`]: crate::Error::NoGlyphs
+    /// [`Error::NoFontDicts`]: crate::Error::NoFontDicts
+    /// [`Error::Truncated`]: crate::Error::Truncated
     /// [`Fault::HeaderOffsetSize`]: crate::Fault::HeaderOffsetSize
     /// [`Fault::Operands`]: crate::Fault::Operands
     /// [`Fault::DictTruncated`]: crate::Fault::DictTruncated

@@ -151,18 +151,18 @@ impl<'f> Frame<'f> {
 /// PDFium does, and refuses where PDFium draws nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// The analysis, [`Font::glyph`]'s, a closure's and a subset's: each
-    /// call's number must be the number written just before it, a whole
-    /// one, as a subsetter rewrites it there
+    /// The analysis, [`Font::glyph`](crate::Font::glyph)'s, a closure's and
+    /// a subset's: each call's number must be the number written just
+    /// before it, a whole one, as a subsetter rewrites it there
     /// ([`Refusal::ComputedSubr`], [`Refusal::FractionalSubr`]).
     #[default]
     Analysis,
-    /// A drawing, [`Font::outline`]'s: it runs the program and rewrites
-    /// nothing, so a call calls the subroutine the stack's top names
-    /// however it came there, by its integer part, as `index`, `roll`,
-    /// `put` and `get` take an operand's (§§4.4, 4.5). Its [`Marker`] is
-    /// told such a call at a site of no bytes, so it's run with one that
-    /// keeps no site.
+    /// A drawing, [`Font::outline`](crate::Font::outline)'s: it runs the
+    /// program and rewrites nothing, so a call calls the subroutine the
+    /// stack's top names however it came there, by its integer part, as
+    /// `index`, `roll`, `put` and `get` take an operand's (§§4.4, 4.5). Its
+    /// [`Marker`] is told such a call at a site of no bytes, so it's run
+    /// with one that keeps no site.
     Drawing,
     /// A drawing of a font read as PDFium reads one
     /// ([`Reading::Pdfium`](crate::Reading::Pdfium), whose docs list each
@@ -181,10 +181,10 @@ pub(crate) struct Run {
     pub(crate) seac: Option<Seac>,
     /// The calls it made, local and global, a summary taken for one among
     /// them.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) calls: [u64; 2],
     /// The calls a summary was taken for.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) reused: u64,
 }
 
@@ -328,10 +328,10 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     /// The running program's frame.
     depth: usize,
     /// The calls made, local and global.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     calls: [u64; 2],
     /// The calls a summary was taken for.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     reused: u64,
 }
 
@@ -487,9 +487,9 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             seac: None,
             frames: [glyph; FRAMES],
             depth: 0,
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, cff_font_fuzzing))]
             calls: [0; 2],
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, cff_font_fuzzing))]
             reused: 0,
         })
     }
@@ -655,7 +655,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     /// that what it reads by stays at hand through a run of numbers.
     #[inline(never)]
     fn tokens(&mut self, budget: &mut Budget) -> Option<(Operator, usize)> {
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, cff_font_fuzzing))]
         if self.caps.token_by_token {
             return None;
         }
@@ -702,9 +702,9 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 components: self.seac.map(|seac| seac.components),
             },
             seac: self.seac,
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, cff_font_fuzzing))]
             calls: self.calls,
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, cff_font_fuzzing))]
             reused: self.reused,
         }
     }
@@ -1350,7 +1350,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             self.fault(self.place_here(at), fault, budget, faults)?;
         }
         budget.charge_work(1)?;
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, cff_font_fuzzing))]
         {
             self.calls[usize::from(!local)] += 1;
         }
@@ -1424,7 +1424,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         frame.hinted |= summary.stems.is_some();
         frame.cleared |= summary.cleared;
         frame.height = frame.height.max(usize::from(summary.height) + 1);
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, cff_font_fuzzing))]
         {
             self.reused += 1;
             self.summaries.taken();

@@ -13,6 +13,9 @@ use alloc::vec::Vec;
 
 use crate::dict::{Decimal, Operator};
 
+// Named by its path, so that a file that includes this one by its own path
+// (the benchmarks') finds it beside this one, and not its own `charstring`.
+#[path = "fixture/charstring.rs"]
 pub(crate) mod charstring;
 
 /// Where the header's hdrSize is (§6, Table 8).

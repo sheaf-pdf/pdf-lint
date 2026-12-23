@@ -902,7 +902,7 @@ mod tests {
             assert_eq!(font.charset().sid(229), None);
         }
         let expert = named(166, None, vec![entry(&[1], Operator::Charset)]);
-        clean(&expert.data);
+        let _ = clean(&expert.data);
     }
 
     /// Two glyphs given one CID, as some CIDFonts give them: the glyph of
@@ -946,6 +946,10 @@ mod tests {
         assert_eq!(charset.sid(5), Some(Sid::NOTDEF));
         assert_eq!(charset.sid_to_gid(Sid::NOTDEF), Some(0));
         assert_eq!(font.glyph_name(5), Some(&b".notdef"[..]));
+        // At GID 1 of a font of no other glyph: every name is `.notdef`'s.
+        let built = named(2, Some(charset_0(&[0])), Vec::new());
+        let (_, faults) = faulty(&built.data);
+        assert_eq!(faults, [(in_charset(&built, 1), Fault::RepeatedGlyph(0))]);
     }
 
     /// A CIDFont with no charset operator takes ISOAdobe's SIDs as its
@@ -1053,7 +1057,7 @@ mod tests {
     fn a_charset_charges_its_format_entries_rows_and_sort() {
         let work = |built: FontAt| {
             let (font, _, budget) = read_font(&built.data, Limits::DEFAULT);
-            font.unwrap();
+            let _ = font.unwrap();
             budget.work_used()
         };
         let absent = work(named(6, None, Vec::new()));
@@ -1179,5 +1183,17 @@ mod tests {
             format!("{:?}", font.charset()),
             "Charset { format: Predefined(IsoAdobe), cid: false, glyphs: 300, named: 229 }"
         );
+    }
+
+    /// A charset of the font's own holds what it's charged: its table of
+    /// names and its inverse, a row of each a glyph, as they're allocated.
+    #[test]
+    fn a_charsets_charge_is_its_tables() {
+        let built = named(6, Some(charset_0(&[34, 394, 66, 67, 68])), Vec::new());
+        let font = clean(&built.data);
+        let charset = font.charset();
+        let tables = charset.keys.capacity() * size_of::<Option<u16>>()
+            + charset.by_key.capacity() * size_of::<(u16, u16)>();
+        assert_eq!((charset.held(), tables), (6 * 8, 6 * 8));
     }
 }

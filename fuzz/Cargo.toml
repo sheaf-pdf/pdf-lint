@@ -11,6 +11,11 @@
 #
 #   cargo +nightly fuzz run tokenize -- -dict=fuzz/pdf.dict
 #
+# `cff`, `charstrings` and `subset` call cff-font's `fuzz` module, which
+# `--cfg cff_font_fuzzing`, a cfg of cff-font's own, compiles: the
+# recipes build them with it beside cargo-fuzz's `--cfg fuzzing` (by hand,
+# `RUSTFLAGS="--cfg cff_font_fuzzing" cargo +nightly fuzz run cff`).
+#
 # With `simd` (`just fuzz content 300 simd`, or `cargo +nightly fuzz run
 # --features simd content`), pdf-content-streams' dependencies pick the
 # CPU's SIMD as they run, as its `simd` feature has them do, so `content`

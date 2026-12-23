@@ -1,0 +1,7 @@
+program	cff-keys-enc1-past-255
+keyed	winansi
+widths	500
+size	1000
+origin	0 100
+codes	fe ff 41 42
+names	thorn ydieresis A B

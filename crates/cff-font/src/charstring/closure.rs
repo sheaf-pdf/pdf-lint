@@ -150,6 +150,7 @@ impl Marker for NoMarker {}
 /// it back. Its lookups are a bit's test or an iteration of a set's words.
 /// Its `Debug` gives counts, never its sets.
 #[derive(PartialEq, Eq)]
+#[must_use = "a closure holds working memory charged to its budget until `Closure::release`"]
 pub struct Closure {
     /// The glyphs, a bit each.
     glyphs: Vec<u64>,
@@ -409,7 +410,7 @@ impl Closure {
 
     /// The width in bytes subroutine `subr`'s own masks were read at, where
     /// the closure read one.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, cff_font_fuzzing))]
     pub(crate) fn mask_bytes(&self, subr: SubrRef) -> Option<u8> {
         let width = match subr {
             SubrRef::Global { index } => self.global_widths.get(usize::from(index)),

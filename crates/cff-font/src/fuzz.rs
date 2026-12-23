@@ -6,7 +6,9 @@
 //! charstrings ([`charstrings`], [`programs`]), a glyph's drawing of any
 //! charstrings ([`outlines`]), and a subset of any font, of
 //! any glyphs, keyed any way ([`subset`]). It's compiled only for tests and
-//! under cargo-fuzz's `--cfg fuzzing`.
+//! under `--cfg cff_font_fuzzing`, which the crate's own fuzz builds set
+//! beside cargo-fuzz's `--cfg fuzzing`: a crate that fuzzes its own code
+//! builds this one as a caller does.
 
 use alloc::string::ToString;
 use alloc::vec;
@@ -42,25 +44,48 @@ pub use subset::{SUBSET_OUTPUT, SUBSET_WORK, SubsetSeed, Wrote, subset, subset_s
 /// inside its INDEX: each object where the one before it ends, the last where
 /// its INDEX does, and each INDEX where the one before it ends.
 ///
-/// And each of the first [`FONTS`] fonts of a set it reads, under the
-/// default caps and under a cap on a DICT's operands from the input's last
-/// byte, by each [`Reading`], each under what's left of [`FONTS_WORK`]
-/// ([`fonts`]), keeps the same promises ([`font`]): the same font, or the
-/// same error, and the same work
-/// and memory, whatever the sink; faults no more than its work; its memory held
-/// as long as the font is, and given back by `release`, or by the call
-/// itself where it fails; its work and memory limits exactly the read's, and
-/// one unit short of either refused, as is a budget from the input where the
-/// read took more; and every lookup of the font inside the data, each DICT's
-/// entries what their operators take and of their DICT's own, each glyph's
-/// Font DICT one the font has and its Private DICT that Font DICT's, its
-/// charset's lookups each other's inverse ([`charset_views`]), and its
+/// And the fonts of a set it reads that the input picks ([`Pick`]), up to
+/// [`FONTS`] of them, from any of the set's, under the default caps or under
+/// a cap on a DICT's operands from the input's last byte, by each
+/// [`Reading`], each under what's left of [`FONTS_WORK`] ([`fonts`]), keep
+/// the same promises ([`font`]): faults no more than its work; its memory
+/// held as long as the font is, and given back by `release`, or by the call
+/// itself where it fails; every lookup of the font inside the data, each
+/// DICT's entries what their operators take and of their DICT's own, each
+/// glyph's Font DICT one the font has and its Private DICT that Font DICT's,
+/// its charset's lookups each other's inverse ([`charset_views`]), and its
 /// encoding's codes each a glyph from 1 below the glyph count, a CIDFont
-/// having none ([`encoding_views`]). And its two readings tell the same
+/// having none ([`encoding_views`]); where the input picks it, the same
+/// font, or the same error, and the same work and memory, whatever the sink;
+/// and where the input picks it, its work and memory limits exactly the
+/// read's, and one unit short of either refused, as is a budget from the
+/// input where the read took more. And its two readings tell the same
 /// faults, and read the same font, or refuse it the same way, for the same
 /// work, but where [`Reading::Pdfium`] reads its encoding or charset
 /// otherwise ([`alike`]).
-pub fn container(data: &[u8]) {
+///
+/// Each input so takes a few reads of a font, and the inputs together take
+/// every check; gives what it took ([`Took`]).
+#[must_use]
+pub fn container(data: &[u8]) -> Took {
+    contained(data, Checks::Picked)
+}
+
+/// Which of [`container`]'s checks it makes of a set's fonts: those the input
+/// picks ([`Pick::of`]), or every one, of the first [`FONTS`] fonts under
+/// each caps, as the unit tests make them of their inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checks {
+    /// Those the input picks.
+    Picked,
+    /// Every one.
+    #[cfg(test)]
+    Every,
+}
+
+/// [`container`]'s checks of `data`, those `checks` says.
+fn contained(data: &[u8], checks: Checks) -> Took {
+    let mut took = Took::default();
     let (quiet, budget) = read(data, Limits::DEFAULT, ());
     let mut first: Option<(Place, Fault)> = None;
     let (one, first_budget) = read(data, Limits::DEFAULT, &mut first);
@@ -84,11 +109,23 @@ pub fn container(data: &[u8]) {
     }
     if let Ok(set) = &quiet {
         views(set, data);
-        let operands = usize::from(data.last().copied().unwrap_or(0)) % (DICT_OPERANDS + 1);
-        for caps in [Caps::DEFAULT, Caps::DEFAULT.with_dict_operands(operands)] {
+        took.sets += 1;
+        let picks = match checks {
+            Checks::Picked => &[Pick::of(data)][..],
+            #[cfg(test)]
+            Checks::Every => &Pick::EVERY,
+        };
+        for &pick in picks {
+            let caps = match pick.capped {
+                false => Caps::DEFAULT,
+                true => {
+                    let operands = data.last().copied().unwrap_or(0);
+                    Caps::DEFAULT.with_dict_operands(usize::from(operands) % (DICT_OPERANDS + 1))
+                }
+            };
             let set = FontSet::read_with(data, caps, &mut Budget::default(), ());
             let set = set.expect("the set read once");
-            fonts(&set, caps, data, FONTS_WORK);
+            fonts(&set, caps, data, FONTS_WORK, pick, &mut took);
         }
     }
 
@@ -119,6 +156,170 @@ pub fn container(data: &[u8]) {
             assert_eq!(small_budget.work_used(), used);
         }
     }
+    took
+}
+
+/// What [`container`] took of the checks an input may pick: the sets it read
+/// whole, the fonts it read of them, each by both readings, and how many of
+/// those under each caps, through each sink and compared or not, and at their
+/// limits or not. Added over many inputs ([`Took::merge`]), it says whether
+/// they took every check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Took {
+    /// The sets read whole, whose fonts it read.
+    pub sets: u64,
+    /// The fonts read, each by both readings, up to the first refused for
+    /// [`FONTS_WORK`].
+    pub fonts: u64,
+    /// Those after the first of their set.
+    pub later: u64,
+    /// The furthest of them into its set: its index.
+    pub furthest: usize,
+    /// Those read under the default caps, and under a cap on a DICT's
+    /// operands.
+    pub caps: [u64; 2],
+    /// Those read through every sink and compared, and those read through a
+    /// `Vec` alone.
+    pub sinks: [u64; 2],
+    /// Those read again at their limits, one short of each and under a
+    /// budget from the input, and those not.
+    pub limits: [u64; 2],
+}
+
+impl Took {
+    /// What `self` and `other` took, together.
+    pub fn merge(&mut self, other: &Took) {
+        self.sets += other.sets;
+        self.fonts += other.fonts;
+        self.later += other.later;
+        self.furthest = self.furthest.max(other.furthest);
+        for (all, more) in [
+            (&mut self.caps, &other.caps),
+            (&mut self.sinks, &other.sinks),
+            (&mut self.limits, &other.limits),
+        ] {
+            all[0] += more[0];
+            all[1] += more[1];
+        }
+    }
+
+    /// Whether every check was taken: a set read, a font after the first of
+    /// its set where `later`, and each side of each choice.
+    pub fn every(&self, later: bool) -> bool {
+        let sides = [self.caps, self.sinks, self.limits];
+        self.sets > 0
+            && self.fonts > 0
+            && (!later || self.later > 0)
+            && sides.iter().flatten().all(|&n| n > 0)
+    }
+}
+
+/// What [`container`] reads of a set's fonts, and how, chosen by the input's
+/// hash ([`Pick::of`]): the fonts from `start`, `stride` apart, up to
+/// [`FONTS`] of them, each taken modulo the set's count, so that any font of
+/// a set is reached; under the default caps or under a cap on a DICT's
+/// operands; through every sink and compared, or through a `Vec` alone; and
+/// read again at its limits, or not. So an input takes a few reads, and
+/// every check is taken by about an eighth of the inputs or more, whatever
+/// their bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pick {
+    /// The first font read, modulo the set's count.
+    start: usize,
+    /// How far each font read is from the one before it, modulo the set's
+    /// count, and one more.
+    stride: usize,
+    /// Whether the fonts are read under a cap on a DICT's operands.
+    capped: bool,
+    /// Whether each read is made through each sink and compared.
+    sinks: bool,
+    /// Whether each read is made again at its limits, one short of each, and
+    /// under a budget from the input.
+    limits: bool,
+}
+
+impl Pick {
+    /// Every check of the first [`FONTS`] fonts, under the default caps and
+    /// under a cap on a DICT's operands ([`Checks::Every`]).
+    #[cfg(test)]
+    const EVERY: [Pick; 2] = [
+        Pick {
+            start: 0,
+            stride: 0,
+            capped: false,
+            sinks: true,
+            limits: true,
+        },
+        Pick {
+            start: 0,
+            stride: 0,
+            capped: true,
+            sinks: true,
+            limits: true,
+        },
+    ];
+
+    /// What `data` picks: by the bits of its hash, so that inputs alike but
+    /// for a byte pick apart, and the seeds, many of them one font changed a
+    /// little, pick every way among them. Half are capped, an eighth
+    /// compared through every sink, and an eighth read at their limits:
+    /// reads that, taken on every input, would take most of its time, as a
+    /// font's read through each sink, at its limits and one short of each
+    /// is six reads more than its own.
+    fn of(data: &[u8]) -> Pick {
+        let mut hasher = Fnv::new();
+        hasher.write(data);
+        let bits = mix(hasher.finish());
+        Pick {
+            start: (bits >> 8) as u16 as usize,
+            stride: (bits >> 24) as u16 as usize,
+            capped: bits & 1 == 1,
+            sinks: (bits >> 1) & 7 == 0,
+            limits: (bits >> 4) & 7 == 0,
+        }
+    }
+
+    /// The fonts picked of a set of `count`, by their indexes.
+    fn indexes(self, count: usize) -> impl Iterator<Item = usize> {
+        let (start, stride) = match count {
+            0 => (0, 1),
+            _ => (self.start % count, 1 + self.stride % count),
+        };
+        (start..count).step_by(stride).take(FONTS)
+    }
+}
+
+/// FNV-1a, a hash of bytes, for [`Pick::of`] and [`hash`]: any hasher will
+/// do, as two values that hash apart under one aren't equal.
+struct Fnv(u64);
+
+impl Fnv {
+    /// FNV-1a's offset basis.
+    fn new() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// A 64-bit hash's bits mixed, MurmurHash3's finalizer, so that every bit of
+/// [`Fnv`]'s hash, whose low bits are each the low bits of the input's alone,
+/// turns on every byte.
+fn mix(mut bits: u64) -> u64 {
+    bits ^= bits >> 33;
+    bits = bits.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    bits ^= bits >> 33;
+    bits = bits.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    bits ^ bits >> 33
 }
 
 /// Reads `data`'s set under `limits` with `faults`, giving the budget back.
@@ -240,15 +441,16 @@ fn views(set: &FontSet<'_>, data: &[u8]) {
 /// read gives back is seen to be its own.
 const HELD: usize = 7;
 
-/// How many fonts of a set [`container`] reads, the first: a set's fonts are
-/// read alike, so more add time and no code reached. Each is read some ten
-/// times over by each reading, twenty in all (through three sinks, at the
-/// limits it took and one short of each, under a budget from the input), and
-/// the fonts of a set may share
-/// their structures, so without it a set of 4,096 bytes, of a hundred
-/// CIDFonts that share one Font DICT INDEX of 256 Font DICTs, half a
-/// megabyte of working memory a read, takes the fuzz build past libFuzzer's
-/// ten seconds, though each font reads well inside the default limits.
+/// How many fonts of a set [`container`] reads at the most, of those the
+/// input picks ([`Pick`]): a set's fonts are read alike, so more add time and
+/// no code reached. Each is read once to seven times by each reading
+/// (through a `Vec`, and where the input picks them, through the other two
+/// sinks, at the limits it took and one short of each, under a budget from
+/// the input), and the fonts of a set may share their structures, so without
+/// it a set of 4,096 bytes, of a hundred CIDFonts that share one Font DICT
+/// INDEX of 256 Font DICTs, half a megabyte of working memory a read, takes
+/// the fuzz build past libFuzzer's ten seconds, though each font reads well
+/// inside the default limits.
 const FONTS: usize = 8;
 
 /// The work [`container`] gives the fonts it reads under one caps, all of
@@ -257,21 +459,28 @@ const FONTS: usize = 8;
 /// bounded however large it is.
 const FONTS_WORK: u64 = 1 << 21;
 
-/// [`container`]'s reading of `set`'s fonts under `caps`: the first
-/// [`FONTS`], each by [`Reading::Strict`] and then by [`Reading::Pdfium`],
-/// each read under what's left of `work` ([`FONTS_WORK`]), up to and with the
+/// [`container`]'s reading of `set`'s fonts under `caps`: those `pick`
+/// picks, each by [`Reading::Strict`] and then by [`Reading::Pdfium`], each
+/// read under what's left of `work` ([`FONTS_WORK`]), up to and with the
 /// first its limits refuse; and of a font both read, the two alike
-/// ([`alike`]). Giving how many fonts it read, and the work the reads it
-/// didn't refuse took.
-fn fonts(set: &FontSet<'_>, caps: Caps, data: &[u8], work: u64) -> (usize, u64) {
+/// ([`alike`]), told to `took`. Giving how many fonts it read, and the work
+/// the reads it didn't refuse took.
+fn fonts(
+    set: &FontSet<'_>,
+    caps: Caps,
+    data: &[u8],
+    work: u64,
+    pick: Pick,
+    took: &mut Took,
+) -> (usize, u64) {
     let mut left = work;
     let mut read = 0;
-    'fonts: for index in 0..set.font_count().min(FONTS) {
+    'fonts: for index in pick.indexes(set.font_count()) {
         read += 1;
         let mut told = Vec::new();
         for reading in [Reading::Strict, Reading::Pdfium] {
             let limits = Limits::DEFAULT.with_work(left);
-            match font(set, index, reading, caps, data, limits) {
+            match font(set, index, reading, caps, data, limits, pick) {
                 // Within what was left, as the budget holds it.
                 Some(one) => {
                     left -= one.work;
@@ -281,6 +490,12 @@ fn fonts(set: &FontSet<'_>, caps: Caps, data: &[u8], work: u64) -> (usize, u64) 
             }
         }
         alike(&told[0], &told[1], data);
+        took.fonts += 1;
+        took.later += u64::from(index > 0);
+        took.furthest = took.furthest.max(index);
+        took.caps[usize::from(pick.capped)] += 1;
+        took.sinks[usize::from(!pick.sinks)] += 1;
+        took.limits[usize::from(!pick.limits)] += 1;
     }
     (read, work - left)
 }
@@ -534,8 +749,9 @@ fn parts<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Parts<'a>, Error> 
 }
 
 /// What [`container`] holds of `set`'s font `index`, read by `reading` under
-/// `caps` and `limits`: giving what the read told, or `None` where `limits`
-/// refused it.
+/// `caps` and `limits`, through a `Vec`, and where `pick` says, through the
+/// other sinks and at its limits: giving what the read told, or `None` where
+/// `limits` refused it.
 fn font<'a>(
     set: &FontSet<'a>,
     index: usize,
@@ -543,18 +759,11 @@ fn font<'a>(
     caps: Caps,
     data: &[u8],
     limits: Limits,
+    pick: Pick,
 ) -> Option<Told<'a>> {
-    let (quiet, budget) = read_font(set, index, reading, limits, ());
-    let mut first: Option<(Place, Fault)> = None;
-    let (one, one_budget) = read_font(set, index, reading, limits, &mut first);
     let mut every: Vec<(Place, Fault)> = Vec::new();
-    let (all, all_budget) = read_font(set, index, reading, limits, &mut every);
-    let read = parts(&quiet);
-    assert_eq!(parts(&one), read);
-    assert_eq!(parts(&all), read);
-    assert_eq!(one_budget, budget, "the work moved with the sink");
-    assert_eq!(all_budget, budget, "the work moved with the sink");
-    assert_eq!(first, every.first().copied());
+    let (all, budget) = read_font(set, index, reading, limits, &mut every);
+    let read = parts(&all);
     let work = budget.work_used();
     assert!(
         every.len() as u64 <= work,
@@ -566,12 +775,23 @@ fn font<'a>(
     }
     let held = read.as_ref().map_or(0, |read| read.held);
     assert_eq!(budget.working_used(), HELD + held);
-    for font in [one, all].into_iter().flatten() {
-        assert_eq!(font.held(), held);
-        assert_eq!(font.reading(), reading);
+    if pick.sinks {
+        let (quiet, quiet_budget) = read_font(set, index, reading, limits, ());
+        let mut first: Option<(Place, Fault)> = None;
+        let (one, one_budget) = read_font(set, index, reading, limits, &mut first);
+        assert_eq!(parts(&quiet), read);
+        assert_eq!(parts(&one), read);
+        assert_eq!(quiet_budget, budget, "the work moved with the sink");
+        assert_eq!(one_budget, budget, "the work moved with the sink");
+        assert_eq!(first, every.first().copied());
+        for font in [quiet, one].into_iter().flatten() {
+            assert_eq!(font.held(), held);
+            assert_eq!(font.reading(), reading);
+        }
     }
-    match quiet {
+    match all {
         Ok(font) => {
+            assert_eq!(font.held(), held);
             assert_eq!(font.reading(), reading);
             font_views(set, &font, index, caps, data, &every);
             let mut budget = budget;
@@ -585,6 +805,13 @@ fn font<'a>(
         // The limits refused it: there's no limit it reads at.
         Err(Error::Exhausted(_)) => return None,
         Err(_) => {}
+    }
+    if !pick.limits {
+        return Some(Told {
+            work,
+            read,
+            faults: every,
+        });
     }
 
     // At the limits the read took it reads the same; one unit short of
@@ -1107,8 +1334,16 @@ fn subrs_views(subrs: Subrs<'_>, charstring_type: i32) {
 /// DICT, a name-keyed font's one Private DICT, its local subrs (now and then
 /// 1,239 or 1,240 of them, either side of §16's first step), the same of its
 /// own operators (a CIDFont's of Tables 9 and 10), and of its Private DICT's;
-/// and then up to eight bytes changed.
-pub fn built(data: &[u8]) {
+/// and then up to eight bytes changed. Gives what its two reads by
+/// [`container`] took.
+#[must_use]
+pub fn built(data: &[u8]) -> Took {
+    shaped(data, Checks::Picked)
+}
+
+/// [`built`]'s checks of `data`, its reads by [`container`] making those
+/// `checks` says.
+fn shaped(data: &[u8], checks: Checks) -> Took {
     let mut input = Choices { data, at: 0 };
     let shape = Shape::choose(&mut input);
     let font = shape.build();
@@ -1122,14 +1357,15 @@ pub fn built(data: &[u8]) {
     shape.holds(&set, &read);
     read.release(&mut budget);
     assert_eq!(budget.working_used(), 0);
-    container(&font);
+    let mut took = contained(&font, checks);
 
     let mut damaged = font;
     for _ in 0..=input.byte() % 8 {
         let at = usize::from(input.u16()) % damaged.len();
         damaged[at] = input.byte();
     }
-    container(&damaged);
+    took.merge(&contained(&damaged, checks));
+    took
 }
 
 /// An input read as a run of choices.
@@ -1858,7 +2094,8 @@ pub fn seeds() -> Vec<Seed> {
     let default_set = || font().set;
 
     // Clean: the whole font, as Appendix D lays one out, in each offset size;
-    // with a longer header, global subrs, two fonts, and a deleted one.
+    // with a longer header, global subrs, two fonts, a deleted one, and
+    // twelve, more than the container body reads of a set, which picks them.
     seed("font", font().build().data, true);
     for (name, off_size) in [
         ("font-offsets-2", 2),
@@ -1892,6 +2129,11 @@ pub fn seeds() -> Vec<Seed> {
     );
     let deleted: [&[u8]; 3] = [b"Fixture-Bold", b"\0ixture-Light", b"Fixture-Regular"];
     seed("deleted-font", names(&deleted).build().data, true);
+    let twelve: Vec<Vec<u8>> = (b'A'..=b'L')
+        .map(|letter| [&b"Fixture-"[..], &[letter]].concat())
+        .collect();
+    let twelve: Vec<&[u8]> = twelve.iter().map(Vec::as_slice).collect();
+    seed("twelve-fonts", names(&twelve).build().data, true);
     seed("example", EXAMPLE.to_vec(), true);
 
     // A fault each.
@@ -2941,21 +3183,9 @@ fn read_back(text: &str) -> Option<Decimal> {
     Some(Decimal::new(negative, significand, exponent))
 }
 
-/// A decimal's hash, by FNV-1a: any hasher will do, as two values that hash
-/// apart under one aren't equal.
+/// A decimal's hash, by [`Fnv`].
 fn hash(decimal: Decimal) -> u64 {
-    struct Fnv(u64);
-    impl Hasher for Fnv {
-        fn finish(&self) -> u64 {
-            self.0
-        }
-        fn write(&mut self, bytes: &[u8]) {
-            for &byte in bytes {
-                self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-    }
-    let mut hasher = Fnv(0xcbf2_9ce4_8422_2325);
+    let mut hasher = Fnv::new();
     decimal.hash(&mut hasher);
     hasher.finish()
 }
@@ -2973,6 +3203,15 @@ mod tests {
         *state ^= *state >> 7;
         *state ^= *state << 17;
         *state
+    }
+
+    /// Every check [`container`] makes of `data`, whatever it picks: of its
+    /// first [`FONTS`] fonts, under each caps, through each sink and at their
+    /// limits ([`Checks::Every`]), as each test of the body makes them of its
+    /// inputs.
+    fn contained_every(data: &[u8]) {
+        let took = contained(data, Checks::Every);
+        assert_eq!([took.sinks[1], took.limits[1]], [0, 0], "every check");
     }
 
     #[test]
@@ -3012,7 +3251,7 @@ mod tests {
     /// they reach the INDEXes.
     #[test]
     fn the_container_body_keeps_its_promises_on_seeded_inputs() {
-        container(&[]);
+        contained_every(&[]);
         let mut state = 0x0cff_5e75_eed0_0003_u64;
         for _ in 0..512 {
             let len = (xorshift(&mut state) % 96) as usize;
@@ -3021,7 +3260,7 @@ mod tests {
                 let small = xorshift(&mut state);
                 data[..6].copy_from_slice(&[1, 0, 4, 1, 0, (small % 4) as u8]);
             }
-            container(&data);
+            contained_every(&data);
         }
     }
 
@@ -3031,7 +3270,7 @@ mod tests {
     fn the_container_body_keeps_its_promises_on_every_seed_and_each_byte_changed() {
         let seeds = seeds();
         for seed in &seeds {
-            container(&seed.data);
+            contained_every(&seed.data);
         }
         for name in ["font", "two-fonts", "font-offsets-2"] {
             let seed = seeds.iter().find(|seed| seed.name == name).unwrap();
@@ -3039,7 +3278,7 @@ mod tests {
                 for byte in [0, 0xFF, seed.data[i].wrapping_add(1)] {
                     let mut data = seed.data.clone();
                     data[i] = byte;
-                    container(&data);
+                    contained_every(&data);
                 }
             }
         }
@@ -3510,16 +3749,21 @@ mod tests {
     }
 
     /// 128 seeded inputs, and the ends: no input, and an input of every
-    /// byte 0xFF, which chooses every entry.
+    /// byte 0xFF, which chooses every entry; each font read with every
+    /// check.
     #[test]
     fn the_built_body_keeps_its_promises_on_seeded_inputs() {
-        built(&[]);
-        built(&[0xFF; 4096]);
+        let every = |data: &[u8]| {
+            let took = shaped(data, Checks::Every);
+            assert_eq!(took.limits[1], 0, "every check");
+        };
+        every(&[]);
+        every(&[0xFF; 4096]);
         let mut state = 0x0cff_b1d7_5eed_0006_u64;
         for _ in 0..128 {
             let len = (xorshift(&mut state) % 512) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
-            built(&data);
+            every(&data);
         }
     }
 
@@ -3637,30 +3881,97 @@ mod tests {
         assert!(no_code && code_ranges && supplemented);
     }
 
-    /// The container body reads a set's first [`FONTS`] fonts, by each
-    /// reading, each read under what's left of the work it gives them, and
-    /// none after the first refused for it.
+    /// The seed of twelve fonts, each the default font.
+    fn twelve_fonts() -> Vec<u8> {
+        let seed = seeds().into_iter().find(|seed| seed.name == "twelve-fonts");
+        seed.expect("the seed of twelve fonts").data
+    }
+
+    /// The container body reads the fonts it picks, at most [`FONTS`] of
+    /// them, by each reading, each read under what's left of the work it
+    /// gives them, and none after the first refused for it.
     #[test]
-    fn the_container_body_reads_the_first_fonts_within_their_work() {
-        let names: Vec<Vec<u8>> = (0..12).map(|i| vec![b'A' + i]).collect();
-        let built = Font {
-            names,
-            ..Font::default()
-        }
-        .build();
-        let data = &built.data;
+    fn the_container_body_reads_the_fonts_it_picks_within_their_work() {
+        let data = &twelve_fonts();
         let set = FontSet::read(data, &mut Budget::default(), ()).unwrap();
         assert_eq!(set.font_count(), 12);
         let mut budget = Budget::default();
-        set.font(0, &mut budget, ()).unwrap();
+        let _ = set.font(0, &mut budget, ()).unwrap();
         let one = budget.work_used();
-        let all = fonts(&set, Caps::DEFAULT, data, FONTS_WORK);
+        let first = Pick::EVERY[0];
+        let mut took = Took::default();
+        let all = fonts(&set, Caps::DEFAULT, data, FONTS_WORK, first, &mut took);
         assert_eq!(all, (FONTS, FONTS as u64 * 2 * one));
+        assert_eq!((took.fonts, took.later, took.furthest), (8, 7, 7));
         // Three reads' work and half another's: the first font read by both
         // readings, the second by the first and refused by the second, and no
         // more read.
-        let some = fonts(&set, Caps::DEFAULT, data, 3 * one + one / 2);
+        let mut took = Took::default();
+        let some = fonts(
+            &set,
+            Caps::DEFAULT,
+            data,
+            3 * one + one / 2,
+            first,
+            &mut took,
+        );
         assert_eq!(some, (2, 3 * one));
+        assert_eq!(took.fonts, 1);
+        // From the tenth, every other: the tenth and the twelfth.
+        let pick = Pick {
+            start: 9,
+            stride: 1,
+            ..first
+        };
+        let mut took = Took::default();
+        let picked = fonts(&set, Caps::DEFAULT, data, FONTS_WORK, pick, &mut took);
+        assert_eq!(picked, (2, 2 * 2 * one));
+        assert_eq!((took.fonts, took.later, took.furthest), (2, 2, 11));
+        assert_eq!(pick.indexes(12).collect::<Vec<_>>(), [9, 11]);
+        // Taken modulo the count, and every font of a set of one.
+        let pick = Pick {
+            start: 12 + 5,
+            stride: 12 + 2,
+            ..first
+        };
+        assert_eq!(pick.indexes(12).collect::<Vec<_>>(), [5, 8, 11]);
+        assert_eq!(pick.indexes(1).collect::<Vec<_>>(), [0]);
+    }
+
+    /// An input picks a font past the [`FONTS`] first of its set, and
+    /// [`container`] reads it: a set of twelve fonts with a byte after it,
+    /// the first byte whose hash picks a font from the ninth on.
+    #[test]
+    fn container_reads_a_font_past_the_eighth() {
+        let set = twelve_fonts();
+        let data = (0..=u8::MAX)
+            .map(|byte| [&set[..], &[byte]].concat())
+            .find(|data| Pick::of(data).start % 12 >= FONTS)
+            .expect("a byte that picks a font past the eighth");
+        let took = container(&data);
+        assert_eq!(took.sets, 1);
+        assert!(took.fonts >= 1, "{took:?}");
+        assert!(took.furthest >= FONTS, "{took:?}");
+    }
+
+    /// The fuzz target's seeds take every check its bodies pick: read by
+    /// [`container`] and by [`built`] as the `cff` target reads each seed of
+    /// its folder (the seeds, the programs body's and the subset body's),
+    /// they read a set whole and its fonts, each side of every choice, and
+    /// [`container`] a font after the first of its set. So no check goes
+    /// unmade for want of a seed that picks it.
+    #[test]
+    fn the_seeds_take_every_arm() {
+        let mut inputs: Vec<Vec<u8>> = seeds().into_iter().map(|seed| seed.data).collect();
+        inputs.extend(program_seeds().into_iter().map(|seed| seed.data));
+        inputs.extend(subset_seeds().into_iter().map(|seed| seed.data));
+        let (mut read, mut shaped) = (Took::default(), Took::default());
+        for data in &inputs {
+            read.merge(&container(data));
+            shaped.merge(&built(data));
+        }
+        assert!(read.every(true), "{read:?}");
+        assert!(shaped.every(false), "{shaped:?}");
     }
 
     /// Every seed's font damaged in each byte keeps the promises, for the
@@ -3679,7 +3990,7 @@ mod tests {
             for i in (0..seed.data.len()).step_by(5) {
                 let mut data = seed.data.clone();
                 data[i] = data[i].wrapping_add(1);
-                container(&data);
+                contained_every(&data);
             }
         }
     }
@@ -3714,7 +4025,7 @@ mod tests {
         let private_entry = *built.font_dicts[1].entries.last().unwrap();
         let replacement = [fixture::int5(len), fixture::int5(at)].concat();
         data[private_entry..private_entry + 10].copy_from_slice(&replacement);
-        container(&data);
+        contained_every(&data);
     }
 
     /// `CFF_FONT_FUZZ_SEEDS` names a folder: writes each seed there as

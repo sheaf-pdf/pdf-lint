@@ -1,0 +1,7 @@
+program	cff-keys-expert
+keyed	winansi
+widths	500
+size	1000
+origin	0 100
+codes	30 41 61 42
+names	zero A a B
