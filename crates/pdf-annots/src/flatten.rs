@@ -1,12 +1,13 @@
 //! Zero-I/O page annotation flattening (`plan_flatten`, ISO 32000-2 §12.5.5).
 
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use pdf_content_streams::{Balance, Res, ResBody, ResKind, Reserved};
-use pdf_gfx::Canvas;
+use pdf_gfx::{Canvas, Matrix};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Value};
 
 use crate::annot::{Annot, page_annots};
 use crate::ap::{AppearanceMode, stream_placement_matrix};
@@ -134,6 +135,85 @@ pub(crate) fn isolating(content: Balance) -> (Vec<u8>, Vec<u8>) {
     (lines(b"q\n", open.min(OPENING)), lines(b"Q\n", close))
 }
 
+/// The overlay that draws each of `draws`, a form under a matrix, in order
+/// (`q`, `cm`, `Do`, `Q`), and each form's name in it, clear of `reserved`.
+pub(crate) fn overlay(
+    draws: &[(ObjectId, Matrix)],
+    reserved: &Reserved,
+) -> (Vec<u8>, Vec<(Vec<u8>, ObjectId)>) {
+    let mut canvas = Canvas::new();
+    for &(form, matrix) in draws {
+        canvas.draw_xobject(Res::written(form), matrix);
+    }
+    let (content, needs) = canvas.finish(reserved);
+    let mut bindings = Vec::with_capacity(needs.0.len());
+    for need in needs.0 {
+        if need.kind == ResKind::XObject
+            && let ResBody::Written(id) = need.res.body()
+        {
+            bindings.push((need.name, *id));
+        }
+    }
+    (content, bindings)
+}
+
+/// An element of `/Annots` a plan takes out.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Taken {
+    /// Where in `/Annots` it was.
+    slot: usize,
+    /// The element, as it was written.
+    element: Object,
+    /// Where it's taken out of `/Annots` as it stands.
+    when: When,
+}
+
+#[cfg(test)]
+impl Taken {
+    /// `element`, listed at `slot`, taken out wherever it's listed still.
+    pub(crate) const fn always(slot: usize, element: Object) -> Self {
+        Self {
+            slot,
+            element,
+            when: When::Always,
+        }
+    }
+}
+
+/// Where an element a plan takes out is taken out of `/Annots` as it stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum When {
+    /// Wherever it's listed: an annotation flattened, or a value that's
+    /// neither a dictionary nor a reference.
+    Always,
+    /// Where it still names no annotation: a reference that named none when
+    /// the plan was made, at whose number one may have been written since.
+    NamesNone,
+    /// Where it's listed as it was, and so is the reference `of` at `first`,
+    /// which the plan keeps: a second mention of the one annotation, which
+    /// ISO's rules read once.
+    Repeats { first: usize, of: ObjectId },
+}
+
+/// What `element` of `/Annots` names, read as [`page_annots`] reads it: none
+/// where that's no dictionary, else the dictionary's object, none for one
+/// that's the element itself.
+fn named<'o, R: Resolve<'o>>(
+    objects: R,
+    element: &'o Object,
+    rules: Rules,
+) -> Result<Option<Option<ObjectId>>, Error> {
+    let mut reader = Reader {
+        objects,
+        rules,
+        budget: &mut Budget::default(),
+        sink: &mut (),
+    };
+    let (entry, _) = reader.element(element, None, Fault::AnnotNotDict)?;
+    let entry = entry.filter(|(object, _)| matches!(object.value(), Value::Dict(_)));
+    Ok(entry.map(|(_, id)| id))
+}
+
 /// Result of planning annotation flattening for a single page.
 ///
 /// Its `Debug` implementation reports byte lengths and counts rather than raw
@@ -153,8 +233,12 @@ pub struct FlattenPlan {
     /// Collision-free `(xobject_name, form_stream_id)` bindings to add to the
     /// page's `/Resources/XObject` dictionary.
     pub xobject_bindings: Vec<(Vec<u8>, ObjectId)>,
-    /// `/Annots` array elements kept on the page (empty when every annotation
-    /// was selected for flattening).
+    /// `/Annots` array elements kept on the page as the plan read it (empty
+    /// when every annotation was selected for flattening).
+    ///
+    /// It's what the plan says of the page, not what [`Self::apply`] writes:
+    /// that takes the others out of `/Annots` as it stands then, so changing
+    /// this changes nothing written.
     pub kept_annots: Vec<Object>,
     /// Indirect `ObjectId`s of annotations removed from `/Annots` (useful for
     /// pruning structure-tree `/OBJR` or `/AcroForm/Fields` entries).
@@ -164,6 +248,11 @@ pub struct FlattenPlan {
     pub drawn_count: usize,
     /// Number of `/Annots` slots removed from the page.
     pub removed_count: usize,
+    /// The elements of `/Annots` that aren't kept, in order.
+    pub(crate) taken: Vec<Taken>,
+    /// Each form `overlay_content` draws, and the matrix it's placed by, in
+    /// order.
+    pub(crate) draws: Vec<(ObjectId, Matrix)>,
 }
 
 impl fmt::Debug for FlattenPlan {
@@ -175,7 +264,7 @@ impl fmt::Debug for FlattenPlan {
             .field("removed_ids", &self.removed_ids)
             .field("drawn_count", &self.drawn_count)
             .field("removed_count", &self.removed_count)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -214,6 +303,78 @@ impl FlattenPlan {
         out.extend_from_slice(&close);
         out.extend_from_slice(&self.overlay_content);
         out
+    }
+
+    /// `listed`, a page's `/Annots` as it stands, less what the plan takes
+    /// out: each element where it was if it's there still, else the first
+    /// like it, a reference by its number and any other by its value, which
+    /// for one read from a file is where it was read too.
+    pub(crate) fn remaining<'o, R: Resolve<'o> + Copy>(
+        &self,
+        objects: R,
+        listed: &'o [Object],
+        rules: Rules,
+    ) -> Result<Vec<Object>, Error> {
+        let lists = |slot: usize, element: &Object| {
+            listed.get(slot).is_some_and(|there| {
+                match (there.as_reference(), element.as_reference()) {
+                    (Some(there), Some(id)) => there == id,
+                    _ => there == element,
+                }
+            })
+        };
+        let mut stays = vec![true; listed.len()];
+        let mut moved = Vec::new();
+        for taken in &self.taken {
+            if !lists(taken.slot, &taken.element) {
+                moved.push(taken);
+                continue;
+            }
+            stays[taken.slot] = match taken.when {
+                When::Always => false,
+                When::NamesNone => named(objects, &listed[taken.slot], rules)?.is_some(),
+                When::Repeats { first, of } => {
+                    listed.get(first).and_then(Object::as_reference) != Some(of)
+                }
+            };
+        }
+        if !moved.is_empty() {
+            // Where each reference not taken yet is, and each other element.
+            let mut references: HashMap<ObjectId, VecDeque<usize>> = HashMap::new();
+            let mut others = Vec::new();
+            for (slot, element) in listed.iter().enumerate().filter(|&(slot, _)| stays[slot]) {
+                match element.as_reference() {
+                    Some(id) => references.entry(id).or_default().push_back(slot),
+                    None => others.push(slot),
+                }
+            }
+            // What's moved is most often moved alike, so each is looked for
+            // from where the last was found.
+            let mut from = 0;
+            for taken in moved {
+                let slot = match (taken.element.as_reference(), taken.when) {
+                    (_, When::Repeats { .. }) => None,
+                    (Some(id), _) => references.get_mut(&id).and_then(VecDeque::pop_front),
+                    (None, _) => {
+                        let mut places = (from..others.len()).chain(0..from);
+                        let place = places.find(|&place| {
+                            stays[others[place]] && listed[others[place]] == taken.element
+                        });
+                        place.map(|place| {
+                            from = place + 1;
+                            others[place]
+                        })
+                    }
+                };
+                let Some(slot) = slot else {
+                    continue;
+                };
+                stays[slot] = taken.when == When::NamesNone
+                    && named(objects, &listed[slot], rules)?.is_some();
+            }
+        }
+        let remaining = listed.iter().zip(stays).filter(|(_, stays)| *stays);
+        Ok(remaining.map(|(element, _)| element.clone()).collect())
     }
 }
 
@@ -295,7 +456,7 @@ where
         .array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
         .map(|(items, ..)| items);
 
-    let mut canvas = Canvas::new();
+    let mut draws = Vec::new();
     let mut kept_slots = vec![true; raw_items.map_or(0, <[Object]>::len)];
     let mut removed_ids = Vec::new();
     let mut drawn_count = 0usize;
@@ -369,32 +530,54 @@ where
         else {
             continue;
         };
-        canvas.draw_xobject(Res::written(form_id), place_mat);
+        draws.push((form_id, place_mat));
         drawn_count += 1;
     }
 
     let reserved = Reserved::read(objects, page_resources);
-    let (overlay_content, needs) = canvas.finish(&reserved);
-    let mut xobject_bindings = Vec::with_capacity(needs.0.len());
-    for need in needs.0 {
-        if need.kind == ResKind::XObject
-            && let ResBody::Written(id) = need.res.body()
-        {
-            xobject_bindings.push((need.name, *id));
+    let (overlay_content, xobject_bindings) = overlay(&draws, &reserved);
+
+    // The slots an annotation was read from, and the first each object is at.
+    let mut read_slots = vec![false; kept_slots.len()];
+    let mut first_slots = HashMap::new();
+    for annot in &annots {
+        let Some(slot) = annot.index().filter(|&slot| slot < read_slots.len()) else {
+            continue;
+        };
+        read_slots[slot] = true;
+        if let Some(id) = annot.id() {
+            first_slots.entry(id).or_insert(slot);
         }
     }
-
     let mut kept_annots = Vec::new();
-    if let Some(items) = raw_items {
-        for (idx, item) in items.iter().enumerate() {
-            // Drop dangling/non-dict entries alongside flattened slots, keeping
-            // only slots that resolved to an unselected annotation.
-            if kept_slots.get(idx).copied().unwrap_or(false)
-                && annots.iter().any(|a| a.index() == Some(idx))
-            {
-                kept_annots.push(item.clone());
-            }
+    let mut taken = Vec::new();
+    for (slot, item) in raw_items.unwrap_or_default().iter().enumerate() {
+        if kept_slots[slot] && read_slots[slot] {
+            kept_annots.push(item.clone());
+            continue;
         }
+        // Dangling and non-dictionary entries are dropped alongside
+        // flattened slots, as is an annotation listed again, which ISO's
+        // rules read once.
+        let mut when = When::Always;
+        if kept_slots[slot] && item.as_reference().is_some() {
+            when = match named(objects, item, rules)? {
+                None => When::NamesNone,
+                Some(id) => {
+                    let first = id.and_then(|id| first_slots.get(&id).copied());
+                    let kept = first.filter(|&first| kept_slots[first]);
+                    match kept.and_then(|first| Some((first, raw_items?[first].as_reference()?))) {
+                        Some((first, of)) => When::Repeats { first, of },
+                        None => When::Always,
+                    }
+                }
+            };
+        }
+        taken.push(Taken {
+            slot,
+            element: item.clone(),
+            when,
+        });
     }
 
     Ok(FlattenPlan {
@@ -404,5 +587,7 @@ where
         removed_ids,
         drawn_count,
         removed_count,
+        taken,
+        draws,
     })
 }

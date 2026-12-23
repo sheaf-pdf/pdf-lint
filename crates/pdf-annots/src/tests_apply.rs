@@ -8,10 +8,16 @@ use pdf_content_streams::{Balance, Concat, Need, Res, ResCx, ResKind, ResourceNe
 use pdf_gfx::{Matrix, Rect};
 use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::store::{ObjectStore, Overlay};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, WithStreams, dict};
+use pdf_objects::store::{ObjectStore, Overlay, Stored};
+use pdf_objects::{
+    Dict, Object, ObjectId, Resolve, Span, Stream, Unreadable, Why, WithStreams, dict,
+};
 
-use crate::{AnnotColor, BuiltAnnot, Cap, Error, FlattenPlan, SynthesizedAp, TextIcon};
+use crate::flatten::Taken;
+use crate::{
+    Annot, AnnotColor, AnnotSubtype, BuiltAnnot, Cap, Error, FlattenOpts, FlattenPlan,
+    SynthesizedAp, TextIcon, plan_flatten_filtered,
+};
 
 /// A resolver of a map's objects that says why for each it lists that doesn't read.
 struct Unreads<'m> {
@@ -56,17 +62,21 @@ fn note() -> BuiltAnnot {
     BuiltAnnot::text_note(rect, "a note", TextIcon::Note, AnnotColor::Gray(0.0))
 }
 
-/// A plan that draws `overlay` with `bindings` and keeps `kept`.
-fn plan_of(overlay: &[u8], bindings: &[(&[u8], u32)], kept: Vec<Object>) -> FlattenPlan {
+/// A plan that draws `overlay` with `bindings` and takes `taken` out of `/Annots`.
+fn plan_of(overlay: &[u8], bindings: &[(&[u8], u32)], taken: Vec<Object>) -> FlattenPlan {
     FlattenPlan {
         overlay_content: overlay.to_vec(),
         xobject_bindings: (bindings.iter())
             .map(|&(name, n)| (name.to_vec(), id(n)))
             .collect(),
-        kept_annots: kept,
+        kept_annots: vec![],
         removed_ids: vec![id(90)],
         drawn_count: usize::from(!overlay.is_empty()),
         removed_count: 1,
+        taken: (taken.into_iter().enumerate())
+            .map(|(slot, element)| Taken::always(slot, element))
+            .collect(),
+        draws: vec![],
     }
 }
 
@@ -305,7 +315,7 @@ fn a_flattening_binds_in_resources_of_the_page_s_own() {
         at(5, dict! { "Fm0" => r(7) }),
     ]);
     let mut store = Overlay::new(&file, 9);
-    let plan = plan_of(b"/Fm1 Do", &[(b"Fm1", 8)], vec![r(9)]);
+    let plan = plan_of(b"/Fm1 Do", &[(b"Fm1", 8)], vec![r(8)]);
     plan.apply(&mut store, id(1), Rules::Iso, Balance::default())
         .unwrap();
     let page = dict_at(&store, 1);
@@ -331,7 +341,7 @@ fn a_flattening_binds_in_resources_of_the_page_s_own() {
         unread: BTreeMap::from([(id(2), Why::Locked)]),
     };
     let mut store = Overlay::new(&unreads, 9);
-    plan_of(b"0 g", &[], vec![])
+    plan_of(b"0 g", &[], vec![r(9), r(8)])
         .apply(&mut store, id(1), Rules::Iso, Balance::default())
         .unwrap();
     let page = dict_at(&store, 1);
@@ -551,6 +561,291 @@ fn an_overlay_is_isolated_from_content_out_of_balance() {
     assert_eq!(drawn_over(&past), [Some(Matrix::IDENTITY); 2]);
 }
 
+/// A form drawn over its whole box.
+fn form() -> Stream {
+    let bbox = vec![Object::from(0), 0.into(), 10.into(), 10.into()];
+    let header = dict! { "Subtype" => Object::name("Form"), "BBox" => bbox };
+    Stream::new(header, b"0 0 10 10 re f".to_vec())
+}
+
+/// An annotation of `subtype` drawn by form 20, `contents` its text.
+fn drawn(subtype: &str, contents: &str) -> Dict {
+    dict! {
+        "Subtype" => Object::name(subtype),
+        "Rect" => vec![Object::from(10), 10.into(), 20.into(), 20.into()],
+        "AP" => dict! { "N" => r(20) },
+        "Contents" => Object::text(contents),
+    }
+}
+
+/// The plan of page 1 of `store` by `rules`, the annotations `select` takes flattened.
+fn planned<S: ObjectStore + ?Sized>(
+    store: &S,
+    rules: Rules,
+    select: impl Fn(&Annot<'_>) -> bool,
+) -> FlattenPlan {
+    let page = dict_at(store, 1);
+    let resources = page.get(b"Resources");
+    let budget = &mut Budget::default();
+    let opts = FlattenOpts::DEFAULT;
+    let stored = Stored::new(store);
+    plan_flatten_filtered(
+        stored,
+        page,
+        Some(id(1)),
+        resources,
+        rules,
+        opts,
+        select,
+        budget,
+    )
+    .unwrap()
+}
+
+/// Page 1 of `store` with `value` under `key`, or nothing.
+fn set_page(store: &mut impl ObjectStore, key: &str, value: Option<Object>) {
+    let mut page = store.lookup(id(1)).unwrap().unwrap().clone();
+    let dict = page.as_dict_mut().unwrap();
+    match value {
+        Some(value) => dict.set(key, value),
+        None => drop(dict.remove(key.as_bytes())),
+    }
+    store.put(id(1), page);
+}
+
+/// A plan takes what it flattened, and what named no annotation, out of `/Annots` as it stands:
+/// what was added since stays, what was taken out stays out, and a dictionary written in the
+/// array is taken once, where it's still the same.
+#[test]
+fn a_flattening_takes_what_it_drew_out_of_the_annotations_there_are() {
+    let direct = || Object::from(drawn("Stamp", "direct"));
+    let changed = || Object::from(drawn("Stamp", "changed"));
+    let planned_of = vec![r(10), direct(), r(11), r(50), Object::null()];
+    let file = BTreeMap::from([
+        at(1, page_of(dict! { "Annots" => planned_of.clone() })),
+        at(10, drawn("Stamp", "flattened")),
+        at(11, drawn("Link", "kept")),
+        at(12, drawn("Square", "added")),
+        at(20, form()),
+    ]);
+    let not_link = |annot: &Annot<'_>| *annot.subtype() != AnnotSubtype::Link;
+    let with = |before: Vec<Object>, after: Vec<Object>| {
+        Some([before, planned_of.clone(), after].concat().into())
+    };
+    let cases: [(Option<Object>, Option<Object>); 12] = [
+        (with(vec![], vec![]), Some(vec![r(11)].into())),
+        (with(vec![], vec![r(12)]), Some(vec![r(11), r(12)].into())),
+        (with(vec![r(12)], vec![]), Some(vec![r(12), r(11)].into())),
+        (
+            Some(vec![r(12), r(50), r(11), direct(), r(10)].into()),
+            Some(vec![r(12), r(11)].into()),
+        ),
+        (Some(vec![r(10), r(50)].into()), None),
+        (Some(vec![r(12)].into()), Some(vec![r(12)].into())),
+        (
+            Some(vec![direct(), direct(), r(11)].into()),
+            Some(vec![direct(), r(11)].into()),
+        ),
+        (
+            Some(vec![r(10), changed(), r(11)].into()),
+            Some(vec![changed(), r(11)].into()),
+        ),
+        // The array named through a chain of references is copied in.
+        (Some(r(31)), Some(vec![r(12), r(11)].into())),
+        // None, and what isn't one, are left as they are.
+        (None, None),
+        (Some(Object::from(5)), Some(Object::from(5))),
+        (Some(vec![].into()), None),
+    ];
+    for (rules, (annots, left)) in [Rules::Iso, Rules::Pdfium]
+        .into_iter()
+        .flat_map(|rules| cases.iter().map(move |case| (rules, case)))
+    {
+        let mut store = Overlay::new(&file, 40);
+        let plan = planned(&store, rules, not_link);
+        assert_eq!((plan.drawn_count, plan.removed_count), (2, 2));
+        assert_eq!(plan.kept_annots, [r(11)]);
+        let array = Object::from(vec![r(12), r(10), r(11)]);
+        store.put(id(30), array.clone());
+        store.put(id(31), r(30));
+        set_page(&mut store, "Annots", annots.clone());
+        plan.apply(&mut store, id(1), rules, Balance::default())
+            .unwrap();
+        assert_eq!(
+            dict_at(&store, 1).get(b"Annots"),
+            left.as_ref(),
+            "{rules:?} {annots:?}"
+        );
+        assert_eq!(store.lookup(id(30)).unwrap(), Some(&array));
+    }
+
+    // An annotation written since at a number that held none stays, where the array is as it
+    // was and where it isn't; one flattened goes, whatever its number holds now.
+    for before in [vec![], vec![r(12)]] {
+        let mut store = Overlay::new(&file, 40);
+        let plan = planned(&store, Rules::Iso, not_link);
+        store.put(id(50), drawn("Square", "written since").into());
+        store.put(id(10), Object::null());
+        set_page(&mut store, "Annots", with(before.clone(), vec![]));
+        plan.apply(&mut store, id(1), Rules::Iso, Balance::default())
+            .unwrap();
+        let left = [before, vec![r(11), r(50)]].concat();
+        assert_eq!(dict_at(&store, 1).get(b"Annots"), Some(&Object::from(left)));
+    }
+
+    // Two dictionaries alike and another, all flattened and all moved: each goes once.
+    let file = BTreeMap::from([
+        at(
+            1,
+            page_of(dict! { "Annots" => vec![direct(), changed(), direct()] }),
+        ),
+        at(20, form()),
+    ]);
+    let mut store = Overlay::new(&file, 40);
+    let plan = planned(&store, Rules::Iso, not_link);
+    let moved = vec![r(12), r(11), changed(), direct(), direct()];
+    set_page(&mut store, "Annots", Some(moved.into()));
+    plan.apply(&mut store, id(1), Rules::Iso, Balance::default())
+        .unwrap();
+    assert_eq!(
+        dict_at(&store, 1).get(b"Annots"),
+        Some(&Object::from(vec![r(12), r(11)]))
+    );
+
+    // Two dictionaries alike but read from two places: the one flattened is taken.
+    let at_byte =
+        |start| Object::from(drawn("Stamp", "alike")).with_span(Span::new(None, start, start + 9));
+    let file = BTreeMap::from([
+        at(
+            1,
+            page_of(dict! { "Annots" => vec![at_byte(100), at_byte(200)] }),
+        ),
+        at(20, form()),
+    ]);
+    let mut store = Overlay::new(&file, 40);
+    let plan = planned(&store, Rules::Iso, |annot| annot.index() == Some(1));
+    set_page(
+        &mut store,
+        "Annots",
+        Some(vec![r(12), at_byte(100), at_byte(200)].into()),
+    );
+    plan.apply(&mut store, id(1), Rules::Iso, Balance::default())
+        .unwrap();
+    assert_eq!(
+        dict_at(&store, 1).get(b"Annots"),
+        Some(&Object::from(vec![r(12), at_byte(100)]))
+    );
+}
+
+/// An annotation listed twice: PDFium's rules read each mention, and the one flattened is the
+/// one taken; ISO's read the first, and the second goes with the flattening, but never the only
+/// one left of an annotation that's kept.
+#[test]
+fn a_flattening_of_an_annotation_listed_twice_keeps_what_the_plan_does() {
+    let file = |annots: &[u32]| {
+        let annots: Vec<_> = annots.iter().map(|&n| r(n)).collect();
+        BTreeMap::from([
+            at(1, page_of(dict! { "Annots" => annots })),
+            at(10, drawn("Stamp", "flattened")),
+            at(11, drawn("Link", "kept")),
+            at(13, r(11)),
+            at(20, form()),
+        ])
+    };
+    let applied = |planned_of: &[u32], now: &[u32], rules, slot: usize| {
+        let file = file(planned_of);
+        let mut store = Overlay::new(&file, 40);
+        let plan = planned(&store, rules, |annot| annot.index() == Some(slot));
+        let now: Vec<_> = now.iter().map(|&n| r(n)).collect();
+        set_page(&mut store, "Annots", Some(now.into()));
+        plan.apply(&mut store, id(1), rules, Balance::default())
+            .unwrap();
+        let left = dict_at(&store, 1).get(b"Annots");
+        let left = left.and_then(Object::as_array).unwrap_or_default();
+        let left: Vec<_> = (left.iter())
+            .map(|element| element.as_reference().unwrap().number)
+            .collect();
+        left
+    };
+    // The third is flattened, not the first.
+    let listed = &[10, 11, 10][..];
+    assert_eq!(applied(listed, listed, Rules::Pdfium, 2), [10, 11]);
+    // Moved, one mention is taken for one flattened.
+    assert_eq!(applied(listed, &[11, 10, 10], Rules::Pdfium, 2), [11, 10]);
+    // By ISO's rules both mentions of one flattened go.
+    assert_eq!(applied(listed, listed, Rules::Iso, 0), [11]);
+    assert_eq!(applied(listed, &[12, 10, 11, 10], Rules::Iso, 0), [12, 11]);
+    // One kept is listed once, the second mention by another reference among them.
+    for listed in [&[11, 10, 11][..], &[11, 10, 13]] {
+        assert_eq!(applied(listed, listed, Rules::Iso, 1), [11]);
+        // The first mention gone, the second is all there is.
+        assert_eq!(applied(listed, &listed[1..], Rules::Iso, 1), listed[2..]);
+        assert_eq!(
+            applied(listed, &[12, 10, listed[2]], Rules::Iso, 1),
+            [12, listed[2]]
+        );
+    }
+}
+
+/// A name the plan gave a form that names another object by the time it's applied is left to
+/// it, the overlay drawn anew with its form under another; one that names the form already, and
+/// one no longer bound, are the plan's still, its overlay written as it is.
+#[test]
+fn a_flattening_binds_no_name_bound_to_another_since() {
+    let square = || Object::from(drawn("Square", "a square"));
+    let file = BTreeMap::from([
+        at(1, page_of(dict! { "Annots" => vec![square()] })),
+        at(20, form()),
+    ]);
+    let store = Overlay::new(&file, 40);
+    let plan = planned(&store, Rules::Iso, |_| true);
+    let [(name, form)] = &plan.xobject_bindings[..] else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(*form, id(20));
+    for (bound, kept) in [
+        (None, true),
+        (Some(r(20)), true),
+        (Some(r(33)), false),
+        (Some(Object::from(5)), false),
+    ] {
+        let mut store = Overlay::new(&file, 40);
+        let mut xobjects = dict! { "Other" => r(34) };
+        if let Some(bound) = &bound {
+            xobjects.set(name, bound.clone());
+        }
+        // Inherited by reference, so read where the plan read none.
+        store.put(
+            id(35),
+            Object::from(dict! { "XObject" => xobjects.clone() }),
+        );
+        set_page(&mut store, "Resources", Some(r(35)));
+        plan.apply(&mut store, id(1), Rules::Iso, Balance::default())
+            .unwrap();
+        let page = dict_at(&store, 1);
+        let resources = page.get(b"Resources").and_then(Object::as_dict).unwrap();
+        let written = resources.get(b"XObject").and_then(Object::as_dict).unwrap();
+        for (name, bound) in xobjects.iter() {
+            assert_eq!(written.get(name), Some(bound));
+        }
+        let mut forms = written.iter().filter(|(_, bound)| **bound == r(20));
+        let (given, _) = forms.next().unwrap();
+        assert!(forms.next().is_none());
+        assert_eq!(given == &name[..], kept, "{bound:?}");
+        // The plan's overlay, its form under the name it's given.
+        let overlay = page
+            .get(b"Contents")
+            .and_then(Object::as_reference)
+            .unwrap();
+        let overlay = store.lookup(overlay).unwrap().unwrap().as_stream().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        assert_eq!(
+            text(overlay.data.bytes().unwrap()),
+            text(&plan.overlay_content).replace(&text(name), &text(given))
+        );
+    }
+}
+
 /// What a flattening reads is read by the triage: a `/Resources`, an `/XObject`, a `/Contents`
 /// or a node up the `/Parent`s that doesn't read for the caller's reason fails the write, and
 /// so does the page itself; a page that isn't one is no page, a plan that changes nothing
@@ -570,6 +865,8 @@ fn a_locked_resources_fails_the_flattening_and_changes_nothing() {
             dict! { "Type" => Object::name("Pages"), "Kids" => vec![r(4)] },
         ),
         at(6, page_of(dict! { "Contents" => r(9) })),
+        at(7, page_of(dict! { "Annots" => r(8) })),
+        at(8, vec![r(9)]),
         at(9, Stream::new(Dict::new(), b"0 g".to_vec())),
     ]);
     let cases = [
@@ -578,6 +875,7 @@ fn a_locked_resources_fails_the_flattening_and_changes_nothing() {
         (1, 9, Why::Bounds),
         (4, 5, Why::Locked),
         (6, 6, Why::Filter),
+        (7, 8, Why::Locked),
     ];
     for (target, unread, why) in cases {
         let unreads = Unreads {
@@ -603,9 +901,9 @@ fn a_locked_resources_fails_the_flattening_and_changes_nothing() {
         .unwrap();
     assert!(store.puts().is_empty());
     let err = FlattenPlan::default()
-        .apply(&mut store, id(7), Rules::Iso, Balance::default())
+        .apply(&mut store, id(99), Rules::Iso, Balance::default())
         .unwrap_err();
-    assert_eq!(err, Error::NoPage(id(7)));
+    assert_eq!(err, Error::NoPage(id(99)));
 }
 
 /// A `/Parent` chain the page tree's walk fails on fails the flattening: one deeper than
