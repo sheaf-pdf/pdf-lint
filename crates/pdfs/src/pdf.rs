@@ -545,13 +545,26 @@ impl<S: ByteSource> Pdf<S> {
     }
 
     /// Its interactive form (ISO 32000-2, 12.7.3), the `/AcroForm` its
-    /// catalog names, with its field tree read by the file's rules (pdf-forms'
-    /// [`Form::read`](pdf_forms::Form::read)) within a budget of the file's
-    /// [`Options::bounds`](crate::Options::bounds): each field, widget and
-    /// item a unit of its work, and what's kept of them of its memory. None
-    /// where the catalog names no form dictionary. Nothing departing from the
-    /// clause is told: [`Pdf::form_with`] tells it, a field that's damaged
-    /// among it, which is left out.
+    /// catalog names, with its field tree and where its widgets are on every
+    /// page, read by the file's rules (pdf-forms'
+    /// [`Form::read_on`](pdf_forms::Form::read_on)) within a budget of the
+    /// file's [`Options::bounds`](crate::Options::bounds): each field, widget
+    /// and item, each page and each element of its `/Annots` a unit of its
+    /// work, and what's kept of them of its memory. None where the catalog
+    /// names no form dictionary and, by PDFium's rules, no page has a widget
+    /// that makes a form. Nothing departing from the clause is told:
+    /// [`Pdf::form_with`] tells it, a field that's damaged among it, which is
+    /// left out.
+    ///
+    /// By PDFium's rules, the facade's default, the form has the pages'
+    /// widgets that no field `/Fields` reaches has, as PDFium gives them
+    /// fields once it has loaded each page
+    /// ([`Widget::is_adopted`](pdf_forms::Widget::is_adopted)). The pages are
+    /// [`Pdf::pages`]', read once for the file. A file whose page tree gives
+    /// none (it lists no page, loops, or is past pdf-semantics' caps) still
+    /// has its form, with no places. For the form's own tree alone, no page
+    /// read, call [`pdf_forms::Form::read`] with [`Pdf::reading`] and
+    /// [`Pdf::catalog`].
     ///
     /// ```
     /// use pdfs::pdf_objects::dict;
@@ -580,7 +593,9 @@ impl<S: ByteSource> Pdf<S> {
     /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
     /// fails; [`Error::Forms`] where the form's fields, widgets and items, or
     /// what's kept of them, are past the budget, or an object of it doesn't
-    /// read for the reader's own reason, behind a password among them.
+    /// read for the reader's own reason, behind a password among them; and
+    /// [`Error::Semantics`] where one of the page tree doesn't, as
+    /// [`Pdf::pages`] fails.
     pub fn form(&self) -> Result<Option<pdf_forms::Form<'_>>, Error> {
         self.form_with(&mut ())
     }
@@ -596,10 +611,32 @@ impl<S: ByteSource> Pdf<S> {
         sink: &mut K,
     ) -> Result<Option<pdf_forms::Form<'_>>, Error> {
         phase!(DEBUG, "form");
+        use pdf_semantics::Error::Pages;
+
         let catalog = self.catalog()?;
-        let read = pdf_forms::Form::read_with(
+        // A tree that's no use for its pages is no reason to go without the
+        // form; one that doesn't read may be, read otherwise.
+        let table = match self.cached_page_table() {
+            Ok(table) => Some(table),
+            Err(Error::Semantics(Pages(
+                pages::Error::NoPages
+                | pages::Error::Cycle
+                | pages::Error::ParentLoop
+                | pages::Error::TooDeep
+                | pages::Error::TooManyPages,
+            ))) => None,
+            Err(error) => return Err(error),
+        };
+        let listed = table.into_iter().flat_map(|table| {
+            (0..table.len()).filter_map(|index| {
+                let page = table.get(&self.reading, index)?;
+                Some(pdf_forms::FormPage::new(index, page.dict?, page.id))
+            })
+        });
+        let read = pdf_forms::Form::read_on(
             &self.reading,
             catalog,
+            listed,
             self.rules,
             &mut self.budget(),
             sink,

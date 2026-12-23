@@ -6,6 +6,8 @@
 use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pdf_fixtures::fixture::{self, Body, Xref};
 use pdfs::pdf_content_streams::{Pushed, TooLarge};
@@ -507,6 +509,78 @@ fn form_file(eighth: &[u8]) -> Vec<u8> {
     fixture::assembled("1.7", &objects, "<< /Root 1 0 R /Size 9 >>")
 }
 
+/// A file's form is read on its pages: where each widget is, by the page's
+/// index, and by PDFium's rules, the facade's own, the widgets no field has;
+/// a file with no `/AcroForm` has a form of those alone. A page tree that
+/// gives no pages leaves the form its tree, with no places.
+#[test]
+fn a_files_form_is_read_on_its_pages() {
+    let written = |catalog: &'static [u8], pages: &'static [u8]| {
+        let objects: [(u32, &[u8]); 7] = [
+            (1, catalog),
+            (2, pages),
+            (3, b"<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>"),
+            (4, b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>"),
+            (5, b"<< /Fields [6 0 R] >>"),
+            (6, b"<< /FT /Tx /T (in) /Subtype /Widget >>"),
+            (7, b"<< /FT /Tx /T (out) /Subtype /Widget >>"),
+        ];
+        fixture::assembled("1.7", &objects, "<< /Root 1 0 R /Size 8 >>")
+    };
+    let read = |file: &[u8], rules| {
+        let mut options = Options::DEFAULT;
+        options.rules = rules;
+        let pdf = options.from_bytes(file).unwrap();
+        let form = pdf.form().unwrap()?;
+        let place = |at: &pdfs::forms::Placed| {
+            let widget = &form.fields()[at.field].widgets()[at.widget];
+            (
+                at.page,
+                at.slot,
+                form.full_name(at.field).unwrap(),
+                widget.is_adopted(),
+            )
+        };
+        let places: Vec<_> = form.placed().iter().map(place).collect();
+        Some((form.dict().is_some(), form.fields().len(), places))
+    };
+    let at = |page, slot, name: &str, adopted| (page, slot, name.to_owned(), adopted);
+
+    const FORM: &[u8] = b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>";
+    const PAGES: &[u8] = b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 9 9] >>";
+    let file = written(FORM, PAGES);
+    assert_eq!(Options::DEFAULT.rules, Rules::Pdfium);
+    let places = vec![
+        at(0, 0, "out", true),
+        at(1, 0, "in", false),
+        at(1, 1, "out", true),
+    ];
+    assert_eq!(read(&file, Rules::Pdfium), Some((true, 2, places)));
+    let places = vec![at(1, 0, "in", false)];
+    assert_eq!(read(&file, Rules::Iso), Some((true, 1, places)));
+
+    let file = written(b"<< /Type /Catalog /Pages 2 0 R >>", PAGES);
+    let places = vec![
+        at(0, 0, "out", true),
+        at(1, 0, "in", true),
+        at(1, 1, "out", true),
+    ];
+    assert_eq!(read(&file, Rules::Pdfium), Some((false, 2, places)));
+    assert_eq!(read(&file, Rules::Iso), None);
+
+    // No page tree, and one that loops or lists none.
+    for (catalog, pages) in [
+        (&b"<< /Type /Catalog /AcroForm 5 0 R >>"[..], PAGES),
+        (FORM, b"<< /Type /Pages /Kids [2 0 R] /Count 1 >>"),
+        (FORM, b"<< /Type /Pages /Kids [] /Count 0 >>"),
+    ] {
+        let file = written(catalog, pages);
+        let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        assert!(matches!(pdf.pages(), Err(Error::Semantics(_))));
+        assert_eq!(read(&file, Rules::Pdfium), Some((true, 1, vec![])));
+    }
+}
+
 /// A file's interactive form, read by its rules within a budget of its
 /// bounds: its fields as typed; none where its catalog names none; a field
 /// that's damaged told and left out, the rest read; and a form past the
@@ -570,8 +644,8 @@ fn a_files_form_is_read_within_its_bounds() {
     let quiet = pdf.form().unwrap().unwrap();
     assert_eq!(quiet.fields().iter().map(read).collect::<Vec<_>>(), fields);
 
-    // Past the budget's work, a unit a field: refused, pdf-forms' error
-    // kept.
+    // Past the budget's work, a unit a field and a page: refused,
+    // pdf-forms' error kept.
     let file = form_file(b"<< /FT /Tx /T (third) /V (C) >>");
     let mut options = Options::DEFAULT;
     options.bounds = Bounds::DEFAULT.with_work(2);
@@ -590,7 +664,7 @@ fn a_files_form_is_read_within_its_bounds() {
         Error::Forms(pdfs::forms::Error::Budget(_))
     ));
     let mut options = Options::DEFAULT;
-    options.bounds = Bounds::DEFAULT.with_work(3);
+    options.bounds = Bounds::DEFAULT.with_work(4);
     let pdf = options.from_bytes(&file[..]).unwrap();
     assert_eq!(pdf.form().unwrap().unwrap().fields().len(), 3);
 
@@ -932,6 +1006,41 @@ fn a_source_that_fails_is_an_error() {
     assert_eq!(refused.to_string(), "the file doesn't read");
     let said = pdfs::pdf_objects::chain(&refused).to_string();
     assert_eq!(said, "the file doesn't read: the disk is gone");
+}
+
+/// A source whose bytes stop coming, once it's told so.
+struct Stopped(Vec<u8>, Arc<AtomicBool>);
+
+impl ByteSource for Stopped {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn read_at(&self, at: Range<usize>) -> io::Result<Cow<'_, [u8]>> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(io::Error::other("the disk is gone"));
+        }
+        Ok(Cow::Borrowed(&self.0[at]))
+    }
+}
+
+/// A page tree that doesn't read for the reader's own reason fails the
+/// form's read, as it fails the pages', and isn't read as no pages.
+#[test]
+fn a_page_tree_that_doesnt_read_fails_the_form() {
+    use pdfs::pdf_semantics::{Error as Semantics, pages::Error as Pages};
+
+    let gone = Arc::new(AtomicBool::new(false));
+    let file = form_file(b"<< /FT /Tx /T (third) /V (C) >>");
+    let pdf = pdfs::from_bytes(Stopped(file, Arc::clone(&gone))).unwrap();
+    pdf.catalog().unwrap();
+    gone.store(true, Ordering::Relaxed);
+    for refused in [pdf.pages().unwrap_err(), pdf.form().unwrap_err()] {
+        let Error::Semantics(Semantics::Pages(Pages::Unreadable(unreadable))) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(unreadable.why, Why::Source);
+    }
 }
 
 /// A file opened by its path is read by position, held open, and known by

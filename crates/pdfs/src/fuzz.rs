@@ -322,7 +322,14 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
     let vw = pdf.catalog_view().map_err(words);
     let mut vw_faults = Vec::new();
     assert_eq!(vw, pdf.catalog_view_with(&mut vw_faults).map_err(words));
-    let fields = |form: Option<pdf_forms::Form<'_>>| form.map(|form| form.fields().len());
+    let listed = pdf.pages().map_or(0, |pages| pages.len());
+    let fields = |form: Option<pdf_forms::Form<'_>>| {
+        form.map(|form| {
+            // Each place on a page the file has.
+            assert!(form.placed().iter().all(|place| place.page < listed));
+            form.fields().len()
+        })
+    };
     let form = pdf.form().map(fields).map_err(words);
     let mut form_faults = Vec::new();
     let form_with = pdf.form_with(&mut form_faults).map(fields).map_err(words);
@@ -344,7 +351,7 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// content joined within its bounds and its operations walked, its fonts and
 /// its text, which fails only as its content does, its linearization's
 /// verdict, which holds and is judged whole only where it's linearized, and
-/// its form's fields, counted. With faults kept, every answer the same as with
+/// its form's fields, counted, each of its widgets' places on a page it has. With faults kept, every answer the same as with
 /// none looked for, which finds none; and under small bounds, the same
 /// promises. Its file edited, a page added to its page tree's root and a
 /// `/FreeText` to a page whose font the form's default resources are to hold,
@@ -1048,6 +1055,30 @@ mod tests {
         doc
     }
 
+    /// One page of two widgets, a text field's and a nameless one whose
+    /// parent nothing else names, in a file with no form.
+    fn with_widgets() -> Document {
+        let mut doc = one_page();
+        let rect = || [9, 9, 99, 30].map(Object::from).to_vec();
+        let mut page = doc.get_dict(ObjectId::new(3, 0)).unwrap().clone();
+        page.set("Annots", vec![r(5), r(6)]);
+        doc.insert(3, page);
+        let widget = dict! { "Subtype" => Object::name("Widget"), "Rect" => rect() };
+        let mut named = widget.clone();
+        named.set("FT", Object::name("Tx"));
+        named.set("T", Object::text("a"));
+        named.set("V", Object::text("Hi"));
+        doc.insert(5, named);
+        let mut nameless = widget;
+        nameless.set("Parent", r(7));
+        doc.insert(6, nameless);
+        doc.insert(
+            7,
+            dict! { "T" => Object::text("b"), "FT" => Object::name("Btn") },
+        );
+        doc
+    }
+
     /// Three pages under a root that gives them a color space: one drawing an
     /// inline image in it, one whose `/Contents` holds a stream, a reference
     /// to nothing and a dictionary, one with none; a title and two dates, one
@@ -1225,7 +1256,8 @@ mod tests {
         let seeds = [seeds, vec![whole, embedded_subset(), unread]].concat();
         // Last, so each seed before keeps its place.
         let form = written(&with_a_form(), XrefKind::Table, false, None);
-        [seeds, vec![form]].concat()
+        let widgets = written(&with_widgets(), XrefKind::Table, false, None);
+        [seeds, vec![form, widgets]].concat()
     }
 
     /// A mutation of `seed`, from `random`, as a fuzzer might make it.
