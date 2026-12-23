@@ -214,7 +214,9 @@ impl fmt::Debug for FieldValue<'_> {
 /// maximum length are the effective ones: the field's own, else the nearest
 /// ancestor's, and for the default appearance and quadding the form's after
 /// that; under PDFium's rules, a maximum length neither gives is the first
-/// of the field's widgets' to hold one ([`max_len`](Self::max_len)).
+/// of the field's widgets' to hold one ([`max_len`](Self::max_len)), and a
+/// field with no `/FT` entry of its own may take its type and flags from a
+/// widget ([`field_type`](Self::field_type)).
 /// [`dict`](Self::dict) has what the field itself holds.
 ///
 /// `Debug` prints numbers and counts, never the field's name or value.
@@ -272,14 +274,18 @@ impl<'o> Field<'o> {
         &self.kids
     }
 
-    /// Whether the field is terminal: none of its kids is a field.
+    /// Whether the field is terminal: none of its kids is a field. One that
+    /// isn't may have widgets too ([`widgets`](Self::widgets)).
     #[must_use]
     pub fn is_terminal(&self) -> bool {
         self.kids.is_empty()
     }
 
     /// The field's widgets, in `/Kids` order: the kids that are widgets, or the
-    /// field's own dictionary when it is a widget too.
+    /// field's own dictionary when it is a widget too. A kid with no name and
+    /// no kids of its own, beside one that is a field, is a widget of this
+    /// field under [`Rules::Pdfium`], as PDFium as of chromium/8152 has it,
+    /// and a terminal field of its own under [`Rules::Iso`].
     #[must_use]
     pub fn widgets(&self) -> &[Widget<'o>] {
         &self.widgets
@@ -291,7 +297,12 @@ impl<'o> Field<'o> {
         self.name.as_deref()
     }
 
-    /// The field's type (`/FT`).
+    /// The field's type (`/FT`). Under PDFium's rules as of chromium/8152 a
+    /// field with no entry of its own takes the type of its first widget that
+    /// has one, with that widget's `/Ff` for its [`flags`](Self::flags): over
+    /// the type it inherits where its first kid is a field, and only where it
+    /// inherits none where its first kid is a widget. Its kids that are
+    /// fields don't inherit it.
     #[must_use]
     pub const fn field_type(&self) -> Option<FieldType> {
         self.field_type

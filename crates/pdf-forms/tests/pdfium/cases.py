@@ -360,6 +360,91 @@ def cases():
         },
     )
 
+    # A nameless widget beside a named kid is its parent's, so its own /Ff and
+    # /V say nothing and the parent's hold, in either order of the kids.
+    named = b"<< /T (a) /Parent %d 0 R " + WIDGET + b" "
+    add(
+        "forms-mixed-kids-own-entries",
+        b"[5 0 R 8 0 R]",
+        b"[6 0 R 7 0 R 9 0 R 10 0 R]",
+        {
+            5: b"<< /T (top) /FT /Tx /Ff 4096 /V (top) /Kids [6 0 R 7 0 R] >>",
+            6: named % 5 + rect(0) + b" >>",
+            7: widget(5, 1, b"/Ff 0 /V (own)"),
+            8: b"<< /T (rev) /FT /Tx /Ff 4096 /V (rev) /Kids [10 0 R 9 0 R] >>",
+            9: named % 8 + rect(2) + b" >>",
+            10: widget(8, 3, b"/FT /Btn /Ff 32768 /V (own)"),
+        },
+    )
+    # A type only a nameless widget has is its parent's, with the widget's
+    # /Ff over the parent's own: the first widget's that has a type, by
+    # reference too, alone or beside a named kid (each here with a type and
+    # flags of its own); and none where the parent's /FT is there and names
+    # nothing.
+    typed = b"<< /T (a) /FT /Tx /Ff 0 /Parent %d 0 R " + WIDGET + b" "
+    radio = b"/FT /Btn /Ff 32768"
+    add(
+        "forms-type-on-widget",
+        b"[5 0 R 7 0 R 11 0 R 15 0 R 18 0 R 21 0 R]",
+        b"[6 0 R 8 0 R 9 0 R 10 0 R 12 0 R 13 0 R 14 0 R 16 0 R 17 0 R 19 0 R 20 0 R 22 0 R 23 0 R]",
+        {
+            5: b"<< /T (alone) /V (v) /Kids [6 0 R] >>",
+            6: widget(5, 0, b"/FT /Tx /Ff 4096"),
+            7: b"<< /T (second) /Ff 1 /V (v) /Kids [8 0 R 9 0 R 10 0 R] >>",
+            8: typed % 7 + rect(1) + b" >>",
+            9: widget(7, 2),
+            10: widget(7, 3, radio),
+            11: b"<< /T (two) /V (v) /Kids [12 0 R 13 0 R 14 0 R] >>",
+            12: typed % 11 + rect(4) + b" >>",
+            13: widget(11, 5, b"/FT 50 0 R /Ff 51 0 R"),
+            14: widget(11, 6, radio),
+            15: b"<< /T (flags) /Ff 4096 /V (v) /Kids [16 0 R 17 0 R] >>",
+            16: typed % 15 + rect(7) + b" >>",
+            17: widget(15, 8, b"/FT /Tx /V (own)"),
+            18: b"<< /T (null) /FT null /V (v) /Kids [19 0 R 20 0 R] >>",
+            19: typed % 18 + rect(9) + b" >>",
+            20: widget(18, 10, radio),
+            21: b"<< /T (dangling) /FT 99 0 R /V (v) /Kids [22 0 R 23 0 R] >>",
+            22: typed % 21 + rect(11) + b" >>",
+            23: widget(21, 12, radio),
+            50: b"/Tx",
+            51: b"4096",
+        },
+    )
+    # The parent beside a type its own parent has: the widget's is taken
+    # where the first kid is named, and the inherited one kept where the
+    # first is the widget.
+    add(
+        "forms-type-on-widget-over-inherited",
+        b"[4 0 R 8 0 R]",
+        b"[6 0 R 7 0 R 10 0 R 11 0 R]",
+        {
+            4: b"<< /T (g) /FT /Tx /Kids [5 0 R] >>",
+            5: b"<< /T (p) /V (v) /Parent 4 0 R /Kids [6 0 R 7 0 R] >>",
+            6: typed % 5 + rect(0) + b" >>",
+            7: widget(5, 1, radio),
+            8: b"<< /T (h) /FT /Tx /Kids [9 0 R] >>",
+            9: b"<< /T (p) /V (v) /Parent 8 0 R /Kids [11 0 R 10 0 R] >>",
+            10: typed % 9 + rect(2) + b" >>",
+            11: widget(9, 3, radio),
+        },
+    )
+    # What the parent takes, its named kid with no type of its own doesn't.
+    add(
+        "forms-type-on-widget-named-sibling",
+        b"[5 0 R 8 0 R]",
+        b"[6 0 R 7 0 R 10 0 R 11 0 R]",
+        {
+            5: b"<< /T (top) /Ff 4096 /V (top) /Kids [6 0 R 7 0 R] >>",
+            6: b"<< /T (a) /FT /Tx /Parent 5 0 R " + WIDGET + b" " + rect(0) + b" >>",
+            7: widget(5, 1, radio),
+            8: b"<< /T (g) /FT /Tx /Kids [9 0 R] >>",
+            9: b"<< /T (p) /V (v) /Parent 8 0 R /Kids [10 0 R 11 0 R] >>",
+            10: named % 9 + rect(2) + b" >>",
+            11: widget(9, 3, radio),
+        },
+    )
+
     # Annotations that aren't a tree's widgets.
     add(
         "forms-widget-outside-the-tree",
@@ -1271,6 +1356,16 @@ def ap_cases():
        fonts=[b"Helv"], fields=b"50 0 R",
        objs={50: b"<< /T (top) /FT /Tx /MaxLen 5 /DA (/Helv 12 Tf 0 g) /Q 2 /Kids [51 0 R 6 0 R] >>",
              51: b"<< /T (mid) /Parent 50 0 R /Kids [5 0 R] >>"})
+    # A nameless widget beside a named kid shows its parent's value, its own
+    # /V read by nothing, in either order of the kids.
+    ap("ap-mixed-kids",
+       [b"<< /T (a) /Parent 50 0 R /V (kid) " + WIDGET + b" /Rect " + BOX + b" >>",
+        b"<< /Parent 50 0 R /V (own) " + WIDGET + b" /Rect [10 40 110 60] >>",
+        b"<< /T (a) /Parent 51 0 R /V (kid) " + WIDGET + b" /Rect [10 70 110 90] >>",
+        b"<< /Parent 51 0 R /V (own) " + WIDGET + b" /Rect [10 100 110 120] >>"],
+       fonts=[b"Helv"], fields=b"50 0 R 51 0 R",
+       objs={50: b"<< /T (top) /FT /Tx /V (top) /DA (/Helv 12 Tf 0 g) /Kids [5 0 R 6 0 R] >>",
+             51: b"<< /T (rev) /FT /Tx /V (rev) /DA (/Helv 12 Tf 0 g) /Kids [8 0 R 7 0 R] >>"})
     # A comb field with no /MaxLen of its own takes its first widget's that
     # has one, for each of its widgets (PDFium's GetMaxLen): the second's
     # where the first has none, the first's before the second's, the

@@ -182,6 +182,9 @@ pub const SEEDS: &[&[u8]] = &[
     // Radio buttons in unison of one on state, `/1`, and the export values
     // `apple`, `pear`, `apple`: the first and the third go together.
     b"\x05\x03\x00\x03\x0b\x13\x0b\x00\x01\x02",
+    // Nameless widgets beside named kids: one with a type its field lacks,
+    // before and after the named one, and one under a type two up.
+    b"<< /AcroForm << /Fields [1 0 R 4 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (top) /V (top) /Ff 1 /Kids [2 0 R 3 0 R 3 0 R] >>\xff<< /T (a) /Parent 1 0 R /FT /Tx /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 1 0 R /FT /Btn /Ff 32768 /V (own) /MaxLen 3 /Subtype /Widget /Rect [0 30 20 50] >>\xff<< /T (g) /FT /Tx /Kids [5 0 R] >>\xff<< /T (p) /Parent 4 0 R /V /1 /Kids [6 0 R 7 0 R 8 0 R] >>\xff<< /T (b) /Parent 5 0 R /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /Parent 5 0 R /Subtype /Widget /Rect [0 90 20 110] >>\xff<< /Parent 5 0 R /FT /Ch /Ff 131072 /Subtype /Widget /Rect [30 90 90 110] >>",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
@@ -371,6 +374,13 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
                 let _ = widget.annot(objects, rules, &mut within.budget());
             }
         }
+        // Every widget is one of `terminals`' fields'.
+        let shown: usize = form
+            .terminals()
+            .map(|(_, field)| field.widgets().len())
+            .sum();
+        let all: usize = fields.iter().map(|field| field.widgets().len()).sum();
+        assert_eq!(shown, all, "a widget of no field that's shown");
         assert!(form.full_name(fields.len()).is_none());
         for name in form.font_names() {
             let _ = form.font(objects, name, rules);

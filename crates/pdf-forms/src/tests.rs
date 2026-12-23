@@ -59,6 +59,14 @@ fn read<'o>(store: &'o Store, catalog: &'o Dict) -> Form<'o> {
     .unwrap()
 }
 
+fn read_by<'o>(store: &'o Store, catalog: &'o Dict, rules: Rules) -> (Form<'o>, Vec<Fault>) {
+    let mut sink: Vec<(Place, Fault)> = Vec::new();
+    let budget = &mut Budget::default();
+    let form = Form::read_with(&store.objects, catalog, rules, budget, &mut sink);
+    let faults = sink.into_iter().map(|(_, fault)| fault).collect();
+    (form.unwrap().unwrap(), faults)
+}
+
 fn read_told<'o>(store: &'o Store, catalog: &'o Dict, bounds: &Bounds) -> (Form<'o>, Vec<Fault>) {
     let mut sink: Vec<(Place, Fault)> = Vec::new();
     let form = Form::read_with(
@@ -837,7 +845,8 @@ fn a_merged_widgets_max_len_is_read_once() {
 #[test]
 fn the_caps_and_the_budget_hold() {
     let mut store = Store::default();
-    // A chain six deep, each field with one widget kid beside its field kid.
+    // A chain six deep, each field with one widget kid beside its field kid,
+    // which is the field's own widget by PDFium's rules.
     let ids: Vec<_> = (0..6).map(|_| store.reserve()).collect();
     for (i, &id) in ids.iter().enumerate() {
         let widget = store.put(dict! { "Parent" => id, "Rect" => rect() });
@@ -868,15 +877,15 @@ fn the_caps_and_the_budget_hold() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(form.fields().len(), 5);
+    assert_eq!(form.fields().len(), 3);
     let faults: Vec<_> = sink.into_iter().map(|(_, fault)| fault).collect();
     assert_eq!(faults, [Fault::TooDeep]);
 
-    // Eleven fields and a widget, a unit of work each and a field's size of
-    // memory, and the six that are named their name's byte: within that and
+    // Six fields and a widget each, a unit of work each and a field's size
+    // of memory, and the six that are named their name's byte: within that and
     // no less.
     let nodes = 12;
-    assert_eq!(read(&store, &catalog).fields().len(), 11);
+    assert_eq!(read(&store, &catalog).fields().len(), 6);
     let within = |bounds: Bounds| {
         Form::read(
             &store.objects,
@@ -1243,7 +1252,7 @@ fn debug_gives_a_name_and_a_value_bounded() {
 }
 
 #[test]
-fn fields_array_children_and_mixed_kids_inherit_and_keep_every_widget_terminal() {
+fn fields_array_children_and_mixed_kids_inherit_and_keep_every_widget() {
     // 1a: `/Fields` lists a widget kid before its root parent.
     let mut store = Store::default();
     let top = store.reserve();
@@ -1318,7 +1327,8 @@ fn fields_array_children_and_mixed_kids_inherit_and_keep_every_widget_terminal()
     assert!(!form.fields().is_empty());
 
     // 2: Mixed `/Kids` (named field kid alongside nameless widget kid, in both orders)
-    // keeps every widget on a terminal field.
+    // keeps every widget on one of `terminals`: the nameless one on its parent by
+    // PDFium's rules, and on a terminal field of its own by ISO's.
     for reversed in [false, true] {
         let mut store = Store::default();
         let parent = store.reserve();
@@ -1331,6 +1341,7 @@ fn fields_array_children_and_mixed_kids_inherit_and_keep_every_widget_terminal()
         });
         let nameless = store.put(dict! {
             "Parent" => parent,
+            "V" => Object::text("mine"),
             "Subtype" => Object::name("Widget"),
             "Rect" => rect(),
         });
@@ -1349,31 +1360,102 @@ fn fields_array_children_and_mixed_kids_inherit_and_keep_every_widget_terminal()
             },
         );
         let cat = catalog_of(refs(&[parent]));
-        let form = read(&store, &cat);
-        assert!(!form.fields()[0].is_terminal());
-        assert!(form.fields()[0].widgets().is_empty());
-        let mut got: Vec<_> = form
-            .terminals()
-            .map(|(i, f)| {
-                assert_eq!(f.widgets().len(), 1);
-                (
-                    form.full_name(i).unwrap(),
-                    f.kind(),
-                    match f.value() {
-                        Some(FieldValue::Text(s)) => s.clone(),
-                        other => panic!("unexpected value {other:?}"),
-                    },
-                )
+        for (rules, parents, nameless_value) in
+            [(Rules::Pdfium, 1, "inherited"), (Rules::Iso, 0, "mine")]
+        {
+            let (form, faults) = read_by(&store, &cat, rules);
+            assert_eq!(faults, []);
+            assert!(!form.fields()[0].is_terminal());
+            assert_eq!(form.fields()[0].widgets().len(), parents);
+            let mut got: Vec<_> = form
+                .terminals()
+                .map(|(i, f)| {
+                    assert_eq!(f.widgets().len(), 1);
+                    let Some(FieldValue::Text(value)) = f.value() else {
+                        panic!("unexpected value {:?}", f.value());
+                    };
+                    (form.full_name(i).unwrap(), f.kind(), value.clone())
+                })
+                .collect();
+            got.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                got,
+                vec![
+                    (
+                        "top".into(),
+                        Some(FieldKind::Text),
+                        nameless_value.to_owned()
+                    ),
+                    ("top.sub".into(), Some(FieldKind::Text), "own".into()),
+                ]
+            );
+        }
+    }
+}
+
+/// By PDFium's rules a field with no `/FT` entry of its own takes its first
+/// widget's that has one, and that widget's `/Ff`, over the one it inherits
+/// where its first kid is a field; by ISO's each nameless kid beside a field
+/// is a field of its own, and one beside widgets alone gives its field
+/// nothing.
+#[test]
+fn a_type_only_a_widget_has_is_its_fields_under_pdfiums_rules() {
+    // The top's own entries, whether a named kid comes first, or last, or
+    // isn't there, and the type and flags the middle field has by PDFium's.
+    let radio = Some(FieldKind::Radio);
+    let text = Some(FieldKind::Text);
+    let typed = dict! { "FT" => Object::name("Tx"), "Ff" => 2 };
+    let flagged = dict! { "Ff" => 2 };
+    for (top, kids, pdfium, iso) in [
+        (&typed, "ab", (radio, 32768), (text, 2)),
+        (&typed, "ba", (text, 2), (text, 2)),
+        (&typed, "b", (text, 2), (text, 2)),
+        (&flagged, "ab", (radio, 32768), (None, 2)),
+        (&flagged, "ba", (radio, 32768), (None, 2)),
+        (&flagged, "b", (radio, 32768), (None, 2)),
+        (&flagged, "cb", (radio, 32768), (None, 2)),
+        (&flagged, "c", (None, 2), (None, 2)),
+        (&flagged, "ac", (None, 2), (None, 2)),
+    ] {
+        let mut store = Store::default();
+        let (root, mid) = (store.reserve(), store.reserve());
+        let named = store.put(dict! {
+            "T" => Object::text("a"), "Parent" => mid,
+            "FT" => Object::name("Sig"), "Subtype" => Object::name("Widget"),
+        });
+        let button = store.put(dict! {
+            "Parent" => mid, "FT" => Object::name("Btn"), "Ff" => 32768,
+            "Subtype" => Object::name("Widget"),
+        });
+        let plain =
+            store.put(dict! { "Parent" => mid, "Subtype" => Object::name("Widget"), "Ff" => 1 });
+        let ids: Vec<_> = (kids.chars())
+            .map(|kid| match kid {
+                'a' => named,
+                'b' => button,
+                _ => plain,
             })
             .collect();
-        got.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            got,
-            vec![
-                ("top".into(), Some(FieldKind::Text), "inherited".into()),
-                ("top.sub".into(), Some(FieldKind::Text), "own".into()),
-            ]
+        store.set(
+            mid,
+            dict! { "T" => Object::text("m"), "Parent" => root, "Kids" => refs(&ids) },
         );
+        let mut top = top.clone();
+        top.push("Kids", refs(&[mid]));
+        store.set(root, top);
+        let cat = catalog_of(refs(&[root]));
+        for (rules, (kind, flags)) in [(Rules::Pdfium, pdfium), (Rules::Iso, iso)] {
+            let (form, faults) = read_by(&store, &cat, rules);
+            let field = &form.fields()[1];
+            assert_eq!(field.kind(), kind, "{kids} {rules:?}");
+            assert_eq!(field.flags().bits(), flags, "{kids} {rules:?}");
+            // A field shown with no type is told once, at one place.
+            let untyped = (faults.iter()).filter(|fault| **fault == Fault::MissingFieldType);
+            let shown = form.terminals().filter(|(_, f)| f.kind().is_none());
+            assert_eq!(untyped.count(), shown.count(), "{kids} {rules:?}");
+            let widgets: usize = form.terminals().map(|(_, f)| f.widgets().len()).sum();
+            assert_eq!(widgets, kids.len(), "{kids} {rules:?}");
+        }
     }
 }
 

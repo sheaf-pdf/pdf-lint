@@ -36,8 +36,8 @@ pub enum Fault {
     /// A field lies deeper than [`FIELD_DEPTH`](crate::FIELD_DEPTH); it and
     /// its descendants are left out.
     TooDeep,
-    /// A terminal field has no `/FT`, its own or inherited, or one that names no
-    /// field type.
+    /// A terminal field, or one with a widget among its kids, has no `/FT`, its
+    /// own or inherited, or one that names no field type.
     MissingFieldType,
     /// A field's `/Parent` is absent or doesn't name the field whose `/Kids`
     /// lists it.

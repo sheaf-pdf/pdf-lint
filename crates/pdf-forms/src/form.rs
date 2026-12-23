@@ -153,12 +153,16 @@ impl<'o> Form<'o> {
         &self.roots
     }
 
-    /// The terminal fields with their indexes in [`fields`](Self::fields).
+    /// The fields a user sees, with their indexes in
+    /// [`fields`](Self::fields): each that is terminal
+    /// ([`Field::is_terminal`]) or has widgets, so that every widget of the
+    /// tree is one of theirs. A field whose kids are fields is among them
+    /// where a widget is its own ([`Field::widgets`]).
     pub fn terminals(&self) -> impl Iterator<Item = (usize, &Field<'o>)> {
         self.fields
             .iter()
             .enumerate()
-            .filter(|(_, field)| field.is_terminal())
+            .filter(|(_, field)| field.is_terminal() || !field.widgets().is_empty())
     }
 
     /// The fully qualified name of the field at `index`: the partial names from
@@ -836,7 +840,8 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 
     let kids = reader.array_entry(dict, id.or(within), "Kids")?;
     // A kid with no name and no kids of its own is one of its parent's
-    // widgets, not a field, unless its sibling in `/Kids` is a field (`as_field`).
+    // widgets, not a field, unless its sibling in `/Kids` is a field
+    // (`as_field`, by ISO's rules).
     if !as_field && parent.is_some() && kids.is_none() && dict.get("T").is_none() {
         return Ok(Node::Widget(Widget {
             dict,
@@ -850,8 +855,10 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(id.or(within), None, Fault::TooDeep);
         return Ok(Node::Skipped);
     }
-    // Whether a kid is a field, which makes the field no terminal one and
-    // each nameless kid a field too.
+    // Whether a kid is a field, which makes the field no terminal one and,
+    // by ISO's rules, each nameless kid a field too. By PDFium's a nameless
+    // kid is a widget of the field whatever its siblings are
+    // (`CPDF_InteractiveForm::AddTerminalField`, as of chromium/8152).
     let mut mixed = false;
     if let Some((entries, kids_within)) = kids
         && depth + 1 < walk.depth
@@ -880,15 +887,9 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     // inheritance whatever it holds; by ISO's, one of the wrong type is
     // told and the parent's taken.
     let pdfium = reader.rules == Rules::Pdfium;
-    let field_type = match reader.attribute(dict, at, "FT")? {
+    let mut field_type = match reader.attribute(dict, at, "FT")? {
         Some(held) => match reader.name_of(held, "FT")? {
-            Some(ft) => {
-                let field_type = FieldType::from_name(ft);
-                if field_type.is_none() {
-                    reader.say(at, None, Fault::WrongType { key: "FT" });
-                }
-                field_type
-            }
+            Some(ft) => known_type(reader, at, ft),
             None if pdfium => None,
             None => inherited.field_type,
         },
@@ -991,7 +992,9 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 
     match kids {
         Some((entries, kids_within)) => {
-            for raw in entries {
+            // Whether the first kid is a widget.
+            let mut leads = false;
+            for (place, raw) in entries.iter().enumerate() {
                 match node(
                     reader,
                     walk,
@@ -1000,16 +1003,26 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     Some((index, id)),
                     &handed,
                     depth + 1,
-                    mixed,
+                    mixed && !pdfium,
                     false,
                 )? {
                     Node::Field(kid) => walk.fields[index].kids.push(kid),
                     Node::Widget(mut widget) => {
+                        leads |= place == 0;
                         widget.index = walk.fields[index].widgets.len();
                         walk.fields[index].widgets.push(widget);
                     }
                     Node::Skipped => {}
                 }
+            }
+            // By PDFium's rules a field with no `/FT` entry of its own takes
+            // the type of its first widget that has one: a field whose first
+            // kid is a widget is read as a terminal one at once, by the type
+            // it inherits where there is one, and any other only as its
+            // widget is, by its own entry alone.
+            if pdfium && dict.get("FT").is_none() && (!leads || field_type.is_none()) {
+                type_from_widget(reader, &mut walk.fields[index], at)?;
+                field_type = walk.fields[index].field_type;
             }
         }
         None => {
@@ -1053,10 +1066,56 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 .and_then(|n| u32::try_from(n).ok());
         }
     }
-    if !pending_kid && walk.fields[index].is_terminal() && field_type.is_none() {
+    let field = &walk.fields[index];
+    let shown = field.is_terminal() || field.widgets.iter().any(|widget| !widget.merged);
+    if !pending_kid && shown && field_type.is_none() {
         reader.say(at, None, Fault::MissingFieldType);
     }
     Ok(Node::Field(index))
+}
+
+/// The type the `/FT` name `ft`, read within `at`, gives; one it gives none
+/// for is told.
+fn known_type<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    at: Option<ObjectId>,
+    ft: &[u8],
+) -> Option<FieldType> {
+    let field_type = FieldType::from_name(ft);
+    if field_type.is_none() {
+        reader.say(at, None, Fault::WrongType { key: "FT" });
+    }
+    field_type
+}
+
+/// Gives `field`, read within `at`, the type of the first of its widgets
+/// whose dictionary has an `/FT`, and that widget's `/Ff`, where it has one,
+/// over the field's own, as PDFium as of chromium/8152 copies both into the
+/// field's dictionary (`core/fpdfdoc/cpdf_interactiveform.cpp`,
+/// `AddTerminalField`). What the field handed its kids stays as it was:
+/// PDFium's copy reaches the kids with no type of their own too, as it edits
+/// the file's dictionary while it reads it.
+fn type_from_widget<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    field: &mut Field<'o>,
+    at: Option<ObjectId>,
+) -> Result<(), Error> {
+    let typed = (field.widgets.iter()).find(|widget| widget.dict.get("FT").is_some());
+    let Some(&Widget { dict, id, .. }) = typed else {
+        return Ok(());
+    };
+    let at = id.or(at);
+    if let Some(held) = reader.attribute(dict, at, "FT")? {
+        let named = reader.name_of(held, "FT")?;
+        field.field_type = named.and_then(|ft| known_type(reader, at, ft));
+    }
+    if let Some(held) = reader.attribute(dict, at, "Ff")?
+        && let Some(bits) = reader.flags_of(held, "Ff")?
+    {
+        field.flags = FieldFlags::from_bits(bits);
+    }
+    field.kind = (field.field_type).map(|ft| kind_of(ft, field.flags, reader.rules));
+    Ok(())
 }
 
 /// A field's `/V` or `/DV`: its own where the field holds one

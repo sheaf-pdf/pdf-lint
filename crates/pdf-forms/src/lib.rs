@@ -14,8 +14,9 @@
 //!   nearest ancestor's, and for the default appearance and quadding the
 //!   form's after that; under PDFium's rules, a maximum length neither gives
 //!   is the first of the field's widgets' to hold one ([`Field::max_len`]).
-//! - A [`Widget`] is a kid with no partial name and no kids of its own, or the
-//!   field's own dictionary; [`Widget::annot`] reads it as a
+//! - A [`Widget`] is a kid with no partial name and no kids of its own (beside
+//!   a kid that is a field, under PDFium's rules alone), or the field's own
+//!   dictionary; [`Form::terminals`] reaches each one, and [`Widget::annot`] reads it as a
 //!   [`pdf_annots::Annot`].
 //! - A choice field's options and selection, and a button field's export
 //!   values ([`Field::options`], [`Field::selected`], [`Field::selection`]),
