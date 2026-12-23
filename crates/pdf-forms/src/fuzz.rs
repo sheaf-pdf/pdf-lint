@@ -118,7 +118,9 @@
 //!    under `&mut ()` and a `Vec` sink, within the budget or refused for it:
 //!    `Form::calculation_order`, each index a field's, as many as `/CO` has
 //!    elements but for those told as naming none; and of each field
-//!    `Form::alternate_name`, none of the text past the budget's memory.
+//!    `Form::alternate_name`, none of the text past the budget's memory,
+//!    `Form::additional_actions`, and `Form::scripts` of a few triggers, a
+//!    script only of an event that has a JavaScript action.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 
@@ -220,9 +222,12 @@ pub const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /Fields [2 0 R 5 0 R 4 0 R 7 0 R 9 0 R 10 0 R] >> >>\xff<< /T (a) /FT /Tx /V (up) /Kids [2 0 R 3 0 R] >>\xff<< /T (k) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (l) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (m) /Parent 1 0 R /Kids [5 0 R 6 0 R] >>\xff<< /T (n) /Parent 4 0 R >>\xff<< /Parent 4 0 R /Subtype /Widget >>\xff<< /Parent 8 0 R /FT /Ch /Ff 131072 /Subtype /Widget >>\xff<< /T (p) /V (v) >>\xff<< /T (x) /FT /Tx /Parent 10 0 R >>\xff<< /T (y) /FT /Tx /Parent 9 0 R >>\xff<< /Annots [3 0 R 2 0 R 6 0 R] >>",
     // An order fields are calculated in: a field, a widget of one, one listed
     // again, a reference to a reference, a dictionary in place, and a number.
-    // Then alternate names, a parent's and a kid's own.
+    // Then alternate names, a parent's and a kid's own; and actions, a
+    // parent's of two scripts, one a stream, a kid's own, one that's no
+    // dictionary, and a widget's event.
     b"<< /AcroForm << /Fields [1 0 R 2 0 R] /CO [2 0 R 3 0 R 1 0 R 4 0 R << /T (a) >> 7 2 0 R] >> >>\xff<< /T (a) /FT /Tx >>\xff<< /T (b) /FT /Tx /Kids [3 0 R] >>\xff<< /Parent 2 0 R /Subtype /Widget >>\xff1 0 R",
     b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /TU (Address) /Kids [2 0 R 3 0 R] >>\xff<< /T (b) /Parent 1 0 R /FT /Tx >>\xff<< /T (c) /Parent 1 0 R /FT /Tx /TU /Word >>",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /AA << /C << /S /JavaScript /JS (one) /Next << /S /JavaScript /JS 6 0 R >> >> >> /Kids [2 0 R 3 0 R 4 0 R] >>\xff<< /T (b) /Parent 1 0 R /FT /Tx >>\xff<< /T (c) /Parent 1 0 R /FT /Tx /AA << /F 5 0 R /E 5 0 R /K << /S /Hide >> >> /A 5 0 R >>\xff<< /T (d) /Parent 1 0 R /FT /Tx /AA 7 >>\xff<< /S /JavaScript /JS (own) >>\xff<< /Length 3 >>\nstream\ntwo",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
@@ -545,7 +550,15 @@ fn holds_its_places<'o, R: Resolve<'o> + Copy>(
 
 /// Reads what's read of a form when it's asked for, each alike whatever the
 /// sink.
-fn asked_for<'o, R: Resolve<'o> + Copy>(objects: R, form: &Form<'o>, rules: Rules, within: &Room) {
+fn asked_for<'o, R: Resolve<'o> + Streams + Copy>(
+    objects: R,
+    form: &Form<'o>,
+    rules: Rules,
+    within: &Room,
+) {
+    use pdf_objects::fault::Sink;
+    use pdf_semantics::script::Trigger;
+
     let quiet = form.calculation_order(objects, rules, &mut within.budget(), &mut ());
     let mut faults: Vec<(Place, Fault)> = Vec::new();
     let order = form.calculation_order(objects, rules, &mut within.budget(), &mut faults);
@@ -570,6 +583,49 @@ fn asked_for<'o, R: Resolve<'o> + Copy>(objects: R, form: &Form<'o>, rules: Rule
         assert_eq!(quiet, told, "a sink changed an alternate name");
         if let Ok(Some(name)) = &told {
             assert!(index < form.fields().len() && name.len() <= within.bounds.memory);
+        }
+
+        let acts = |sink: &mut dyn Sink<Fault>| {
+            form.additional_actions(objects, index, rules, &mut within.budget(), sink)
+        };
+        let actions = acts(&mut ());
+        assert_eq!(actions, acts(&mut faults), "a sink changed a field's /AA");
+        for trigger in [
+            Trigger::Activate,
+            Trigger::Enter,
+            Trigger::Keystroke,
+            Trigger::Format,
+            Trigger::Validate,
+            Trigger::Calculate,
+        ] {
+            let scripts = |sink: &mut dyn Sink<Fault>| {
+                form.scripts(objects, index, trigger, rules, &mut within.budget(), sink)
+            };
+            let found = scripts(&mut ());
+            assert_eq!(found, scripts(&mut faults), "a sink changed the scripts");
+            let (Ok(found), Ok(actions)) = (&found, &actions) else {
+                continue;
+            };
+            assert!(found.is_empty() || index < form.fields().len());
+            let chain = actions.as_ref().map(|actions| match trigger {
+                Trigger::Keystroke => &actions.keystroke,
+                Trigger::Format => &actions.format,
+                Trigger::Validate => &actions.validate,
+                _ => &actions.calculate,
+            });
+            let of_field = !matches!(trigger, Trigger::Activate | Trigger::Enter);
+            if of_field {
+                assert!(
+                    found.len() <= chain.map_or(0, Vec::len),
+                    "a script of no action"
+                );
+            }
+            for script in found {
+                let text = script.text(objects, rules, &mut within.budget(), &mut ());
+                if let Ok(Some(text)) = text {
+                    assert!(text.len() <= within.bounds.memory);
+                }
+            }
         }
     }
     let _ = format!("{faults:?}");

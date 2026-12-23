@@ -1,12 +1,15 @@
 //! What of a form is read only when it's asked for: the order its fields are
-//! calculated in, and, by a field's index, its alternate name.
+//! calculated in, and, by a field's index, its alternate name, its additional actions and
+//! the scripts among them.
 
 use std::collections::HashMap;
 
-use pdf_objects::fault::Sink;
+use pdf_objects::fault::{Sink, map_sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{ObjectId, Resolve, access};
+use pdf_objects::{Dict, ObjectId, Resolve, Value, access};
+use pdf_semantics::action::{self, AdditionalActions};
+use pdf_semantics::script::{self, Script, Trigger};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -140,6 +143,139 @@ impl<'o> Form<'o> {
         }
     }
 
+    /// The additional actions (`/AA`) of the field at `index` in
+    /// [`fields`](Self::fields): what a keystroke in it, its value being
+    /// formatted, validated or calculated runs, and what a widget's events
+    /// do where the field is its own widget (ISO 32000-2, §12.6.3, Tables 197
+    /// and 199). None where it has none, or no field is there.
+    ///
+    /// Under [`Rules::Iso`] they're the field's own. Under
+    /// [`Rules::Pdfium`] a field with none takes its nearest ancestor's, as
+    /// PDFium's `GetAdditionalAction` does (as of chromium/8152), and one
+    /// whose entry is no dictionary, `null` among it, has none. `rules` are
+    /// those the form was read under.
+    ///
+    /// They're the field's alone. A widget that isn't its field's own
+    /// dictionary may hold some too, which [`Widget::annot`] reads, and which
+    /// PDFium goes by where the field has none for the event.
+    ///
+    /// [`Widget::annot`]: crate::Widget::annot
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Budget`] where the fields gone through, a unit of
+    /// work each, or what's kept are past what's left of `budget`,
+    /// [`Error::Limit`] where an action's `/Next` chain is past
+    /// [`ACTION_CHAIN`](pdf_semantics::ACTION_CHAIN), or
+    /// [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
+    pub fn additional_actions<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        &self,
+        objects: R,
+        index: usize,
+        rules: Rules,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<AdditionalActions>, Error> {
+        let mut reader = Reader {
+            objects,
+            rules,
+            budget,
+            sink,
+        };
+        let Some((dict, id)) = self.acts_by(&mut reader, index, true)? else {
+            return Ok(None);
+        };
+        let objects: &dyn Resolve<'o> = &reader.objects;
+        let mut sink = map_sink(&mut *reader.sink, |at, fault| Some((at, of_action(fault))));
+        let read = action::read_additional(objects, dict, id, rules, &mut sink);
+        let actions = read.map_err(pdf_annots::Error::from)?;
+        if actions.is_some() {
+            (reader.budget).charge_memory(size_of::<AdditionalActions>())?;
+        }
+        Ok(actions)
+    }
+
+    /// The scripts `trigger` runs of the field at `index` in
+    /// [`fields`](Self::fields), in the order they're run in: those of each
+    /// JavaScript action of the chain its `/AA` holds for it, or its `/A` for
+    /// [`Trigger::Activate`]. None where there's no such chain, no script in
+    /// it, or no field there. Nothing is decoded: [`Script::text`] gives a
+    /// script's text, which is the file's and untrusted, and nothing here
+    /// runs it.
+    ///
+    /// The scripts of a keystroke, a format, a validation and a calculation
+    /// are the field's, of the `/AA`
+    /// [`additional_actions`](Self::additional_actions) reads, an ancestor's
+    /// among them under [`Rules::Pdfium`]. Any other trigger is a widget's
+    /// event, and its scripts those the field's own dictionary holds, where
+    /// it's its own widget. A widget that isn't may have scripts for each
+    /// trigger too: [`script::triggered`] gives them of its dictionary
+    /// ([`Widget::dict`]). `rules` are those the form was read under.
+    ///
+    /// [`Widget::dict`]: crate::Widget::dict
+    ///
+    /// # Errors
+    ///
+    /// As [`additional_actions`](Self::additional_actions) fails.
+    pub fn scripts<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        &self,
+        objects: R,
+        index: usize,
+        trigger: Trigger,
+        rules: Rules,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Vec<Script<'o>>, Error> {
+        let mut reader = Reader {
+            objects,
+            rules,
+            budget,
+            sink,
+        };
+        let of_field = matches!(
+            trigger,
+            Trigger::Keystroke | Trigger::Format | Trigger::Validate | Trigger::Calculate
+        );
+        let Some((dict, id)) = self.acts_by(&mut reader, index, of_field)? else {
+            return Ok(Vec::new());
+        };
+        let objects: &dyn Resolve<'o> = &reader.objects;
+        let mut sink = map_sink(&mut *reader.sink, |at, fault| Some((at, of_action(fault))));
+        let read = script::triggered(objects, dict, id, trigger, rules, &mut sink);
+        let scripts = read.map_err(pdf_annots::Error::from)?;
+        (reader.budget).charge_memory(scripts.len().saturating_mul(size_of::<Script<'_>>()))?;
+        Ok(scripts)
+    }
+
+    /// The dictionary whose `/AA` the field at `index` goes by, with its
+    /// number: the field's own, or, where they're `inherited`, that of the
+    /// field that holds the attribute under [`Rules::Pdfium`], none where
+    /// what's held is no dictionary, told.
+    fn acts_by<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        &self,
+        reader: &mut Reader<'_, R, S>,
+        index: usize,
+        inherited: bool,
+    ) -> Result<Option<(&'o Dict, Option<ObjectId>)>, Error> {
+        let index = if inherited && reader.rules != Rules::Iso {
+            let Some((index, held)) = self.held_up(reader, index, "AA")? else {
+                return Ok(None);
+            };
+            // `ToDictionary`: a stream is none, nor a reference held.
+            if !matches!(held.object.value(), Value::Dict(_)) {
+                let wrong = Fault::WrongType { key: "AA" };
+                reader.say(held.owner, held.object.at(), wrong);
+                return Ok(None);
+            }
+            index
+        } else {
+            reader.budget.charge_work(1)?;
+            index
+        };
+        let field = self.fields().get(index);
+        Ok(field.map(|field| (field.dict(), field.id())))
+    }
+
     /// The attribute `key` of the field at `index`, its own or its nearest
     /// ancestor's, held as the rules hold one
     /// ([`Reader::attribute`]), with the index of the field that holds it; a
@@ -160,4 +296,10 @@ impl<'o> Form<'o> {
         }
         Ok(None)
     }
+}
+
+/// A departure of an action's, as this crate tells one: the kind
+/// `pdf-annots` makes of it, as it reads a widget's own.
+fn of_action(fault: pdf_semantics::Fault) -> Fault {
+    Fault::Annot(fault.into())
 }

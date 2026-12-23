@@ -55,7 +55,9 @@ pub enum Fault {
     /// ([`Form::calculation_order`](crate::Form::calculation_order)); it is
     /// left out.
     CalculationNoField,
-    /// Underlying departure reported by `pdf-annots` while a widget was read.
+    /// Underlying departure reported by `pdf-annots` while a widget was read,
+    /// or of an action of a field's, which is told as a widget's own is
+    /// (`pdf_annots::Fault::Semantics`).
     Annot(pdf_annots::Fault),
     /// Underlying departure reported by `pdf-gfx` while a field's default
     /// appearance string (`/DA`), its own, inherited, or the form's, was

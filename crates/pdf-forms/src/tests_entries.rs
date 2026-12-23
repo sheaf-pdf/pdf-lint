@@ -1,5 +1,6 @@
 //! What's read of a form when it's asked for: the order its fields are
-//! calculated in, and a field's alternate name.
+//! calculated in, and a field's alternate name, its additional actions and their
+//! scripts.
 
 use std::collections::BTreeMap;
 
@@ -7,9 +8,11 @@ use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Object, ObjectId, dict};
+use pdf_objects::{Object, ObjectId, WithStreams, dict};
 
-use crate::{Error, Fault, Form, FormPage};
+use pdf_semantics::script::Trigger;
+
+use crate::{Cap, Error, Fault, Form, FormPage};
 
 const BOTH: [Rules; 2] = [Rules::Iso, Rules::Pdfium];
 
@@ -310,4 +313,210 @@ fn an_alternate_name_is_within_the_budget() {
         within(enough.with_memory(9)),
         Err(Error::Budget(BudgetExhausted::Memory { .. }))
     ));
+}
+
+/// The scripts `trigger` runs of the field `name`, each a string written in
+/// place, and what's told of them.
+fn scripts(
+    objects: &Objects,
+    name: &str,
+    trigger: Trigger,
+    rules: Rules,
+) -> (Vec<String>, Vec<Fault>) {
+    let form = read(objects, rules);
+    let index = form.find(name).unwrap();
+    let mut told: Vec<(Place, Fault)> = Vec::new();
+    let budget = &mut Budget::default();
+    let found = form.scripts(objects, index, trigger, rules, budget, &mut told);
+    let streams = WithStreams::new(objects, |_: ObjectId, _: usize| Ok(b"a stream".to_vec()));
+    let mut texts = Vec::new();
+    for script in found.unwrap() {
+        let text = script.text(streams, rules, budget, &mut ()).unwrap();
+        texts.push(text.unwrap());
+    }
+    (texts, told.into_iter().map(|(_, fault)| fault).collect())
+}
+
+/// How many actions the field `name`'s `/AA` has for a format and for a
+/// calculation, where it has one, and what's told of it.
+fn acts(objects: &Objects, name: &str, rules: Rules) -> (Option<[usize; 2]>, Vec<Fault>) {
+    let form = read(objects, rules);
+    let index = form.find(name).unwrap();
+    let mut told: Vec<(Place, Fault)> = Vec::new();
+    let read = form.additional_actions(objects, index, rules, &mut Budget::default(), &mut told);
+    let counts = (read.unwrap()).map(|acts| [acts.format.len(), acts.calculate.len()]);
+    (counts, told.into_iter().map(|(_, fault)| fault).collect())
+}
+
+/// `/AA` is the field's own by ISO's rules, and its nearest ancestor's where
+/// it has none by PDFium's; one that's there is the field's whole `/AA`,
+/// nothing of its parent's added to it.
+#[test]
+fn a_fields_actions_are_inherited_by_pdfiums_rules_alone() {
+    let mut objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
+        (
+            2,
+            "<< /T (top) /AA << /F 9 0 R /C << /S /JavaScript /JS (up) /Next 10 0 R >> >> \
+             /Kids [3 0 R 6 0 R] >>",
+        ),
+        (3, "<< /T (mid) /Parent 2 0 R /Kids [4 0 R 5 0 R] >>"),
+        (4, "<< /T (own) /Parent 3 0 R /FT /Tx /AA 7 0 R >>"),
+        (5, "<< /T (none) /Parent 3 0 R /FT /Tx >>"),
+        (6, "<< /T (gone) /Parent 2 0 R /FT /Tx /AA 99 0 R >>"),
+        (7, "<< /F << /S /JavaScript /JS (mine) >> >>"),
+        (9, "<< /S /URI /URI (https://a.example) >>"),
+        (10, "<< /S /JavaScript /JS 11 0 R >>"),
+    ]);
+    objects.insert(id(11), Object::stream(dict! {}));
+    let up = || vec!["up".to_owned(), "a stream".to_owned()];
+    for (name, iso, pdfium) in [
+        ("top", Some([1, 2]), Some([1, 2])),
+        ("top.mid", None, Some([1, 2])),
+        ("top.mid.own", Some([1, 0]), Some([1, 0])),
+        ("top.mid.none", None, Some([1, 2])),
+        ("top.gone", None, Some([1, 2])),
+    ] {
+        for (rules, counts) in [(Rules::Iso, iso), (Rules::Pdfium, pdfium)] {
+            assert_eq!(acts(&objects, name, rules), (counts, vec![]), "{name}");
+            let calculated = scripts(&objects, name, Trigger::Calculate, rules);
+            let up = if counts == Some([1, 2]) { up() } else { vec![] };
+            assert_eq!(calculated, (up, vec![]), "{name}");
+            let formats = scripts(&objects, name, Trigger::Format, rules).0;
+            let own = if name.ends_with("own") {
+                &["mine"][..]
+            } else {
+                &[]
+            };
+            assert_eq!(formats, own, "{name}");
+        }
+    }
+
+    let form = read(&objects, Rules::Pdfium);
+    let (past, budget) = (form.fields().len(), &mut Budget::default());
+    for rules in BOTH {
+        let actions = form.additional_actions(&objects, past, rules, budget, &mut ());
+        assert_eq!(actions, Ok(None));
+        for trigger in [Trigger::Activate, Trigger::Calculate] {
+            let found = form.scripts(&objects, past, trigger, rules, budget, &mut ());
+            assert_eq!(found, Ok(vec![]));
+        }
+    }
+}
+
+/// By PDFium's rules an `/AA` that's there stops the inheritance whatever it
+/// holds, and one that's no dictionary is no actions, told by both rules.
+#[test]
+fn an_entry_of_no_actions_stops_the_inheritance() {
+    let mut objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
+        (
+            2,
+            "<< /T (top) /AA << /C << /S /JavaScript /JS (up) >> >> \
+             /Kids [3 0 R 4 0 R 5 0 R] >>",
+        ),
+        (3, "<< /T (number) /Parent 2 0 R /AA 7 >>"),
+        (4, "<< /T (null) /Parent 2 0 R /AA 6 0 R >>"),
+        (5, "<< /T (stream) /Parent 2 0 R /AA 7 0 R >>"),
+        (6, "null"),
+    ]);
+    // A stream whose own dictionary would hold one.
+    let script = dict! { "S" => Object::name("JavaScript"), "JS" => Object::text("no") };
+    objects.insert(id(7), Object::stream(dict! { "C" => script }));
+    for name in ["top.number", "top.null", "top.stream"] {
+        let (acts, told) = acts(&objects, name, Rules::Pdfium);
+        assert_eq!(
+            (acts, told),
+            (None, vec![Fault::WrongType { key: "AA" }]),
+            "{name}"
+        );
+        let (found, told) = scripts(&objects, name, Trigger::Calculate, Rules::Pdfium);
+        assert_eq!((found, told.len()), (vec![], 1), "{name}");
+    }
+    let (none, told) = acts(&objects, "top.number", Rules::Iso);
+    assert!(
+        none.is_none() && matches!(told[..], [Fault::Annot(_)]),
+        "{told:?}"
+    );
+}
+
+/// A widget's events are its own dictionary's: a field that's its own widget
+/// gives them, and takes none of its parent's by either rules.
+#[test]
+fn a_widgets_events_are_not_inherited() {
+    let objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
+        (
+            2,
+            "<< /T (top) /A 5 0 R /AA << /E 5 0 R /K 5 0 R >> /Kids [3 0 R 4 0 R] >>",
+        ),
+        (3, "<< /T (none) /Parent 2 0 R /FT /Tx /Subtype /Widget >>"),
+        (
+            4,
+            "<< /T (own) /Parent 2 0 R /FT /Btn /Subtype /Widget /A 6 0 R /AA << /E 6 0 R >> >>",
+        ),
+        (5, "<< /S /JavaScript /JS (up) >>"),
+        (6, "<< /S /JavaScript /JS (mine) >>"),
+    ]);
+    for rules in BOTH {
+        for trigger in [Trigger::Activate, Trigger::Enter] {
+            assert!(scripts(&objects, "top.none", trigger, rules).0.is_empty());
+            assert_eq!(scripts(&objects, "top.own", trigger, rules).0, ["mine"]);
+        }
+    }
+    let keystroke = |name| scripts(&objects, name, Trigger::Keystroke, Rules::Pdfium).0;
+    assert_eq!(keystroke("top.none"), ["up"]);
+    assert!(keystroke("top.own").is_empty());
+}
+
+/// Each field gone through is a unit of work, what's kept memory, and a chain
+/// of too many actions is this crate's limit.
+#[test]
+fn a_fields_actions_are_within_the_budget_and_the_cap() {
+    let mut objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R 4 0 R] >> >>"),
+        (
+            2,
+            "<< /T (a) /AA << /C << /S /JavaScript /JS (up) >> >> /Kids [3 0 R] >>",
+        ),
+        (3, "<< /T (b) /Parent 2 0 R /FT /Tx >>"),
+        (4, "<< /T (long) /FT /Tx /AA << /C 100 0 R >> >>"),
+    ]);
+    let last = 100 + pdf_semantics::ACTION_CHAIN as u32;
+    for number in 100..=last {
+        let mut action = dict! { "S" => Object::name("JavaScript"), "JS" => Object::text("x") };
+        if number < last {
+            action.set("Next", Object::reference(number + 1));
+        }
+        objects.insert(id(number), Object::from(action));
+    }
+    let form = read(&objects, Rules::Pdfium);
+    let (index, long) = (form.find("a.b").unwrap(), form.find("long").unwrap());
+    let rules = Rules::Pdfium;
+    let of = |bounds: Bounds, index: usize| {
+        let budget = &mut bounds.budget();
+        let found = form.scripts(&objects, index, Trigger::Calculate, rules, budget, &mut ());
+        let budget = &mut bounds.budget();
+        let read = form.additional_actions(&objects, index, rules, budget, &mut ());
+        [
+            found.map(|found| found.len()),
+            read.map(|acts| acts.unwrap().calculate.len()),
+        ]
+    };
+    let two = Bounds::DEFAULT.with_work(2);
+    assert_eq!(of(two, index), [Ok(1), Ok(1)]);
+    for spent in of(two.with_work(1), index) {
+        assert!(matches!(
+            spent,
+            Err(Error::Budget(BudgetExhausted::Work { .. }))
+        ));
+    }
+    for spent in of(two.with_memory(1), index) {
+        assert!(matches!(
+            spent,
+            Err(Error::Budget(BudgetExhausted::Memory { .. }))
+        ));
+    }
+    let cap = Error::Limit(Cap::Annots(pdf_annots::Cap::ActionChain));
+    assert_eq!(of(two, long), [Err(cap.clone()), Err(cap)]);
 }

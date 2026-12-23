@@ -11,7 +11,8 @@
 //! and each element of its `/Annots`, and of memory what it keeps of each
 //! place, and its `/CO` a unit of work each element, and of memory what's
 //! kept of it; a field's alternate name a unit of work each field it's
-//! looked for in, and of memory its text. What's kept of a field, an item or a widget holds the text
+//! looked for in, and of memory its text, and its actions and scripts such
+//! a unit too, and of memory what's kept of them. What's kept of a field, an item or a widget holds the text
 //! decoded for it: a string many of them reach by reference is kept, and
 //! charged, once for each. A reference is followed as far as `pdf-objects`'
 //! `HOPS`.
@@ -51,7 +52,8 @@ impl Caps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Cap {
-    /// One of `pdf-annots`' constants was passed while a widget was read.
+    /// One of `pdf-annots`' constants was passed while a widget was read, or
+    /// the actions of a field (`pdf_annots::Cap::ActionChain`).
     Annots(pdf_annots::Cap),
     /// A comb field's cells exceeded [`COMB_CELLS`].
     CombCells,

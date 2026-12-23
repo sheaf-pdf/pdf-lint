@@ -16,7 +16,7 @@ use crate::limits::Cap;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// One of `pdf-annots`' constants was passed while a widget was read.
+    /// One of the constants [`Cap`] names was passed.
     #[error("exceeded cap on {0}")]
     Limit(Cap),
     /// What the read reaches or keeps is past what's left of the caller's
@@ -31,8 +31,8 @@ pub enum Error {
     /// its `source()` are the resolver's.
     #[error(transparent)]
     Unreadable(#[from] Unreadable),
-    /// An error of `pdf-annots`, reading a widget, of a kind this crate
-    /// doesn't name: its words and its `source()` are that error's.
+    /// An error of `pdf-annots`, reading a widget or, as it wraps one, a
+    /// field's actions, of a kind this crate doesn't name: its words and its `source()` are that error's.
     #[error(transparent)]
     Annots(pdf_annots::Error),
     /// An error of `pdf-fonts`, reading a field's font, of a kind this crate

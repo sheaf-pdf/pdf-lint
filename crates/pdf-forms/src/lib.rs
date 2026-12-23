@@ -24,7 +24,9 @@
 //!   ([`Widget::is_adopted`]); [`Form::read`] reads no page.
 //! - [`Form::calculation_order`] gives the fields `/CO` lists, in the order
 //!   their scripts calculate them, and [`Form::alternate_name`] a field's
-//!   name for a person (`/TU`).
+//!   name for a person (`/TU`). [`Form::additional_actions`] gives what a
+//!   field's events do (`/AA`), and [`Form::scripts`] where the scripts one
+//!   runs are, their text decoded when it's asked for.
 //! - A choice field's options and selection, and a button field's export
 //!   values ([`Field::options`], [`Field::selected`], [`Field::selection`]),
 //!   are found with the field and decoded when they're asked for
