@@ -20,7 +20,7 @@ use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::object::{Span, Value};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, access};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, access};
 
 use crate::clip;
 use crate::error::Error;
@@ -51,8 +51,9 @@ const PAGE_OWNER: ObjectId = ObjectId::new(0, 0);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Forms {
     /// Enter each Form XObject invocation in place between [`Kind::FormBegin`]
-    /// and [`Kind::FormEnd`] (refusing cycles and uses deeper than
-    /// [`FORM_DEPTH`] via [`Kind::FormRefused`]).
+    /// and [`Kind::FormEnd`] (refusing cycles, uses deeper than
+    /// [`FORM_DEPTH`] and forms whose stream the file broke via
+    /// [`Kind::FormRefused`]).
     #[default]
     Descend,
     /// Do not decode or enter Form XObject streams on `Do` (Image XObjects in
@@ -273,7 +274,8 @@ pub enum Kind<'e> {
     FormBegin(FormUse<'e>),
     /// Exiting a Form XObject (`Do`) previously opened by [`Kind::FormBegin`].
     FormEnd(FormUse<'e>),
-    /// A Form XObject (`Do`) skipped due to recursion or depth cap.
+    /// A Form XObject (`Do`) not entered: drawn inside itself, too deep, or
+    /// its stream broken by the file ([`Refused`]).
     FormRefused {
         /// Indirect object ID of the Form XObject.
         form: ObjectId,
@@ -318,7 +320,7 @@ pub struct Summary {
     pub segments: usize,
     /// Form XObject uses entered.
     pub uses: usize,
-    /// Form XObject uses refused (`Cycle` or `Depth`).
+    /// Form XObject uses refused ([`Refused`]: `Cycle`, `Depth` or `Unread`).
     pub refused: usize,
     /// Deepest Form XObject nesting reached (`0` if no forms were entered).
     pub deepest_form: usize,
@@ -350,6 +352,11 @@ pub struct Summary {
 /// resources spends (pdf-content-streams'). A form drawn [`FORM_DEPTH`] deep is
 /// refused ([`Refused::Depth`]).
 ///
+/// A form whose stream the file broke, its data damaged or through a filter
+/// `objects` doesn't take, is gone without, and the page goes on, as PDFium's
+/// does: each `Do` of it is refused ([`Refused::Unread`]), and told
+/// ([`Fault::FormUnread`]).
+///
 /// What `visit` keeps of the events it's handed it charges to the same budget,
 /// through [`Event::budget`], and stops ([`ControlFlow::Break`]) where a charge is
 /// refused, so a page whose forms each draw another many times can't make it keep
@@ -357,8 +364,8 @@ pub struct Summary {
 ///
 /// # Errors
 ///
-/// Returns [`Error`] if content lexing fails, a Form XObject stream fails to
-/// decode or decodes past the budget's
+/// Returns [`Error`] if content lexing fails, a Form XObject stream decodes
+/// past the budget's
 /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
 /// ([`Error::FormStream`]), the budget runs out ([`Error::Budget`]), saved
 /// states or marked content pass [`STATES`] or
@@ -535,6 +542,7 @@ enum Drawn<'o> {
         res: Option<Box<ResCx>>,
     },
     SkippedForm,
+    UnreadForm(Unreadable),
     Image(ImageFacts),
     Other,
     None,
@@ -1356,6 +1364,18 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         let (form, res) = match &*drawn {
             Drawn::Form { form, res } => (form, res),
             Drawn::SkippedForm => return Ok(()),
+            Drawn::UnreadForm(unreadable) => {
+                self.summary.refused += 1;
+                if self.reader.sink_wants() {
+                    let fault = Fault::FormUnread {
+                        form: id,
+                        why: unreadable.clone(),
+                    };
+                    self.tell_at(frame, step.at().start, fault);
+                }
+                let why = Refused::Unread;
+                return self.emit(at, state, marks, Kind::FormRefused { form: id, why });
+            }
             Drawn::Image(facts) => {
                 let image = ImageDrawn::new(ImageOf::XObject(id), facts, state.ctm);
                 if !image.quad.is_finite() {
@@ -1366,19 +1386,15 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             Drawn::Other => return self.emit(at, state, marks, Kind::Ignored(id)),
             Drawn::None => return Ok(()),
         };
-        let why = if self.chain.contains(&id) {
-            Some(Refused::Cycle)
+        let refused = if self.chain.contains(&id) {
+            Some((Refused::Cycle, Fault::FormCycle { form: id }))
         } else if self.chain.len() >= FORM_DEPTH {
-            Some(Refused::Depth)
+            Some((Refused::Depth, Fault::FormDepth { form: id }))
         } else {
             None
         };
-        if let Some(why) = why {
+        if let Some((why, fault)) = refused {
             self.summary.refused += 1;
-            let fault = match why {
-                Refused::Cycle => Fault::FormCycle { form: id },
-                Refused::Depth => Fault::FormDepth { form: id },
-            };
             self.tell_at(frame, step.at().start, fault);
             return self.emit(at, state, marks, Kind::FormRefused { form: id, why });
         }
@@ -1458,6 +1474,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 Drawn::Form { form, res }
             }
             XObject::SkippedForm => Drawn::SkippedForm,
+            XObject::UnreadForm(unreadable) => Drawn::UnreadForm(unreadable),
             XObject::Image(facts) => Drawn::Image(facts),
             XObject::Other => Drawn::Other,
             XObject::None => Drawn::None,

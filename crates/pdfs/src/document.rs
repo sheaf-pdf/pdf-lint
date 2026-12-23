@@ -501,9 +501,9 @@ impl<'p> Document<'p> {
     }
 
     /// Flattens eligible annotations on `page_id` into its page content stream
-    /// according to `opts` ([`build::flatten_page`]), its annotations and
-    /// their appearances read within a budget of its bounds
-    /// ([`Document::bounds`]).
+    /// according to `opts` ([`build::flatten_page`]), its annotations, their
+    /// appearances and the content they're drawn over read within a budget of
+    /// its bounds ([`Document::bounds`]).
     ///
     /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
     /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -522,8 +522,10 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
+        let streams = self.read.as_ref().map(|r| r.streams as &dyn Streams);
         build::flatten_page(
             &mut self.doc,
+            streams,
             page_id,
             opts,
             deflate(),

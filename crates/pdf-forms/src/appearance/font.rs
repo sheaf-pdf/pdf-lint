@@ -19,8 +19,8 @@ use crate::fault::Fault;
 use crate::read::Reader;
 
 /// The font a field's text is drawn in, read once: a `pdf_fonts::Font`, the
-/// resource an appearance names it by, and the heights its lines are measured
-/// by.
+/// resource an appearance names it by, and the heights and widths its lines
+/// are measured by.
 ///
 /// A form's widgets share a handful of fonts, so a caller keeps one
 /// `FieldFont` for each `/DA` font name and takes [`layout`](Self::layout) once
@@ -36,6 +36,9 @@ pub struct FieldFont {
     /// `None`).
     direct: Option<Dict>,
     fallback: bool,
+    /// The standard 14 font its name names, whose widths [`pdfium_width`]
+    /// gives where the font's own are guessed.
+    face: Option<Std14>,
     /// The heights lines are measured by, in glyph units, and the box comb
     /// text at an automatic size is fitted to, none for a standard font.
     metrics: FontMetrics,
@@ -63,7 +66,8 @@ impl FieldFont {
     /// heights. Its codes are its encoding's (WinAnsiEncoding,
     /// MacRomanEncoding, a built-in encoding with `/Differences`, each by
     /// glyph name), its widths its `/Widths`, or Adobe's metrics for a
-    /// standard 14 font without them.
+    /// standard 14 font without them, but for the few characters PDFium's own
+    /// faces draw at another width ([`layout`](Self::layout)).
     ///
     /// A name the resources lack, or whose entry isn't a dictionary, falls
     /// back by name: one `pdf_fonts::Std14::named` knows (`Helvetica`, `Arial`,
@@ -168,6 +172,7 @@ impl FieldFont {
             res,
             direct,
             fallback: false,
+            face,
             metrics,
         })
     }
@@ -233,6 +238,7 @@ impl FieldFont {
             res: Res::dict(dict).ok(),
             direct: None,
             fallback: true,
+            face: Some(font),
             metrics,
         }
     }
@@ -289,6 +295,12 @@ impl FieldFont {
     /// measures its face's `A` and `g`, for which the face's ascent and
     /// descent stand in); any other font its own (`pdf_fonts::Font::metrics`).
     ///
+    /// A standard 14 font with neither a program nor `/Widths` is measured by
+    /// Adobe's metrics, but for the characters the face PDFium draws it in
+    /// has at another width: the Euro in Helvetica and Times (667 in
+    /// Helvetica, where Adobe's metrics say 556), and `«`, `»`, `@`, `5` and
+    /// `ø` in some of Helvetica's faces, each at that face's.
+    ///
     /// Its box is the font's own, but a standard 14 Type 1 font that embeds
     /// no program has none: the face it's drawn in is the viewer's, and
     /// PDFium sizes comb text in it by its table of sizes, where it fits comb
@@ -298,6 +310,8 @@ impl FieldFont {
     pub fn layout(&self) -> FieldLayoutFont<'_> {
         FieldLayoutFont {
             encoder: FontEncoder::new(&self.font),
+            font: &self.font,
+            face: self.face,
             metrics: self.metrics,
         }
     }
@@ -322,6 +336,8 @@ impl fmt::Debug for FieldFont {
 #[derive(Debug, Clone)]
 pub struct FieldLayoutFont<'a> {
     encoder: FontEncoder<'a>,
+    font: &'a Font,
+    face: Option<Std14>,
     metrics: FontMetrics,
 }
 
@@ -331,7 +347,16 @@ impl LayoutFont for FieldLayoutFont<'_> {
     }
 
     fn char_advance(&self, ch: char) -> Option<f32> {
-        self.encoder.char_advance(ch)
+        let advance = self.encoder.char_advance(ch)?;
+        let Some(width) = self.face.and_then(|face| pdfium_width(face, ch)) else {
+            return Some(advance);
+        };
+        // The face's width stands in for a guessed one alone: a font with
+        // `/Widths`, or a program, says how wide its glyphs are.
+        let mut code = Vec::new();
+        let guessed = self.encoder.encode_char(ch, &mut code)
+            && matches!(code[..], [code] if self.font.width_guessed(u32::from(code)));
+        Some(if guessed { width } else { advance })
     }
 
     fn encode_char(&self, ch: char, out: &mut Vec<u8>) -> bool {
@@ -389,6 +414,30 @@ const fn pdfium_heights(face: Std14) -> (f32, f32) {
         Std14::Symbol => (1010.0, -293.0),
         Std14::ZapfDingbats => (826.0, -163.0),
     }
+}
+
+/// The width, in glyph units, of `ch` in the face PDFium as of chromium/8152
+/// draws a standard 14 font in when the file embeds none, where it isn't
+/// Adobe's: of the characters WinAnsiEncoding holds, those PDFium draws in
+/// that face, and not in another font it finds on the machine, each measured
+/// from where PDFium sets it right-justified at 100 points. Times-Italic's and
+/// Courier's are all Adobe's.
+const fn pdfium_width(face: Std14, ch: char) -> Option<f32> {
+    Some(match (face, ch) {
+        (Std14::Helvetica, '\u{20ac}') => 667.0,
+        (Std14::Helvetica, '\u{ab}' | '\u{bb}') => 612.0,
+        (Std14::HelveticaBold, '\u{20ac}') => 722.0,
+        (Std14::HelveticaBold, '@') => 1072.0,
+        (Std14::HelveticaOblique, '\u{20ac}') => 667.0,
+        (Std14::HelveticaOblique, '@') => 1116.0,
+        (Std14::HelveticaBoldOblique, '\u{20ac}') => 722.0,
+        (Std14::HelveticaBoldOblique, '@') => 1072.0,
+        (Std14::HelveticaBoldOblique, '5') => 528.0,
+        (Std14::HelveticaBoldOblique, '\u{f8}') => 519.0,
+        (Std14::TimesRoman | Std14::TimesBold, '\u{20ac}') => 722.0,
+        (Std14::TimesBoldItalic, '\u{20ac}') => 667.0,
+        _ => return None,
+    })
 }
 
 /// The abbreviations forms give the standard 14 in their default resources,

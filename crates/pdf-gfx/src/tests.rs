@@ -2794,6 +2794,283 @@ fn canvas_text_box_wrapping_alignment_autosize_comb_and_custom_fonts() {
     assert_eq!(cjk_laid.lines[1].codes, vec![0x00, 0x02]);
 }
 
+/// `font`'s dictionary read as a font.
+#[cfg(feature = "text-layout")]
+fn font_of(store: &Store, font: &Dict) -> pdf_fonts::Font {
+    pdf_fonts::Font::read(
+        store.as_streams(),
+        font,
+        Rules::Pdfium,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap()
+}
+
+/// The code and the advance `font` and an encoder over it write `ch` by, the
+/// same of each; none where neither has one.
+#[cfg(feature = "text-layout")]
+fn written(font: &pdf_fonts::Font, encoder: &crate::FontEncoder<'_>, ch: char) -> Option<Vec<u8>> {
+    use crate::LayoutFont;
+
+    let by = |layout: &dyn LayoutFont| {
+        let mut code = Vec::new();
+        let encoded = layout.encode_char(ch, &mut code);
+        assert_eq!(encoded, layout.char_advance(ch).is_some(), "{ch:?}");
+        encoded.then(|| (code, layout.char_advance(ch)))
+    };
+    let (alone, indexed) = (by(font), by(encoder));
+    assert_eq!(alone, indexed, "{ch:?}");
+    indexed.map(|(code, _)| code)
+}
+
+/// A bullet is written as 0x95 where that reads as one, as WinAnsiEncoding
+/// assigns it (ISO 32000-2, D.2), and never as 0x7F, a code it has no other
+/// use for, before it; else as the first code that reads as one. Every other
+/// character is the first code that reads as it, and a font alone and an
+/// encoder over it write the same.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_bullet_is_written_as_the_code_assigned_to_it() {
+    let encoded = |encoding: Object| {
+        let mut font = Std14::Helvetica.dict();
+        font.set("Encoding", encoding);
+        font
+    };
+    let differences = |base: Option<&str>, differences: Vec<Object>| {
+        let mut encoding = dict! { "Differences" => differences };
+        if let Some(base) = base {
+            encoding.set("BaseEncoding", Object::name(base));
+        }
+        Object::from(encoding)
+    };
+    let win = "WinAnsiEncoding";
+    let store = Store::default();
+    for (font, bullet) in [
+        (encoded(Object::name(win)), Some(0x95)),
+        (encoded(Object::name("MacRomanEncoding")), Some(0xA5)),
+        (encoded(Object::name("StandardEncoding")), Some(0xB7)),
+        (
+            encoded(differences(None, vec![0x80.into(), Object::name("bullet")])),
+            Some(0x80),
+        ),
+        // Another glyph at 0x95: the first code that's left.
+        (
+            encoded(differences(
+                Some(win),
+                vec![0x95.into(), Object::name("dagger")],
+            )),
+            Some(0x7F),
+        ),
+        (Std14::ZapfDingbats.dict(), None),
+    ] {
+        let font = font_of(&store, &font);
+        let encoder = crate::FontEncoder::new(&font);
+        let code = written(&font, &encoder, '\u{2022}');
+        assert_eq!(code, bullet.map(|code: u8| vec![code]));
+        for byte in 0..=255u8 {
+            let Some(text) = font.code_text(byte.into()) else {
+                continue;
+            };
+            let mut chars = text.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next())
+                && ch != '\u{2022}'
+            {
+                let code = written(&font, &encoder, ch).unwrap();
+                let first = (0..=255u8).find(|&b| {
+                    let text = font.code_text(b.into());
+                    text.is_some_and(|text| text.chars().eq([ch]))
+                });
+                assert_eq!(code, [first.unwrap()], "{ch:?}");
+            }
+        }
+    }
+}
+
+/// An encoder has each character of its font's encoding once, on both sides
+/// of U+0100, the first of two codes that read as one its code, and none the
+/// encoding hasn't.
+#[cfg(feature = "text-layout")]
+#[test]
+fn an_encoder_has_every_character_of_the_encoding() {
+    use pdf_fonts::Encoding;
+
+    let mut font = Std14::Helvetica.dict();
+    font.set(
+        "Encoding",
+        dict! {
+            "BaseEncoding" => Object::name("WinAnsiEncoding"),
+            "Differences" => vec![
+                Object::from(1),
+                Object::name("ydieresis"),
+                Object::name("Amacron"),
+                Object::name("Amacron"),
+            ],
+        },
+    );
+    let store = Store::default();
+    let font = font_of(&store, &font);
+    let encoder = crate::FontEncoder::new(&font);
+    for (ch, code) in [
+        ('a', Some(b'a')),
+        ('\u{FF}', Some(1)),
+        ('\u{100}', Some(2)),
+        ('\u{152}', Encoding::WinAnsi.code('\u{152}')),
+        ('\u{101}', None),
+        ('\u{81}', None),
+    ] {
+        let code = code.map(|code| vec![code]);
+        assert_eq!(written(&font, &encoder, ch), code, "{ch:?}");
+    }
+    let characters: std::collections::BTreeSet<_> = (0..=255u32)
+        .filter_map(|code| font.code_text(code))
+        .filter(|text| text.chars().count() == 1)
+        .map(|text| text.to_string())
+        .collect();
+    let count = characters.len();
+    let printed = format!("{encoder:?}");
+    assert_eq!(printed, format!("FontEncoder {{ mapped_chars: {count} }}"));
+}
+
+/// A space is never written as an en space a simple font's encoding names at
+/// 32, nor by a font over a CMap whose code 0x20 is two bytes, or reads as
+/// anything else; where another code reads as a space it's that code.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_space_is_no_en_space_of_a_simple_fonts() {
+    let mut store = Store::default();
+    let mut simple = Std14::Helvetica.dict();
+    simple.set(
+        "Encoding",
+        dict! { "Differences" => vec![Object::from(32), Object::name("enspace")] },
+    );
+    let mut over = |to_unicode: &[u8]| {
+        let to_unicode = store.put_stream(dict! {}, to_unicode.to_vec());
+        dict! {
+            "Type" => Object::name("Font"),
+            "Subtype" => Object::name("Type0"),
+            "BaseFont" => Object::name("Test"),
+            "Encoding" => store.put_stream(
+                dict! { "Type" => Object::name("CMap") },
+                b"2 begincodespacerange <00> <7F> <8000> <FFFF> endcodespacerange\n\
+                  1 begincidrange <20> <7E> 1 endcidrange"
+                    .to_vec(),
+            ),
+            "DescendantFonts" => vec![Object::from(dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("CIDFontType2"),
+                "BaseFont" => Object::name("Test"),
+                "CIDSystemInfo" => dict! {
+                    "Registry" => Object::text("Adobe"),
+                    "Ordering" => Object::text("Identity"),
+                    "Supplement" => 0,
+                },
+                "DW" => 1000,
+            })],
+            "ToUnicode" => to_unicode,
+        }
+    };
+    let spaces = b"2 begincodespacerange <00> <7F> <8000> <FFFF> endcodespacerange\n";
+    let en_space = over(&[&spaces[..], b"1 beginbfchar <20> <2002> endbfchar"].concat());
+    let both = over(
+        &[
+            &spaces[..],
+            b"2 beginbfchar <20> <2002> <21> <0020> endbfchar",
+        ]
+        .concat(),
+    );
+    let em_space = over(&[&spaces[..], b"1 beginbfchar <20> <2003> endbfchar"].concat());
+    let mut two_bytes = over(
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+          1 beginbfchar <0020> <2002> endbfchar",
+    );
+    two_bytes.set("Encoding", Object::name("Identity-H"));
+    for (dict, space, en) in [
+        (&simple, None, Some(&b" "[..])),
+        (&en_space, Some(&b" "[..]), Some(b" ")),
+        (&both, Some(b"!"), Some(b" ")),
+        (&em_space, None, None),
+    ] {
+        let font = font_of(&store, dict);
+        let encoder = crate::FontEncoder::new(&font);
+        assert_eq!(written(&font, &encoder, ' ').as_deref(), space);
+        assert_eq!(written(&font, &encoder, '\u{2002}').as_deref(), en);
+    }
+    let font = font_of(&store, &two_bytes);
+    let encoder = crate::FontEncoder::new(&font);
+    assert_eq!(written(&font, &encoder, ' '), None);
+    let mut code = Vec::new();
+    assert!(crate::LayoutFont::encode_char(
+        &encoder, '\u{2002}', &mut code
+    ));
+    assert_eq!(code, [0, 0x20]);
+}
+
+/// Over Adobe's CMaps of mixed bytes, whose code 0x20 is a collection's
+/// half-width space, read as U+2002, a space is that byte, and U+2002 keeps
+/// it; over one of two bytes a space is its own code.
+#[cfg(all(feature = "text-layout", feature = "predefined-cmaps"))]
+#[test]
+fn a_space_over_the_predefined_cmaps_of_mixed_bytes_is_one_byte() {
+    use crate::{LayoutFont, TextBoxStyle, layout_text};
+
+    let store = Store::default();
+    for (cmap, ordering, space, en) in [
+        ("90ms-RKSJ-H", "Japan1", &b" "[..], Some(&b" "[..])),
+        ("GBK-EUC-H", "GB1", b" ", Some(b" ")),
+        ("ETen-B5-H", "CNS1", b" ", Some(b" ")),
+        ("UniJIS-UTF16-H", "Japan1", b"\0 ", None),
+    ] {
+        let font = font_of(
+            &store,
+            &dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("Type0"),
+                "BaseFont" => Object::name("Test"),
+                "Encoding" => Object::name(cmap),
+                "DescendantFonts" => vec![Object::from(dict! {
+                    "Type" => Object::name("Font"),
+                    "Subtype" => Object::name("CIDFontType0"),
+                    "BaseFont" => Object::name("Test"),
+                    "CIDSystemInfo" => dict! {
+                        "Registry" => Object::text("Adobe"),
+                        "Ordering" => Object::text(ordering),
+                        "Supplement" => 2,
+                    },
+                    "DW" => 1000,
+                    // Each collection's half-width space.
+                    "W" => vec![
+                        231.into(), 231.into(), 500.into(),
+                        7716.into(), 7716.into(), 500.into(),
+                        13648.into(), 13648.into(), 500.into(),
+                    ],
+                })],
+            },
+        );
+        let encoder = crate::FontEncoder::new(&font);
+        let code_of = |ch: char| {
+            let mut code = Vec::new();
+            encoder.encode_char(ch, &mut code).then_some(code)
+        };
+        assert_eq!(code_of(' ').as_deref(), Some(space), "{cmap}");
+        if let Some(en) = en {
+            assert_eq!(code_of('\u{2002}').as_deref(), Some(en), "{cmap}");
+            assert_eq!(encoder.char_advance(' '), Some(500.0), "{cmap}");
+            assert_eq!(written(&font, &encoder, ' ').as_deref(), Some(en));
+        }
+        let laid = layout_text(
+            &encoder,
+            "\u{4E00} \u{4E00}",
+            Rect::from_xywh(0.0, 0.0, 200.0, 20.0),
+            &TextBoxStyle::default(),
+        )
+        .unwrap();
+        let ideograph = code_of('\u{4E00}').unwrap();
+        let drawn = [&ideograph[..], space, &ideograph].concat();
+        assert_eq!(laid.lines[0].codes, drawn, "{cmap}");
+    }
+}
+
 #[test]
 fn encode_refuses_lone_bi_and_unstable_inline_image_ends() {
     let store = Store::default();
@@ -3644,6 +3921,180 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
         "auxiliary /Group, /BC, and /TR must not add Fault::Damaged: {faults:?}"
     );
     assert!(summary.segments >= 2);
+}
+
+/// A form whose stream the file broke, its data damaged or through a filter
+/// the reader doesn't take, isn't entered, and the page goes on past it: each
+/// `Do` of it, on the page or in another form, is refused and told why, though
+/// its stream is asked for once and what its decode wrote is charged once.
+/// With no sink the events and the summary are the same. Any other reason
+/// fails the call, past the budget's `stream_bytes` naming the form.
+#[test]
+fn a_form_the_file_broke_is_gone_without_and_told_at_each_do() {
+    let mut store = Store::default();
+    let form = || dict! { "Subtype" => Object::name("Form") };
+    let broken = store.put_stream(form(), b"BT /F1 9 Tf 3 Tr (ghost) Tj ET".to_vec());
+    let mut outer = form();
+    outer.set(
+        "Resources",
+        dict! { "XObject" => dict! { "X" => Object::from(broken) } },
+    );
+    let outer = store.put_stream(outer, b"/X Do 0 0 3 3 re f".to_vec());
+    let resources = Object::from(dict! {
+        "XObject" => dict! { "X" => broken, "O" => outer },
+        "Font" => dict! { "F1" => Std14::Helvetica.dict() },
+    });
+    let page: &[u8] = b"0 0 1 1 re f /X Do 0 0 2 2 re f /O Do /X Do BT /F1 9 Tf (past) Tj ET";
+    let content = Concat::new(&[page]);
+    let fonts = Fonts::default();
+    let asked = std::cell::Cell::new(0);
+    let failing = |why: Why| {
+        let (store, asked) = (&store, &asked);
+        move |id: ObjectId, _: usize| {
+            if id == broken {
+                asked.set(asked.get() + 1);
+                let spent = 1000 * WORK_BYTES as usize;
+                return Err(Unreadable::new(id, why, "it's broken").with_spent(spent));
+            }
+            Ok(store.streams[&id].clone())
+        }
+    };
+    let told = |sink: &mut Vec<_>, why: Why, wants: bool, budget: &mut Budget| {
+        let mut events = Vec::new();
+        let visit = |ev: crate::Event<'_>| {
+            match ev.kind {
+                Kind::Path(path) => events.push(format!("{:?}", path.bounds)),
+                Kind::Text(_) => events.push("text".to_string()),
+                Kind::FormBegin(form) => events.push(format!("in {}", form.form)),
+                Kind::FormRefused { form, why } => events.push(format!("{form} {why:?}")),
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        };
+        let streams = WithStreams::new(&store.objects, failing(why));
+        let (resources, opts) = (Some(&resources), Opts::default());
+        let summary = match wants {
+            true => interpret_with(
+                streams, &content, resources, &fonts, opts, budget, sink, visit,
+            ),
+            false => interpret(streams, &content, resources, &fonts, opts, budget, visit),
+        };
+        summary.map(|summary| (summary, events))
+    };
+    let square = |side: f32| format!("{:?}", Rect::new(0.0, 0.0, side, side));
+    let gone = format!("{broken} Unread");
+    for why in [Why::Damaged, Why::Filter] {
+        asked.set(0);
+        let mut faults = Vec::new();
+        let mut budget = Budget::default();
+        let (summary, events) = told(&mut faults, why, true, &mut budget).unwrap();
+        assert_eq!(
+            events,
+            [
+                square(1.0),
+                gone.clone(),
+                square(2.0),
+                format!("in {outer}"),
+                gone.clone(),
+                square(3.0),
+                gone.clone(),
+                "text".to_string(),
+            ]
+        );
+        assert_eq!((summary.refused, summary.uses, asked.get()), (3, 1, 1));
+        assert!((1000..2000).contains(&budget.work_used()), "{budget:?}");
+        let fault = Fault::FormUnread {
+            form: broken,
+            why: Unreadable::new(broken, why, "it's broken"),
+        };
+        assert_eq!(
+            fault.to_string(),
+            format!("form XObject {broken} isn't drawn: it's broken")
+        );
+        let places: Vec<_> = faults.iter().map(|(place, _)| place.object).collect();
+        assert_eq!(places, [None, Some(outer), None]);
+        assert!(faults.iter().all(|(_, told)| *told == fault), "{faults:?}");
+
+        let mut quiet = Budget::default();
+        let unsaid = told(&mut faults, why, false, &mut quiet).unwrap();
+        assert_eq!(unsaid, (summary, events));
+        assert_eq!(quiet.work_used(), budget.work_used());
+    }
+    let run = |why| told(&mut Vec::new(), why, true, &mut Budget::default()).unwrap_err();
+    assert!(matches!(run(Why::Limit), Error::FormStream { form, source }
+            if form == broken && source.why == Why::Limit));
+    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
+        assert!(matches!(run(why), Error::Unreadable(unread) if unread.why == why));
+    }
+}
+
+/// A page past a form the file broke is written, stripped and read for its
+/// text: the form's `Do` is kept, and the form itself is left out of what's
+/// written and of what's counted.
+#[test]
+fn a_page_is_written_and_read_past_a_form_the_file_broke() {
+    let mut store = Store::default();
+    let form = dict! { "Subtype" => Object::name("Form") };
+    let broken = store.put_stream(form.clone(), Vec::new());
+    let whole = store.put_stream(form, b"BT /F1 9 Tf 3 Tr 5 5 Td (under) Tj ET".to_vec());
+    store.streams.remove(&broken);
+    let resources = Object::from(dict! {
+        "XObject" => dict! { "X" => broken, "W" => whole },
+        "Font" => dict! { "F1" => Std14::Helvetica.dict() },
+    });
+    let content = Concat::new(&[
+        b"q BT /F1 9 Tf 3 Tr 5 50 Td (hid) Tj ET /X Do Q /W Do BT /F1 9 Tf 5 90 Td (seen) Tj ET",
+    ]);
+    let fonts = Fonts::default();
+    let encoded = encode(
+        store.as_streams(),
+        &content,
+        Some(&resources),
+        &fonts,
+        &mut Budget::default(),
+    )
+    .unwrap();
+    let written = String::from_utf8(encoded.content).unwrap();
+    assert_eq!(written.matches("/X Do").count(), 1, "{written}");
+    let forms: Vec<_> = encoded.forms.iter().map(|(id, _)| *id).collect();
+    assert_eq!(forms, [whole]);
+
+    let stripped = crate::strip_invisible_text(
+        store.as_streams(),
+        &content,
+        Some(&resources),
+        &fonts,
+        &crate::StripOpts::invisible_text(),
+        &mut Budget::default(),
+    )
+    .unwrap();
+    assert_eq!(stripped.removed_runs, 2);
+    let forms: Vec<_> = stripped.forms.iter().map(|(id, _)| *id).collect();
+    assert_eq!(forms, [whole]);
+    let Some(crate::StrippedStreams::Combined(page)) = &stripped.page else {
+        panic!("{stripped:?}");
+    };
+    let page = String::from_utf8_lossy(page);
+    assert!(page.contains("/X Do") && !page.contains("hid"), "{page}");
+
+    #[cfg(feature = "text-layout")]
+    {
+        let mut faults = Vec::new();
+        let text = crate::TextPage::extract_with(
+            store.as_streams(),
+            &content,
+            Some(&resources),
+            &fonts,
+            crate::TextPageOpts::default(),
+            &mut Budget::default(),
+            &mut faults,
+        )
+        .unwrap()
+        .text()
+        .to_string();
+        assert!(text.contains("seen"), "{text}");
+        assert!(matches!(&faults[..], [(_, Fault::FormUnread { form, .. })] if *form == broken));
+    }
 }
 
 /// An error with a cause says where, and gives the cause as its `source()`, so that what
@@ -6171,6 +6622,59 @@ mod fallback {
         assert_eq!(drawn(|c| assert!(c.draw_layout_in(&[], &empty))).0, "");
     }
 
+    /// A layout no string of which has a code, one of line breaks alone or
+    /// one whose codes are cleared, in a line, in runs or in comb cells,
+    /// writes no text object and names no font; its clip opens and closes
+    /// what it opens. The first font named is the first a code is drawn in.
+    #[test]
+    fn a_layout_with_no_codes_writes_no_text_object() {
+        let helvetica = res(Std14::Helvetica);
+        let symbol = res(Std14::Symbol);
+        let both = [helvetica.clone(), symbol.clone()];
+        let fonts = WithFallback::new(&Std14::Helvetica, &Std14::Symbol, symbol.clone());
+        for text in ["\n", "\n\n\n"] {
+            let laid = layout_text(&fonts, text, BOX, &style()).unwrap();
+            assert!(!laid.lines.is_empty());
+            let nothing = (String::new(), Vec::new());
+            assert_eq!(
+                drawn(|c| assert!(c.draw_layout(helvetica.clone(), &laid))),
+                nothing
+            );
+            assert_eq!(drawn(|c| assert!(c.draw_layout_in(&both, &laid))), nothing);
+            let clipped = TextBoxStyle {
+                clip: true,
+                ..style()
+            };
+            let (content, named) = drawn(|c| {
+                (c.text_box_in(helvetica.clone(), &fonts, text, BOX, &clipped)).unwrap();
+            });
+            assert!(content.starts_with("q\n") && content.ends_with("W\nn\nQ\n"));
+            assert!(named.is_empty());
+        }
+
+        let comb = TextBoxStyle {
+            comb: Some(4),
+            ..style()
+        };
+        for style in [style(), comb] {
+            let mut laid = layout_text(&fonts, "a\u{3C0}", BOX, &style).unwrap();
+            let line = &mut laid.lines[0];
+            // The first face's codes cleared: the second's alone are drawn.
+            match line.cells.first_mut() {
+                Some(cell) => cell.codes.clear(),
+                None => line.runs[0].codes = 0..0,
+            }
+            let (content, named) = drawn(|c| assert!(c.draw_layout_in(&both, &laid)));
+            assert_eq!(named.as_slice(), std::slice::from_ref(&symbol));
+            assert_eq!(content.matches(" Tf\n").count(), 1, "{content}");
+            let line = &mut laid.lines[0];
+            line.cells.iter_mut().for_each(|cell| cell.codes.clear());
+            line.runs.iter_mut().for_each(|run| run.codes = 0..0);
+            let (content, named) = drawn(|c| assert!(c.draw_layout_in(&both, &laid)));
+            assert_eq!((content.as_str(), named.len()), ("", 0));
+        }
+    }
+
     /// A line all in one face is drawn as its codes whole, as they are when
     /// it's drawn; a line in several by its runs, and one whose run names
     /// bytes its codes don't have keeps the layout undrawn.
@@ -6292,6 +6796,30 @@ mod fallback {
             .map(|l| &text[l.text_range.clone()])
             .collect();
         assert_eq!(lines, ["e \u{301}", "eee"]);
+    }
+
+    /// Text with nothing from U+0300 on is laid out a character at a time,
+    /// as every character before it is a cluster of its own whatever is
+    /// beside it, line breaks apart; what joins one is from there on.
+    #[test]
+    fn no_character_before_the_first_mark_joins_a_cluster() {
+        use unicode_segmentation::UnicodeSegmentation;
+
+        use crate::wrap::may_join;
+
+        let low = ('\0'..'\u{300}').filter(|ch| !matches!(ch, '\r' | '\n'));
+        for ch in low {
+            assert!(!may_join(ch), "{ch:?}");
+            // Beside itself, a letter, a control character, and a pictograph.
+            let text: String = [ch, ch, 'a', ch, '\u{AD}', ch, '\u{A9}', ch]
+                .into_iter()
+                .collect();
+            assert_eq!(text.graphemes(true).count(), 8, "{ch:?}");
+        }
+        for joined in ["e\u{300}", "\u{A9}\u{200D}", "\u{600}1", "\u{1100}\u{1161}"] {
+            assert_eq!(joined.graphemes(true).count(), 1, "{joined:?}");
+            assert!(joined.chars().any(may_join), "{joined:?}");
+        }
     }
 
     /// `Debug` gives a set by its faces' count and a line's runs by their

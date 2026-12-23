@@ -19,9 +19,10 @@
 //! [`Res::object_in`] says the cache's rule), every resource of objects an
 //! object of its own.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use pdf_content_streams::Res;
+use pdf_content_streams::{Balance, Res, Reserved};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::{self, ObjectStore, Stored};
 use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, access};
@@ -29,7 +30,7 @@ use pdf_semantics::pages::{self, Inheritable};
 
 use crate::build::{AnnotMut, BuiltAnnot};
 use crate::error::Error;
-use crate::flatten::FlattenPlan;
+use crate::flatten::{FlattenPlan, isolating, overlay};
 use crate::synth::SynthesizedAp;
 
 impl SynthesizedAp {
@@ -192,17 +193,23 @@ impl BuiltAnnot {
 
 impl FlattenPlan {
     /// Writes the flattening onto the page whose dictionary is object `page`
-    /// in `store`, the page the plan was made of: each appearance's binding
-    /// put in the page's `/Resources /XObject`, the page's content wrapped in
-    /// `q` and `Q` with the overlay drawn after it, and `/Annots` the
-    /// annotations kept, or none where none is. A plan that changes nothing
-    /// writes nothing.
+    /// in `store`, the page the plan was made of, as it stands now, which may
+    /// have changed since: each appearance's binding put in the page's
+    /// `/Resources /XObject`, the page's content wrapped in `q`s and `Q`s with
+    /// the overlay drawn after it, and what the plan flattens taken out of
+    /// `/Annots`. A plan that changes nothing writes nothing.
+    ///
+    /// `content` is the count of the page's `q`s and `Q`s as its content
+    /// stands (pdf-content-streams' [`balance`](fn@pdf_content_streams::balance)
+    /// of its streams joined), which a store, decoding nothing, can't take:
+    /// it says how many `q`s and `Q`s isolate the overlay from what the page
+    /// leaves set ([`Balance::isolation`]). For content that balances, or a
+    /// plan that draws nothing, it's [`Balance::default`].
     ///
     /// The plan is borrowed, as its caller may give it back (pdfs'
-    /// `flatten_page` does, for what it says of the page), and what's put of
-    /// it copied: the overlay and the annotations kept. An appearance's and
-    /// an annotation's applies take theirs whole, as what they put is moved
-    /// into the store.
+    /// `flatten_page` does, for what it says of the page), and the overlay
+    /// put of it copied. An appearance's and an annotation's applies take
+    /// theirs whole, as what they put is moved into the store.
     ///
     /// - `/Resources` is the page's own, made from the one it has or
     ///   inherits up its `/Parent`s, as the page tree's walk by `rules` gives
@@ -212,23 +219,45 @@ impl FlattenPlan {
     ///   dictionary other pages share is never changed, and a new one where
     ///   there's none, or none that's a dictionary, or one the file damaged,
     ///   or a loop of references. It's read and written only where there are
-    ///   bindings.
-    /// - `/Contents` is made an array: a stream of `q`, the content it had as
-    ///   written (the elements of the array it is or names, each as written,
-    ///   or the stream it is or names, a reference staying one; nothing is
-    ///   decoded), and a stream of `Q` and the overlay. Where it had none, or
-    ///   none that's a stream or an array, or one the file damaged, it's the
-    ///   overlay's stream alone. Each new stream is an object of its own, put
-    ///   in that order, uncompressed.
-    /// - `/Annots` is [`kept_annots`](Self::kept_annots), as the plan read
-    ///   them.
+    ///   bindings. Where a name of [`xobject_bindings`](Self::xobject_bindings)
+    ///   names another object there now, that binding is left, and the plan's
+    ///   forms are drawn anew, under names clear of those there: what's
+    ///   written is then the overlay the plan made with its names changed,
+    ///   not [`overlay_content`](Self::overlay_content), nor what a caller
+    ///   has changed in it.
+    /// - `/Contents` is made an array: a stream of `q`s, one for content that
+    ///   balances and as many at most as
+    ///   [`combine_with_page`](Self::combine_with_page) says, the content it
+    ///   had as written (the elements of the array it is or names, each as
+    ///   written, or the stream it is or names, a reference staying one;
+    ///   nothing is decoded), and a stream of the `Q`s and the overlay. Where
+    ///   it had none, or none that's a stream or an array, or one the file
+    ///   damaged, it's the overlay's stream alone. Each new stream is an
+    ///   object of its own, put in that order, uncompressed.
+    /// - `/Annots` is the array it is or names now, copied in through a chain
+    ///   of references as the others are, less what the plan doesn't keep: an
+    ///   annotation added since stays, and one taken out since stays out.
+    ///   - A reference is taken out by its number, whatever the object there
+    ///     is now; but one that named no annotation for the plan, only while
+    ///     it names none still.
+    ///   - A dictionary written in the array itself is taken out by its value
+    ///     and, for one read from a file, where it was read: so one changed
+    ///     since stays, as does one made anew that only looks like it.
+    ///   - Each goes as many times as the plan read it. An annotation the plan
+    ///     keeps that's listed again, which ISO's rules read once, is listed
+    ///     once where the array holds both mentions where it did, and left as
+    ///     it's listed otherwise.
+    ///
+    ///   With none left there's no `/Annots`, and one that isn't an array now
+    ///   is left as it is.
     ///
     /// # Errors
     ///
     /// With nothing put: [`Error::NoPage`] where object `page` holds no
     /// dictionary, or one the file damaged; [`Error::Unreadable`] where it,
-    /// an object on the chain of its `/Resources`, its `/XObject` or its
-    /// `/Contents`, or a node up its `/Parent`s, doesn't read for the
+    /// an object on the chain of its `/Resources`, its `/XObject`, its
+    /// `/Contents` or its `/Annots`, one a reference in `/Annots` that named
+    /// no annotation names, or a node up its `/Parent`s, doesn't read for the
     /// caller's reason ([`Unreadable::triage`]), or one of those chains runs
     /// past [`HOPS`](pdf_objects::limits::HOPS) references (`Why::Capped`),
     /// which is never read as none; and where its `/Parent`s fail the walk,
@@ -240,13 +269,16 @@ impl FlattenPlan {
         store: &mut S,
         page: ObjectId,
         rules: Rules,
+        content: Balance,
     ) -> Result<(), Error> {
-        let (mut object, resources, contents) = {
+        let (mut object, resources, contents, annots, anew) = {
             let (object, dict) = page_dict(&*store, page)?;
             if !self.changed() {
                 return Ok(());
             }
             let stored = Stored::new(&*store);
+            // The overlay and its names, where the plan's are another's now.
+            let mut anew = None;
             let resources = match self.xobject_bindings.is_empty() {
                 true => None,
                 false => {
@@ -255,7 +287,15 @@ impl FlattenPlan {
                     let mut resources = store::copied(&*store, written)?.into_dict();
                     let xobjects = store::copied(&*store, resources.get(b"XObject"))?;
                     let mut xobjects = xobjects.into_dict();
-                    for (name, form) in &self.xobject_bindings {
+                    let anothers = |(name, form): &(Vec<u8>, ObjectId)| {
+                        let bound = xobjects.get(name);
+                        bound.is_some_and(|bound| bound.as_reference() != Some(*form))
+                    };
+                    if !self.draws.is_empty() && self.xobject_bindings.iter().any(anothers) {
+                        anew = Some(overlay(&self.draws, &Reserved::read(stored, written)));
+                    }
+                    let bindings = anew.as_ref().map(|(_, bindings)| bindings);
+                    for (name, form) in bindings.unwrap_or(&self.xobject_bindings) {
                         xobjects.set(name, *form);
                     }
                     resources.set("XObject", xobjects);
@@ -266,18 +306,30 @@ impl FlattenPlan {
                 true => None,
                 false => Some(as_written(stored, dict.get(b"Contents"))?),
             };
-            (object.clone(), resources, contents)
+            let annots = match dict.get(b"Annots") {
+                Some(value) => access::follow(stored, value)?
+                    .and_then(|reached| reached.object.as_array())
+                    .map(|listed| self.remaining(stored, listed, rules))
+                    .transpose()?,
+                None => None,
+            };
+            (object.clone(), resources, contents, annots, anew)
         };
+        let overlay = anew.map_or(Cow::Borrowed(&self.overlay_content), |(content, _)| {
+            Cow::Owned(content)
+        });
         let contents = contents.map(|existing| {
             let mut stream =
                 |data: Vec<u8>| store.add(Object::from(Stream::new(Dict::new(), data)));
             if existing.is_empty() {
-                return Object::from(stream(self.overlay_content.clone()));
+                return Object::from(stream(overlay.into_owned()));
             }
-            let push = stream(b"q\n".to_vec());
-            let mut pop = Vec::with_capacity(self.overlay_content.len() + 3);
-            pop.extend_from_slice(b"\nQ\n");
-            pop.extend_from_slice(&self.overlay_content);
+            let (open, close) = isolating(content);
+            let push = stream(open);
+            let mut pop = Vec::with_capacity(1 + close.len() + overlay.len());
+            pop.push(b'\n');
+            pop.extend_from_slice(&close);
+            pop.extend_from_slice(&overlay);
             let pop = stream(pop);
             let mut array = Vec::with_capacity(existing.len() + 2);
             array.push(Object::from(push));
@@ -292,10 +344,12 @@ impl FlattenPlan {
             if let Some(contents) = contents {
                 dict.set("Contents", contents);
             }
-            if self.kept_annots.is_empty() {
-                dict.remove(b"Annots");
-            } else {
-                dict.set("Annots", self.kept_annots.clone());
+            match annots {
+                Some(annots) if annots.is_empty() => {
+                    dict.remove(b"Annots");
+                }
+                Some(annots) => dict.set("Annots", annots),
+                None => {}
             }
         }
         store.put(page, object);

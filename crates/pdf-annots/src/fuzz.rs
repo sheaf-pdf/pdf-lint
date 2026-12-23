@@ -22,7 +22,9 @@
 //!    in their order, or the one state set beside the others; the other slots
 //!    and `/AS` are as they were; an `/AP` that isn't a direct dictionary is
 //!    left as it is for `/R` and `/D`; a widget's `/MK` reads back as set,
-//!    and a direct `/MK`'s other entries are kept.
+//!    and a direct `/MK`'s other entries are kept. With no `/AS`, a slot's
+//!    state is the same with `strict_state` and without by PDFium's rules,
+//!    and none with it by ISO's.
 //! 8. A widget's, a free text annotation's, or a redaction's own `/DA`, a
 //!    string, is parsed once as the annotation is read: what's kept is what
 //!    `pdf_gfx::DefaultAppearance::parse_with` gives of it, and what's told
@@ -45,9 +47,12 @@
 //! 11. Each flattening plan, and each redaction built from what was read,
 //!     written into an overlay of the file on the page (`FlattenPlan::apply`,
 //!     `BuiltAnnot::apply`) is written as it says: the page's `/Annots` are
-//!     the annotations the plan keeps, or none, or end with the one built;
-//!     each binding is in the page's `/Resources /XObject`; the overlay is
-//!     drawn after the content, in `q` and `Q`, or alone, in streams of its
+//!     the annotations the plan keeps, one added since after them, or none,
+//!     or end with the one built; each form is bound in the page's
+//!     `/Resources /XObject`, no name there bound otherwise than it was, and
+//!     the overlay is the plan's where each has its name; the overlay is
+//!     drawn after the content, in the `q`s and `Q`s its count gives, which
+//!     leave the content's own room in `STATES`, or alone, in streams of its
 //!     own; the built annotation's appearances are streams of their own; and
 //!     nothing is put but the page and objects at numbers the file holds none
 //!     at. A plan that changes nothing writes nothing, and an apply that fails
@@ -55,12 +60,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use pdf_gfx::{FormHeader, Rect};
+use pdf_content_streams::Balance;
+use pdf_gfx::{FormHeader, Rect, STATES};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::store::{ObjectStore, Overlay};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Value, dict};
+use pdf_objects::store::{Copied, ObjectStore, Overlay, Stored, copied};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Value, access, dict};
 use pdf_semantics::dest::DestTable;
 use pdf_semantics::pages;
 
@@ -252,8 +258,10 @@ pub fn check(data: &[u8]) {
                     &mut bounds.budget(),
                 ) {
                     let _ = format!("{plan:?}");
-                    let (store, page) = with_page(&map, &page_dict);
-                    flattened_as_planned(store, page, &plan, rules);
+                    for (content, added) in counts().into_iter().zip([false, true, false, true]) {
+                        let (store, page) = with_page(&map, &page_dict);
+                        flattened_as_planned(store, page, &plan, rules, content, added);
+                    }
                     // With redaction marks flattened too (a mark's own
                     // appearance may fail to read), nothing that was drawn
                     // or removed without them is kept back.
@@ -318,47 +326,129 @@ fn puts_are_new<'o, R: Resolve<'o>>(store: &Overlay<'o, R>, page: ObjectId) {
     }
 }
 
+/// Counts of a page's `q`s and `Q`s: none, one that leaves `q`s open, one
+/// whose `Q`s restore states it didn't save, and one that does both, past the
+/// `q`s written.
+fn counts() -> [Balance; 4] {
+    [(0, 0, 0), (2, 0, 2), (-1, -3, 1), (5, -200, 150)].map(|(net, min_prefix, max_prefix)| {
+        let mut content = Balance::default();
+        (content.net, content.min_prefix, content.max_prefix) = (net, min_prefix, max_prefix);
+        content
+    })
+}
+
 /// `plan` written as it says ([`FlattenPlan::apply`]) onto the page whose
-/// dictionary is object `page` of `store`, by `rules`: the page's `/Annots`
-/// are the annotations it keeps, or none where it keeps none; each binding is
-/// in the page's `/Resources /XObject`; the overlay is drawn after the
-/// content, wrapped in streams of `q` and of `Q`, or alone, each a stream of
-/// its own; and nothing is put but the page and objects at numbers the file
-/// holds none at. A plan that changes nothing writes nothing, and one that
-/// fails changes nothing.
+/// dictionary is object `page` of `store`, by `rules`, an annotation added to
+/// the page since the plan was made where `added`: the page's `/Annots`
+/// are the annotations it keeps, and the one added after them, or none where
+/// that's none, but for a reference that named none and names one of
+/// `store`'s puts now; each form it draws is bound in the page's
+/// `/Resources /XObject`, by the plan's name but where that named another
+/// object, and no name there names another than it did; the overlay is drawn
+/// after the content, wrapped in streams of the `q`s and of the `Q`s
+/// `content`, its count, gives, or alone, each a stream of its own; and
+/// nothing is put but the page and objects at numbers the file holds none
+/// at. A plan that changes nothing writes nothing, and one that fails
+/// changes nothing.
 fn flattened_as_planned<'o, R: Resolve<'o>>(
     mut store: Overlay<'o, R>,
     page: ObjectId,
     plan: &FlattenPlan,
     rules: Rules,
+    content: Balance,
+    added: bool,
 ) {
+    let mut extra = None;
+    if added
+        && let Some(mut object) = store.lookup(page).ok().flatten().cloned()
+        && let Some(dict) = object.as_dict_mut()
+        && let Some(annots) = dict.get(b"Annots")
+        && let Ok(Some(listed)) = access::follow(Stored::new(&store), annots)
+        && let Some(listed) = listed.object.as_array()
+    {
+        let mut listed = listed.to_vec();
+        let id = store.add(Object::from(dict! { "Subtype" => Object::name("Square") }));
+        listed.push(Object::from(id));
+        dict.set("Annots", listed);
+        store.put(page, object);
+        extra = Some(id);
+    }
     let before = store.puts().clone();
-    let applied = plan.apply(&mut store, page, rules);
+    // What the page's `/XObject` names, as `apply` reads it.
+    let bound = {
+        let stored = Stored::new(&store);
+        let page = store.lookup(page).ok().flatten().and_then(Object::as_dict);
+        let resources = page.and_then(|page| {
+            pages::inherited(stored, page, pages::Inheritable::Resources, rules)
+                .ok()
+                .flatten()
+        });
+        let resources = resources.and_then(|found| copied(&store, Some(found.written)).ok());
+        let resources = resources.map(Copied::into_dict).unwrap_or_default();
+        let xobjects = copied(&store, resources.get(b"XObject")).ok();
+        xobjects.map(Copied::into_dict).unwrap_or_default()
+    };
+    let applied = plan.apply(&mut store, page, rules, content);
     if applied.is_err() || !plan.changed() {
         assert_eq!(store.puts(), &before);
         return;
     }
-    puts_are_new(&store, page);
+    match added {
+        // The one added is at a number the file holds none at, and put
+        // before the plan was applied.
+        true => assert!(store.puts().keys().all(|id| {
+            before.contains_key(id) || matches!(store.base().resolve(*id), Ok(None))
+        })),
+        false => puts_are_new(&store, page),
+    }
     let puts = store.puts();
     let Some(dict) = puts.get(&page).and_then(Object::as_dict) else {
         panic!("the page is put");
     };
     let annots = dict.get(b"Annots").and_then(Object::as_array);
-    match plan.kept_annots.is_empty() {
-        true => assert!(!dict.has(b"Annots")),
-        false => assert_eq!(annots, Some(&plan.kept_annots[..])),
+    assert!(annots.is_none_or(|annots| !annots.is_empty()));
+    let mut annots = annots.unwrap_or_default().to_vec();
+    if let Some(extra) = extra {
+        assert_eq!(annots.pop(), Some(Object::from(extra)));
     }
+    // A reference that named no annotation names one put since.
+    let since = |element: &Object| {
+        let reached = access::follow(Stored::new(&store), element).ok().flatten();
+        let owner = reached.and_then(|reached| reached.owner);
+        owner.is_some_and(|owner| before.contains_key(&owner))
+    };
+    let held = |listed: &[Object]| -> Vec<Object> {
+        listed.iter().filter(|e| !since(e)).cloned().collect()
+    };
+    assert_eq!(held(&annots), held(&plan.kept_annots));
+    // Whether each form has the name the plan gave it.
+    let mut named = true;
     if !plan.xobject_bindings.is_empty() {
         let xobjects = (dict.get(b"Resources").and_then(Object::as_dict))
             .and_then(|resources| resources.get(b"XObject")?.as_dict());
         let Some(xobjects) = xobjects else {
             panic!("the bindings are in no /XObject");
         };
-        for (name, form) in &plan.xobject_bindings {
+        for (name, was) in bound.iter() {
             assert_eq!(
-                xobjects.get(name).and_then(Object::as_reference),
-                Some(*form)
+                xobjects.get(name),
+                bound.get(name),
+                "{was:?} is bound still"
             );
+        }
+        let names = |form: ObjectId| {
+            move |b: Option<&Object>| b.and_then(Object::as_reference) == Some(form)
+        };
+        for (name, form) in &plan.xobject_bindings {
+            let is = names(*form);
+            assert!(xobjects.iter().any(|(_, bound)| is(Some(bound))));
+            if bound.get(name).is_none_or(|bound| is(Some(bound))) {
+                continue;
+            }
+            named = false;
+        }
+        for (name, form) in &plan.xobject_bindings {
+            assert!(!named || names(*form)(xobjects.get(name)));
         }
     }
     if !plan.overlay_content.is_empty() {
@@ -369,15 +459,30 @@ fn flattened_as_planned<'o, R: Resolve<'o>>(
             new.then(|| puts.get(&id)?.as_stream()?.data.bytes())
                 .flatten()
         };
-        let mut pop = b"\nQ\n".to_vec();
+        let isolation = content.isolation(STATES);
+        assert!(isolation.saves + content.max_prefix as usize <= STATES);
+        let push = b"q\n".repeat(isolation.saves);
+        let mut pop = b"\n".to_vec();
+        pop.extend(b"Q\n".repeat(isolation.restores));
+        let closing = pop.len();
         pop.extend_from_slice(&plan.overlay_content);
+        // Under other names, an overlay of the same length: the names a
+        // writer gives are all as long, or longer where one was taken.
+        let overlaid = |written: Option<&[u8]>, expected: &[u8]| match named {
+            true => assert_eq!(written, Some(expected)),
+            false => assert!(written.is_some_and(|written| {
+                written != expected
+                    && written.len() >= expected.len()
+                    && written.starts_with(&pop[..expected.len() - plan.overlay_content.len()])
+            })),
+        };
         let contents = dict.get(b"Contents");
         match contents.and_then(Object::as_array) {
             Some(array) => {
-                assert_eq!(array.first().and_then(new), Some(&b"q\n"[..]));
-                assert_eq!(array.last().and_then(new), Some(&pop[..]));
+                assert_eq!(array.first().and_then(new), Some(&push[..]));
+                overlaid(array.last().and_then(new), &pop);
             }
-            None => assert_eq!(contents.and_then(new), Some(&plan.overlay_content[..])),
+            None => overlaid(contents.and_then(new), &pop[closing..]),
         }
     }
 }
@@ -582,7 +687,10 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
             // Written into an overlay of the file on the page it was made of,
             // new numbers the first the file holds none at.
             if let (Ok(plan), Some(id)) = (plan, page.id) {
-                flattened_as_planned(Overlay::searching(objects), id, &plan, Rules::Pdfium);
+                for (content, added) in counts().into_iter().zip([false, true, false, true]) {
+                    let store = Overlay::searching(objects);
+                    flattened_as_planned(store, id, &plan, Rules::Pdfium, content, added);
+                }
             }
         }
         if let Ok(annots) = p1 {
@@ -749,6 +857,28 @@ fn da_told_once(map: &BTreeMap<ObjectId, Object>, annot: &Annot<'_>, rules: Rule
 /// The keys of `/MK` that `AnnotMut::set_appearance_chars` writes.
 const MK_KEYS: [&[u8]; 7] = [b"R", b"BC", b"BG", b"CA", b"RC", b"AC", b"TP"];
 
+/// The state drawn of a state dictionary with no `/AS`: by PDFium's rules one
+/// answer whatever `strict_state` is, a stream of the dictionary's or none;
+/// by ISO's, none where the state may not be guessed.
+fn state_with_no_as(ap: &Appearances, rules: Rules) {
+    for mode in [
+        AppearanceMode::Normal,
+        AppearanceMode::Rollover,
+        AppearanceMode::Down,
+    ] {
+        let Some(AppearanceEntry::States(states)) = ap.entry(mode) else {
+            continue;
+        };
+        let strict = ap.stream(mode, true, false);
+        if rules == Rules::Pdfium && ap.state.as_deref().is_none_or(<[u8]>::is_empty) {
+            assert_eq!(strict, ap.stream(mode, false, false));
+            assert!(strict.is_none_or(|id| states.iter().any(|(_, state)| *state == id)));
+        } else if ap.state.is_none() {
+            assert_eq!(strict, None);
+        }
+    }
+}
+
 /// Each `AnnotMut` setter of `/MK`, `/AP /D`, and a state dictionary, on a
 /// copy of `annot`'s dictionary, writes what it's given and keeps what it
 /// says it keeps, as `Appearances::read` and `Annot::from_dict` read the copy
@@ -788,6 +918,9 @@ fn setters_read_back(
     };
 
     let before = appearances(dict);
+    if let Some(ap) = &before {
+        state_with_no_as(ap, rules);
+    }
     let direct = AnnotMut::new(&mut dict.clone()).has_direct_appearance();
     let had_ap = dict.get(b"AP").is_some();
     // The states set: the annotation's own normal states' names but `Off`, a

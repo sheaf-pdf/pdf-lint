@@ -1,9 +1,11 @@
 //! Appearance dictionaries (`/AP`), appearance states (`/AS`), and ISO 32000-2
 //! §12.5.5 Form XObject placement matrices.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use pdf_gfx::{FormHeader, Matrix, Rect};
+use pdf_objects::access;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
@@ -11,7 +13,7 @@ use pdf_objects::{Dict, ObjectId, Resolve, Value};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::resolve::Reader;
+use crate::resolve::{Reader, telling};
 
 /// Which slot of `/AP` is selected (ISO 32000-2 §12.5.5 Table 170).
 ///
@@ -96,7 +98,14 @@ impl AppearanceEntry {
 /// Parsed `/AP` appearance dictionary and `/AS` active state name on an
 /// annotation (ISO 32000-2 §12.5.5).
 ///
-/// Its `Debug` implementation omits raw state-name bytes.
+/// Read under [`Rules::Pdfium`] with no `/AS`, it also keeps the state PDFium
+/// draws of each state dictionary, which [`Self::stream`] gives and no field
+/// shows. It's worked out as the appearances are read: setting a field
+/// afterwards doesn't change it, but for a [`state`](Self::state) that isn't
+/// empty, which is then the one drawn. It takes part in `==`, so appearances
+/// read under the two rules can differ in it alone.
+///
+/// Its `Debug` implementation omits raw state-name bytes, and that state.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Appearances {
@@ -108,6 +117,10 @@ pub struct Appearances {
     pub down: Option<AppearanceEntry>,
     /// `/AS`: active appearance state name, if present.
     pub state: Option<Box<[u8]>>,
+    /// The state PDFium's rules draw of each slot (by its
+    /// [`AppearanceMode`]) that is a state dictionary, where `/AS` is absent
+    /// or empty ([`Self::stream`]): none under ISO's.
+    implied: [Option<Box<[u8]>>; 3],
 }
 
 impl fmt::Debug for Appearances {
@@ -117,19 +130,23 @@ impl fmt::Debug for Appearances {
             .field("rollover", &self.rollover)
             .field("down", &self.down)
             .field("has_state", &self.state.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl Appearances {
     /// Reads `/AP` and `/AS` of the annotation dictionary `dict` (object `id`,
-    /// `None` if direct) and nothing else of it, without collecting non-fatal
-    /// [`Fault`]s: what [`Annot::appearances`](crate::Annot::appearances)
-    /// gives for the same dictionary, for a caller that draws or flattens an
-    /// annotation and needs no more of it. The annotation's actions,
-    /// destination, and `/DA` aren't read, so a cap on one of those
-    /// ([`Cap`](crate::Cap)) can't cost the caller an appearance that is
-    /// there.
+    /// `None` if direct), without collecting non-fatal [`Fault`]s: what
+    /// [`Annot::appearances`](crate::Annot::appearances) gives for the same
+    /// dictionary, for a caller that draws or flattens an annotation and
+    /// needs no more of it. The annotation's actions, destination, and `/DA`
+    /// aren't read, so a cap on one of those ([`Cap`](crate::Cap)) can't cost
+    /// the caller an appearance that is there.
+    ///
+    /// Nothing else of it is read, but under [`Rules::Pdfium`], where a slot
+    /// is a state dictionary and `/AS` is absent or empty, `/V` and, where
+    /// that's empty, the `/V` of its `/Parent`: they name the state PDFium
+    /// draws there, which [`Self::stream`] gives.
     ///
     /// `Ok(None)` when the dictionary has neither `/AP` nor `/AS`.
     ///
@@ -146,7 +163,9 @@ impl Appearances {
     }
 
     /// As [`Self::read`], reporting recoverable ISO 32000-2 departures in
-    /// `/AP` and `/AS` to `sink`.
+    /// `/AP` and `/AS` to `sink`. A `/V` read for the state is another
+    /// reader's to judge: only a damaged object or a loop of references on
+    /// the way to it is told.
     ///
     /// # Errors
     ///
@@ -182,6 +201,17 @@ impl Appearances {
 
     /// Resolves the active Form XObject `ObjectId` for `mode`.
     ///
+    /// Of a state dictionary it's the state `/AS` names. Where `/AS` is
+    /// absent or empty and the appearances were read under
+    /// [`Rules::Pdfium`], it's the state PDFium draws (`GetAnnotAPInternal`,
+    /// as of chromium/8152), whatever `strict_state` is: the one the
+    /// annotation's `/V` names, or its `/Parent`'s where its own is empty,
+    /// if the dictionary has that key, whatever the key holds; else `Off`;
+    /// and none where that state is no stream. Read under [`Rules::Iso`],
+    /// or not read from a dictionary, it's as
+    /// [`AppearanceEntry::resolve`] has it: with `strict_state` none, else
+    /// the only state there is.
+    ///
     /// Per ISO 32000-2 §12.5.5 Table 170, when `/R` or `/D` is absent, viewers
     /// fall back to `/N` (`fallback_to_normal = true`).
     #[must_use]
@@ -191,9 +221,8 @@ impl Appearances {
         strict_state: bool,
         fallback_to_normal: bool,
     ) -> Option<ObjectId> {
-        let state = self.state.as_deref();
         if let Some(entry) = self.entry(mode)
-            && let Some(id) = entry.resolve(state, strict_state)
+            && let Some(id) = entry.resolve(self.state_drawn(mode), strict_state)
         {
             return Some(id);
         }
@@ -201,9 +230,19 @@ impl Appearances {
             && mode != AppearanceMode::Normal
             && let Some(normal) = &self.normal
         {
-            return normal.resolve(state, strict_state);
+            return normal.resolve(self.state_drawn(AppearanceMode::Normal), strict_state);
         }
         None
+    }
+
+    /// The name of the state drawn of `mode`'s slot: `/AS`, and where it's
+    /// absent or empty the one implied, if any is.
+    fn state_drawn(&self, mode: AppearanceMode) -> Option<&[u8]> {
+        let state = self.state.as_deref();
+        match state {
+            Some(name) if !name.is_empty() => state,
+            _ => self.implied[mode as usize].as_deref().or(state),
+        }
     }
 }
 
@@ -221,38 +260,85 @@ pub(crate) fn read_appearances<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             rollover: None,
             down: None,
             state: Some(s),
+            implied: Default::default(),
         }));
     };
-    let normal = read_ap_slot(reader, ap, ap_id, "N")?;
-    let rollover = read_ap_slot(reader, ap, ap_id, "R")?;
-    let down = read_ap_slot(reader, ap, ap_id, "D")?;
+    let (normal, normal_states) = read_ap_slot(reader, ap, ap_id, "N")?;
+    let (rollover, rollover_states) = read_ap_slot(reader, ap, ap_id, "R")?;
+    let (down, down_states) = read_ap_slot(reader, ap, ap_id, "D")?;
+
+    let slots = [normal_states, rollover_states, down_states];
+    let implied = if reader.rules == Rules::Pdfium
+        && state.as_deref().is_none_or(<[u8]>::is_empty)
+        && slots.iter().any(Option::is_some)
+    {
+        let value = field_value(reader, dict, within)?;
+        slots.map(|states| {
+            // Whether the dictionary has the key, not what it holds: PDFium
+            // draws nothing of a state that's no stream.
+            let named = |states: &Dict| !value.is_empty() && states.has(&*value);
+            states.map(|states| Box::from(if named(states) { &*value } else { b"Off" }))
+        })
+    } else {
+        Default::default()
+    };
     Ok(Some(Appearances {
         normal,
         rollover,
         down,
         state,
+        implied,
     }))
 }
 
+/// The value that names the state PDFium draws of an annotation with no
+/// `/AS`: its `/V`, else its `/Parent`'s, each as `GetByteStringFor` reads
+/// one, empty where neither has any. What it is isn't judged here, a choice
+/// field's array of values among them, so a wrong type isn't told.
+fn field_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    dict: &'o Dict,
+    within: Option<ObjectId>,
+) -> Result<Cow<'o, [u8]>, Error> {
+    let objects: &dyn Resolve<'o> = &reader.objects;
+    let rules = reader.rules;
+    let mut sink = telling(&mut *reader.sink, None);
+    let own = access::byte_string_for_with(objects, dict, within, b"V", rules, &mut sink)?;
+    if let Some(own) = own.filter(|own| !own.is_empty()) {
+        return Ok(own);
+    }
+    let parent = access::dict_for_with(objects, dict, within, b"Parent", rules, &mut sink)?;
+    let of_parent = match parent {
+        Some((dict, id)) => {
+            access::byte_string_for_with(objects, dict, id, b"V", rules, &mut sink)?
+        }
+        None => None,
+    };
+    Ok(of_parent.unwrap_or_default())
+}
+
+/// `key`'s slot of `/AP`, and the dictionary of its states where it is one.
 fn read_ap_slot<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     ap: &'o Dict,
     ap_id: Option<ObjectId>,
     key: &'static str,
-) -> Result<Option<AppearanceEntry>, Error> {
+) -> Result<(Option<AppearanceEntry>, Option<&'o Dict>), Error> {
     // A stream or a dictionary of them (ISO 32000-2, Table 170), so the
     // entry is matched as the rules reach it: under PDFium's, one reference,
     // as `GetDirectObjectFor` reads it (`as of chromium/8152`).
     let Some(reached) = reader.entry(ap, ap_id, key)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let (obj, id) = (reached.object, reached.owner);
     match obj.value() {
         Value::Stream(_) => match id {
-            Some(stream_id) if reached.hops > 0 => Ok(Some(AppearanceEntry::Single(stream_id))),
+            Some(stream_id) if reached.hops > 0 => {
+                Ok((Some(AppearanceEntry::Single(stream_id)), None))
+            }
             _ => {
                 reader.say(ap_id, obj.at(), Fault::WrongType { key });
-                Ok(None)
+                Ok((None, None))
             }
         },
         Value::Dict(sub) => {
@@ -263,14 +349,14 @@ fn read_ap_slot<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     states.push((Box::from(entry.key()), stream_id));
                 }
             }
-            Ok(Some(AppearanceEntry::States(states)))
+            Ok((Some(AppearanceEntry::States(states)), Some(sub)))
         }
         // `null` is no entry; a reference PDFium's rules don't follow was
         // told where it was reached.
-        Value::Null | Value::Ref(_) => Ok(None),
+        Value::Null | Value::Ref(_) => Ok((None, None)),
         _ => {
             reader.say(id, obj.at(), Fault::WrongType { key });
-            Ok(None)
+            Ok((None, None))
         }
     }
 }

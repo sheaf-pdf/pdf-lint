@@ -135,7 +135,8 @@ fn codes(layout: &FieldLayoutFont<'_>, text: &str) -> Vec<Option<Vec<u8>>> {
 
 /// Each `/Encoding` a `/DR` font of the standard 14 comes in encodes text to
 /// its own codes, by glyph name, which pdf-fonts reads back as the same text,
-/// each measured by Adobe's metrics for its glyph.
+/// each measured by Adobe's metrics for its glyph, but the Euro, whatever its
+/// code, by the width it has in the face PDFium draws Helvetica in.
 #[test]
 fn dr_fonts_encode_by_their_encodings_and_measure_by_adobes_metrics() {
     let text = "é € — “ ”";
@@ -232,12 +233,65 @@ fn dr_fonts_encode_by_their_encodings_and_measure_by_adobes_metrics() {
                 Some(ch.to_string().as_str())
             );
             let width = Std14::Helvetica.glyph_width(glyph).unwrap();
-            assert_eq!(layout.char_advance(ch), Some(width), "{glyph}");
+            let laid_out = if ch == '€' { 667.0 } else { width };
+            assert_eq!(layout.char_advance(ch), Some(laid_out), "{glyph}");
             assert_eq!(font.font().width(u32::from(code[0])), width);
         }
     }
+    // The bullet: WinAnsiEncoding's own code for it, not the first it has no
+    // other use for; the others' only one.
+    for (name, code) in [(b"Helv", 0x95), (b"HeMac", 0xA5), (b"HeDif", 0x80)] as [(&[u8], u8); 3] {
+        let (found, _) = find_told(Some((&fonts, None)), name, &objects, &Bounds::DEFAULT);
+        assert_eq!(codes(&found.unwrap().layout(), "•"), [Some(vec![code])]);
+    }
     assert_eq!(Std14::Helvetica.glyph_width("emdash"), Some(1000.0));
     assert_eq!(Std14::Helvetica.glyph_width("quotedblleft"), Some(333.0));
+}
+
+/// A field's value with a space is drawn in a Type 0 font over an Adobe CMap
+/// whose one-byte space is its collection's half-width one.
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn a_space_is_drawn_over_the_predefined_cmaps() {
+    for (cmap, ordering, codes) in [
+        ("90ms-RKSJ-H", "Japan1", &b"\x88\xEA \x88\xEA"[..]),
+        ("GBK-EUC-H", "GB1", b"\xD2\xBB \xD2\xBB"),
+        ("ETen-B5-H", "CNS1", b"\xA4\x40 \xA4\x40"),
+        ("UniJIS-UTF16-H", "Japan1", b"\x4E\0\0 \x4E\0"),
+    ] {
+        let type0 = dict! {
+            "Type" => Object::name("Font"),
+            "Subtype" => Object::name("Type0"),
+            "BaseFont" => Object::name("Test"),
+            "Encoding" => Object::name(cmap),
+            "DescendantFonts" => vec![Object::from(dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("CIDFontType0"),
+                "BaseFont" => Object::name("Test"),
+                "CIDSystemInfo" => dict! {
+                    "Registry" => Object::text("Adobe"),
+                    "Ordering" => Object::text(ordering),
+                    "Supplement" => 2,
+                },
+            })],
+        };
+        let mut objects = Objects::new();
+        objects.insert(id(1), Object::from(type0));
+        let fonts = dict! { "Asia" => id(1) };
+        let (found, _) = find_told(Some((&fonts, None)), b"Asia", &objects, &Bounds::DEFAULT);
+        let font = found.unwrap();
+        let ap = text(
+            &TextField::new("\u{4E00} \u{4E00}"),
+            &bare(100.0, 20.0),
+            &DefaultAppearance::new("Asia", 10.0, None),
+            font.res().unwrap(),
+            &font.layout(),
+            &mut Budget::default(),
+        )
+        .unwrap();
+        let drawn: Vec<_> = shows(&ap.content).into_iter().map(|show| show.2).collect();
+        assert_eq!(drawn, [codes], "{cmap}");
+    }
 }
 
 /// A font that isn't standard and isn't embedded is measured by its
@@ -1340,6 +1394,18 @@ fn an_empty_text_is_an_empty_tx() {
     // A single line of line breaks alone shows nothing too.
     let ap = made(&TextField::new("\r\n")).unwrap();
     assert!(String::from_utf8_lossy(&ap.content).ends_with("/Tx BMC\nEMC\n"));
+    // Several lines of line breaks alone are laid out, and draw no text: no
+    // text object, and no font, in the clip.
+    let mut field = TextField::new("\r\n\n\r");
+    field.flags = FieldFlags::MULTILINE;
+    let ap = made(&field).unwrap();
+    let content = String::from_utf8_lossy(&ap.content);
+    assert!(content.contains("/Tx BMC\nq\n") && content.ends_with("Q\nEMC\n"));
+    assert!(
+        !content.contains("BT") && !content.contains("Tf"),
+        "{content}"
+    );
+    assert!(ap.needs.0.is_empty());
 }
 
 /// A box with no width or no height, or one that isn't finite, is no box;
@@ -2643,6 +2709,30 @@ impl LayoutFont for Only {
     }
 }
 
+/// The clusters a value is measured by are Unicode's (Unicode Standard Annex
+/// #29), each at its byte offset, whether or not anything in it may join.
+#[test]
+fn a_values_clusters_are_its_grapheme_clusters() {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let low: String = ('\0'..'\u{300}').filter(|&ch| ch != '\r').collect();
+    for text in [
+        "",
+        "a b\nc",
+        "Ren\u{E9} \u{2AF}",
+        "a\r\nb",
+        "\u{E9}\r\n\r",
+        "e\u{300}\u{E9}",
+        "\u{AE}\u{200D}\u{AE}",
+        "\u{D55C}\u{1112}\u{1161}",
+        &low,
+    ] {
+        let ours: Vec<_> = super::text::clusters(text).collect();
+        let theirs: Vec<_> = text.grapheme_indices(true).collect();
+        assert_eq!(ours, theirs, "{text:?}");
+    }
+}
+
 /// A cluster is drawn composed where a font has it so, else as given where
 /// it has that: so `e` and a combining acute are Helvetica's `é`, text
 /// already composed draws as it is, and a font that has a character's given
@@ -3567,4 +3657,116 @@ fn a_widget_whose_default_appearance_reads_empty_takes_the_forms_font_by_pdfiums
     assert_eq!(made(None, chained(), iso), whole);
     assert_eq!(made_by(Some(Object::null()), blue(), true, iso), whole);
     assert_eq!(made_by(Some(Object::text("")), blue(), true, iso), no_font);
+}
+
+/// A widget's own `/DA` held in each shape, over its field's and the form's,
+/// in a text field, a push button and a choice field: by PDFium's rules one
+/// that's there stops the lookup for the color and the size, and the font is
+/// the nearest's its font map reads; by ISO's a `null` is no entry, a chain
+/// of references is followed, and one string gives all three.
+#[test]
+fn a_widgets_own_default_appearance_is_read_as_the_rules_hold_it() {
+    use super::{field_choice, widget_choice, widget_push};
+    use crate::FieldKind;
+
+    type Read = (Option<Vec<u8>>, Option<f32>, Option<Color>);
+    let read = |entries: Dict, own: Option<Object>, rules: Rules| -> Read {
+        let mut widget = dict! {
+            "Parent" => id(2),
+            "Subtype" => Object::name("Widget"),
+            "Rect" => vec![Object::from(0), Object::from(0), Object::from(100), Object::from(20)],
+        };
+        if let Some(own) = own {
+            widget.set("DA", own);
+        }
+        let mut parent = dict! {
+            "T" => Object::text("p"),
+            "DA" => Object::text("/Cour 9 Tf 1 0 0 rg"),
+            "Kids" => vec![Object::from(id(1))],
+        };
+        for (key, value) in entries.iter() {
+            parent.set(key.to_vec(), value.clone());
+        }
+        let objects = Objects::from([
+            (id(1), Object::from(widget)),
+            (id(2), Object::from(parent)),
+            (id(10), Object::from(id(11))),
+            (id(11), Object::text("/HeBo 8 Tf 0 0 1 rg")),
+        ]);
+        let catalog = dict! { "AcroForm" => dict! {
+            "Fields" => vec![Object::from(id(2))],
+            "DA" => Object::text("/TiRo 10 Tf 0 1 0 rg"),
+        } };
+        let budget = &mut Budget::default();
+        let form = Form::read(&objects, &catalog, rules, budget)
+            .unwrap()
+            .unwrap();
+        let field = &form.fields()[0];
+        let widget = &field.widgets()[0];
+        let objects = reading(&objects);
+        let da = match field.kind().unwrap() {
+            FieldKind::Text => widget_text(objects, field, widget, rules, None, budget, &mut ())
+                .unwrap()
+                .default_appearance()
+                .clone(),
+            FieldKind::PushButton => widget_push(objects, field, widget, rules, budget, &mut ())
+                .unwrap()
+                .default_appearance()
+                .clone(),
+            _ => {
+                let choice = field_choice(objects, field, rules, budget, &mut ()).unwrap();
+                widget_choice(objects, field, widget, rules, &choice, budget, &mut ())
+                    .unwrap()
+                    .default_appearance()
+                    .clone()
+            }
+        };
+        (da.font_name, da.font_size, da.color)
+    };
+    let whole = |font: &str, size: f32, rgb: [f32; 3]| {
+        let font = Some(font.as_bytes().to_vec());
+        (font, Some(size), Some(Color::Rgb(rgb)))
+    };
+    let fields = whole("Cour", 9.0, [1.0, 0.0, 0.0]);
+    let chains = whole("HeBo", 8.0, [0.0, 0.0, 1.0]);
+    let font_alone = |font: &str, size| (Some(font.as_bytes().to_vec()), size, None);
+    for (entries, no_size) in [
+        (dict! { "FT" => Object::name("Tx") }, None),
+        // A push button's captions with no string to read are 12 points.
+        (
+            dict! { "FT" => Object::name("Btn"), "Ff" => 65536 },
+            Some(12.0),
+        ),
+        (dict! { "FT" => Object::name("Ch") }, None),
+    ] {
+        let array = || Object::from(vec![Object::text("/HeBo 8 Tf")]);
+        for (own, pdfium, iso) in [
+            (None, fields.clone(), fields.clone()),
+            (Some(Object::from(id(11))), chains.clone(), chains.clone()),
+            (
+                Some(Object::null()),
+                font_alone("TiRo", no_size),
+                fields.clone(),
+            ),
+            (Some(array()), font_alone("TiRo", no_size), fields.clone()),
+            (
+                Some(Object::from(id(99))),
+                font_alone("Cour", no_size),
+                fields.clone(),
+            ),
+            (
+                Some(Object::from(id(10))),
+                font_alone("HeBo", no_size),
+                chains.clone(),
+            ),
+        ] {
+            let said = format!("{entries:?} {own:?}");
+            assert_eq!(
+                read(entries.clone(), own.clone(), Rules::Pdfium),
+                pdfium,
+                "{said}"
+            );
+            assert_eq!(read(entries.clone(), own, Rules::Iso), iso, "{said}");
+        }
+    }
 }

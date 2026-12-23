@@ -743,13 +743,15 @@ impl<'o> Widget<'o> {
 
     /// Reads the widget's appearance states: the name of its normal
     /// appearance's on state, its `/AS`, and whether it has an `Off`
-    /// appearance. Only `/AP` and `/AS` are read
-    /// ([`pdf_annots::Appearances::read`]), so a cap on the widget's actions
-    /// or destination can't cost a caller its states.
+    /// appearance. Only what [`pdf_annots::Appearances::read`] reads is read
+    /// (`/AP` and `/AS`, and under [`Rules::Pdfium`] the `/V` that stands in
+    /// for an `/AS` that isn't there), so a cap on the widget's actions or
+    /// destination can't cost a caller its states.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
+    /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures,
+    /// of that `/V` or the `/Parent` it's looked for in too.
     pub fn states<R: Resolve<'o>>(&self, objects: R, rules: Rules) -> Result<WidgetStates, Error> {
         self.states_with(objects, rules, &mut ())
     }

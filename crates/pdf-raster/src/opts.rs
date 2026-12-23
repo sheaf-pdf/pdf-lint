@@ -323,8 +323,9 @@ pub enum Appearances {
     /// `pdf-forms` without mutating the document (viewer default).
     #[default]
     Synthesize,
-    /// Draw only written `/AP /N` streams (and require explicit `/AS` on
-    /// multi-state widgets).
+    /// Draw only written `/AP /N` streams. Of a widget's states with no
+    /// `/AS`, none is drawn under `Rules::Iso`, and under `Rules::Pdfium` the
+    /// one PDFium's reading gives (`pdf_annots::Appearances::stream`).
     WrittenOnly,
 }
 
@@ -536,7 +537,7 @@ pub struct RenderSummary {
     /// group, unrecognized blend mode, unimplemented `ShadingType 6`/`7` patch
     /// mesh, downsampled large shading grid or clamped tiling cell, dense dash
     /// drawn solid, oversized `> 65,535` px image, exceeded layer depth, or
-    /// skipped damaged stream/image/pattern/soft-mask.
+    /// skipped damaged stream/form/image/pattern/soft-mask.
     pub approximated: bool,
 }
 

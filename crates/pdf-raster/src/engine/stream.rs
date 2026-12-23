@@ -5,7 +5,8 @@ use std::ops::ControlFlow;
 
 use pdf_content_streams::{Concat, FillRule, Operator};
 use pdf_gfx::{
-    BlendState, Event, Forms, Kind, Matrix, Opts as GfxOpts, Summary, Wants, interpret_with,
+    BlendState, Event, Forms, Kind, Matrix, Opts as GfxOpts, Refused, Summary, Wants,
+    interpret_with,
 };
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Object, Resolve, Streams};
@@ -388,6 +389,17 @@ impl StreamState {
                 }
                 _ => {}
             }
+            return Ok(());
+        }
+
+        // A form whose stream the file broke is gone without: pdf-gfx tells
+        // the sink why, and the render says so whatever the sink.
+        if let Kind::FormRefused {
+            why: Refused::Unread,
+            ..
+        } = event.kind
+        {
+            state.approximated = true;
             return Ok(());
         }
 

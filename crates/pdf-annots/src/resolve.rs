@@ -134,7 +134,7 @@ pub(crate) fn told(fault: access::Fault, wrong: Option<&Fault>) -> Option<Fault>
 
 /// `sink`, told `access`' faults as this crate's ([`told`]), each at the
 /// place `access` gives it.
-fn telling<S: Sink<Fault> + ?Sized>(
+pub(crate) fn telling<S: Sink<Fault> + ?Sized>(
     sink: &mut S,
     wrong: Option<Fault>,
 ) -> impl Sink<access::Fault> + '_ {

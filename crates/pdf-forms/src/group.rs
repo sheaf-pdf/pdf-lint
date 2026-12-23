@@ -22,8 +22,11 @@
 //!   `/Opt`, a widget whose entry is empty, or that `/Opt` ends before, has
 //!   `Yes`, as PDFium as of chromium/8152 has it, so a widget past a short
 //!   `/Opt` doesn't go with one of its on state that has an entry. In a
-//!   field with no `/Opt` it's the on state's name read as text (UTF-8, as
-//!   ISO 32000-2, §7.3.5 has a name's bytes read).
+//!   field with no `/Opt` it's the on state's name read as text: a text
+//!   string's where it begins with one's byte order mark, else UTF-8, as ISO
+//!   32000-2, §7.3.5 has a name's bytes read, else, where it isn't UTF-8, in
+//!   PDFDocEncoding, in which PDFium as of chromium/8152 reads every name
+//!   with no mark.
 //! - **In unison,** pressing an off widget turns on every widget whose on
 //!   state and export value are both its own, and turns every other off; out
 //!   of unison it alone turns on. A check box field's widgets are always in
@@ -69,6 +72,8 @@
 
 use std::borrow::Cow;
 use std::fmt;
+
+use pdf_objects::text;
 
 /// Whether a [`Group`]'s widgets are check boxes or radio buttons.
 ///
@@ -184,16 +189,18 @@ impl<'a> Group<'a> {
 
     /// Widget `index`'s export value: its `/Opt` entry; in a field with
     /// `/Opt`, `Yes` where the entry is empty or there is none; in a field
-    /// with no `/Opt`, its on state's name read as text (as UTF-8, a byte
-    /// that isn't replaced by U+FFFD). None past the widgets.
+    /// with no `/Opt`, its on state's name read as text: as a text string
+    /// where it begins with one's byte order mark (ISO 32000-2, §7.9.2.2),
+    /// else as UTF-8 (§7.3.5), else, where it isn't UTF-8, in PDFDocEncoding,
+    /// a byte it leaves undefined U+FFFD. None past the widgets.
     #[must_use]
     pub fn export_value(&self, index: usize) -> Option<Cow<'a, str>> {
         let name = self.name(index)?;
         Some(match self.opt_export(index) {
             Some(export) => Cow::Borrowed(export),
             None => match name.into_cow() {
-                Cow::Borrowed(name) => String::from_utf8_lossy(name),
-                Cow::Owned(name) => Cow::Owned(String::from_utf8_lossy(&name).into_owned()),
+                Cow::Borrowed(name) => name_text(name),
+                Cow::Owned(name) => Cow::Owned(name_text(&name).into_owned()),
             },
         })
     }
@@ -339,7 +346,7 @@ impl<'a> Group<'a> {
             Some(export) => self.exports_as(a, export),
             None => {
                 let mut buf = [0; NAME_BUF];
-                self.exports_as(a, &String::from_utf8_lossy(name_b.bytes(&mut buf)))
+                self.exports_as(a, &name_text(name_b.bytes(&mut buf)))
             }
         }
     }
@@ -350,7 +357,7 @@ impl<'a> Group<'a> {
             (Some(own), _) => own == export,
             (None, Some(name)) => {
                 let mut buf = [0; NAME_BUF];
-                String::from_utf8_lossy(name.bytes(&mut buf)) == export
+                name_text(name.bytes(&mut buf)) == export
             }
             (None, None) => false,
         }
@@ -394,6 +401,15 @@ pub fn on_state_name(existing: Option<&[u8]>, has_opt: bool, index: usize) -> Co
 /// Whether `name` can name an on state: it isn't empty and isn't `Off`.
 fn is_on_name(name: &[u8]) -> bool {
     !name.is_empty() && name != b"Off"
+}
+
+/// A state's name read as text ([`Group::export_value`]).
+fn name_text(name: &[u8]) -> Cow<'_, str> {
+    let marked = name.starts_with(b"\xfe\xff") || name.starts_with(b"\xef\xbb\xbf");
+    match std::str::from_utf8(name) {
+        Ok(name) if !marked => Cow::Borrowed(name),
+        _ => Cow::Owned(text::decode(name).text),
+    }
 }
 
 /// The longest decimal a `usize` is written as.

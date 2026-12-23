@@ -55,6 +55,20 @@ ap-face-times-italic	forms-ap	ap-face-times-italic.pdf
 ap-face-times-bolditalic	forms-ap	ap-face-times-bolditalic.pdf
 ap-face-symbol	forms-ap	ap-face-symbol.pdf
 ap-face-zapfdingbats	forms-ap	ap-face-zapfdingbats.pdf
+ap-widths-helvetica	forms-ap	ap-widths-helvetica.pdf
+ap-widths-helvetica-bold	forms-ap	ap-widths-helvetica-bold.pdf
+ap-widths-helvetica-oblique	forms-ap	ap-widths-helvetica-oblique.pdf
+ap-widths-helvetica-boldoblique	forms-ap	ap-widths-helvetica-boldoblique.pdf
+ap-widths-courier	forms-ap	ap-widths-courier.pdf
+ap-widths-courier-bold	forms-ap	ap-widths-courier-bold.pdf
+ap-widths-courier-oblique	forms-ap	ap-widths-courier-oblique.pdf
+ap-widths-courier-boldoblique	forms-ap	ap-widths-courier-boldoblique.pdf
+ap-widths-times-roman	forms-ap	ap-widths-times-roman.pdf
+ap-widths-times-bold	forms-ap	ap-widths-times-bold.pdf
+ap-widths-times-italic	forms-ap	ap-widths-times-italic.pdf
+ap-widths-times-bolditalic	forms-ap	ap-widths-times-bolditalic.pdf
+ap-euro-differences	forms-ap	ap-euro-differences.pdf
+ap-euro-widths	forms-ap	ap-euro-widths.pdf
 ap-font-described	forms-ap	ap-font-described.pdf
 ap-font-described-low	forms-ap	ap-font-described-low.pdf
 ap-font-truetype	forms-ap	ap-font-truetype.pdf
@@ -106,6 +120,7 @@ ap-comb-border-dash-array	forms-ap	ap-comb-border-dash-array.pdf
 ap-comb-multiline	forms-ap	ap-comb-multiline.pdf
 ap-comb-password	forms-ap	ap-comb-password.pdf
 ap-comb-no-maxlen	forms-ap	ap-comb-no-maxlen.pdf
+ap-comb-maxlen-zero	forms-ap	ap-comb-maxlen-zero.pdf
 ap-comb-described-auto	forms-ap	ap-comb-described-auto.pdf
 ap-comb-described-auto-cells	forms-ap	ap-comb-described-auto-cells.pdf
 ap-multiline-left	forms-ap	ap-multiline-left.pdf
@@ -113,6 +128,7 @@ ap-multiline-centre	forms-ap	ap-multiline-centre.pdf
 ap-multiline-right	forms-ap	ap-multiline-right.pdf
 ap-multiline-line-ends	forms-ap	ap-multiline-line-ends.pdf
 ap-multiline-empty-line	forms-ap	ap-multiline-empty-line.pdf
+ap-multiline-breaks-alone	forms-ap	ap-multiline-breaks-alone.pdf
 ap-multiline-long-word	forms-ap	ap-multiline-long-word.pdf
 ap-multiline-hyphens	forms-ap	ap-multiline-hyphens.pdf
 ap-multiline-spaces	forms-ap	ap-multiline-spaces.pdf
@@ -122,6 +138,7 @@ ap-multiline-auto-past	forms-ap	ap-multiline-auto-past.pdf
 ap-multiline-past	forms-ap	ap-multiline-past.pdf
 ap-multiline-inset-centre	forms-ap	ap-multiline-inset-centre.pdf
 ap-multiline-full-line	forms-ap	ap-multiline-full-line.pdf
+ap-multiline-password-words	forms-ap	ap-multiline-password-words.pdf
 ap-single-line-ends	forms-ap	ap-single-line-ends.pdf
 ap-single-past-left	forms-ap	ap-single-past-left.pdf
 ap-single-past-centre	forms-ap	ap-single-past-centre.pdf
@@ -142,6 +159,8 @@ ap-rotate-270-tall	forms-ap	ap-rotate-270-tall.pdf
 ap-rotate-90-multiline	forms-ap	ap-rotate-90-multiline.pdf
 ap-rotate-odd	forms-ap	ap-rotate-odd.pdf
 ap-kids-own-da-and-q	forms-ap	ap-kids-own-da-and-q.pdf
+ap-kid-da-held	forms-ap	ap-kid-da-held.pdf
+ap-own-da-held	forms-ap	ap-own-da-held.pdf
 ap-inherited-one-level	forms-ap	ap-inherited-one-level.pdf
 ap-inherited-two-levels	forms-ap	ap-inherited-two-levels.pdf
 ap-max-len-from-a-widget	forms-ap	ap-max-len-from-a-widget.pdf
@@ -204,8 +223,12 @@ btn-fonts	forms-ap-all	btn-fonts.pdf
 push-sizes	forms-ap-all	push-sizes.pdf
 push-states	forms-ap-all	push-states.pdf
 push-size-negative	forms-ap-all	push-size-negative.pdf
+push-text-position-odd	forms-ap-all	push-text-position-odd.pdf
+push-kid-da-held	forms-ap-all	push-kid-da-held.pdf
 push-beveled-cmyk	forms-ap-all	push-beveled-cmyk.pdf
 push-fit-bounds-no-icon	forms-ap-all	push-fit-bounds-no-icon.pdf
+combo-kid-da-held	forms-ap-all	combo-kid-da-held.pdf
+list-kid-da-held	forms-ap-all	list-kid-da-held.pdf
 combo-values	forms-ap-all	combo-values.pdf
 combo-boxes	forms-ap-all	combo-boxes.pdf
 list-values	forms-ap-all	list-values.pdf

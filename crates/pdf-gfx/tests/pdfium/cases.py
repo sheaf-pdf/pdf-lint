@@ -573,6 +573,44 @@ def contents_hidden_by_a_filter():
     ROWS.append(("contents-element-hidden-by-a-filter", "gfx", {"pdf": bytes(out)}))
 
 
+def stored(*blocks):
+    """Zlib data of `blocks`, each stored as it is, with no checksum."""
+    out = b"\x78\x01"
+    for i, block in enumerate(blocks):
+        out += bytes([i == len(blocks) - 1]) + len(block).to_bytes(2, "little")
+        out += (0xFFFF - len(block)).to_bytes(2, "little") + block
+    return out
+
+
+def broken_forms():
+    """A page that fills a square, draws a form whose stream is broken, and
+    fills another: by its data, or by a filter that isn't one PDFium decodes
+    there, whose data it reads as content as it's written."""
+    square = b"5 5 5 5 re f "
+    for name, filter_name, data in [
+        ("form-flate-no-header", b"FlateDecode", b"not zlib at all"),
+        ("form-flate-empty", b"FlateDecode", b""),
+        ("form-flate-cut-short", b"FlateDecode", stored(square * 3)[:-13]),
+        ("form-flate-corrupt-block", b"FlateDecode", stored(square, b"")[:-4] + b"\xff" * 4),
+        ("form-ascii85-invalid", b"ASCII85Decode", b"\x01\x02zzz{|}~"),
+        ("form-lzw-invalid", b"LZWDecode", b"\xff\xff\xff"),
+        ("form-unknown-filter", b"Foo", square),
+        ("form-jbig2-filter", b"JBIG2Decode", square),
+        ("form-dct-filter", b"DCTDecode", square),
+    ]:
+        add_gfx(
+            name,
+            b"0 0 10 10 re f /X1 Do 20 20 10 10 re f",
+            resources=b"<< /XObject << /X1 20 0 R >> >>",
+            extra={
+                20: stream(
+                    b"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Filter /" + filter_name,
+                    data,
+                )
+            },
+        )
+
+
 def cases():
     del ROWS[:]
     geom_cases()
@@ -583,4 +621,5 @@ def cases():
     text_layout_cases()
     read_through_cases()
     contents_hidden_by_a_filter()
+    broken_forms()
     return list(ROWS)

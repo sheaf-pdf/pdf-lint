@@ -148,7 +148,39 @@ impl LayoutFont for Font {
     }
 }
 
+/// Whether `code`'s text in `font` is `ch` alone.
+fn reads_as(font: &Font, code: u32, ch: char) -> bool {
+    (font.code_text(code)).is_some_and(|text| text.chars().eq([ch]))
+}
+
+/// The code a bullet is written as before any other that reads as one: 0x95,
+/// where a simple font reads it so. WinAnsiEncoding draws the bullet for each
+/// code it has no other use for, 0x7F first, but gives it 0x95 alone
+/// (ISO 32000-2, D.2, the note on the bullet), as [`Encoding::code`] has it.
+fn bullet_code(font: &Font) -> Option<u8> {
+    (font.byte_widths().is_some() && reads_as(font, 0x95, '\u{2022}')).then_some(0x95)
+}
+
+/// The code a space is written as where none that `font` can be written in
+/// reads as U+0020: the one byte 0x20, where a CMap makes it a code of its own
+/// and it reads as U+2002. Adobe's Japanese, Chinese and Korean CMaps of
+/// mixed bytes (`90ms-RKSJ-H`, `GBK-EUC-H`, `ETen-B5-H`) give it their
+/// collection's half-width space, which Adobe's own mapping to Unicode reads
+/// as an en space, and PDFium as a space. Never a simple font's code, which
+/// its encoding may name an en space on purpose.
+fn half_width_space(font: &Font) -> Option<u8> {
+    let own = || matches!(font.codes(b" ").next(), Some((at, 0x20)) if at.len() == 1);
+    (font.byte_widths().is_none() && own() && reads_as(font, 0x20, '\u{2002}')).then_some(b' ')
+}
+
+/// The one byte `font` writes `target` as: in a simple font, the code
+/// [`FontEncoder`] gives it.
 fn find_single_byte_code(font: &Font, target: char) -> Option<u8> {
+    if target == '\u{2022}'
+        && let Some(code) = bullet_code(font)
+    {
+        return Some(code);
+    }
     if target == ' '
         && font.code_text(32).as_deref() == Some(" ")
         && font
@@ -171,22 +203,74 @@ fn find_single_byte_code(font: &Font, target: char) -> Option<u8> {
             return Some(byte);
         }
     }
-    None
+    half_width_space(font).filter(|_| target == ' ')
 }
 
 /// Pre-indexed reverse character encoder over a parsed [`Font`] (supporting
 /// both single-byte encodings with `/Differences` and 2-byte Type 0 CMaps with
 /// `/ToUnicode`).
+///
+/// A character is the first code that reads as it, but for two: a simple
+/// font's bullet is 0x95 where that reads as one, as WinAnsiEncoding assigns it
+/// (ISO 32000-2, D.2), and a space, where a font over a CMap has no code that
+/// reads as U+0020, is the one byte 0x20 where that reads as U+2002, as
+/// `90ms-RKSJ-H`, `GBK-EUC-H` and `ETen-B5-H` have it.
 #[derive(Clone)]
 pub struct FontEncoder<'a> {
     font: &'a Font,
-    map: HashMap<char, ([u8; 4], u8, f32)>,
+    codes: CodeIndex,
+}
+
+/// A character's code in a font, its length in bytes, and its width.
+type Coded = ([u8; 4], u8, f32);
+
+/// Each character's code: the first 256 characters' by their number, as most
+/// text is theirs and each is looked up more than once a layout, and any
+/// other's by its hash.
+#[derive(Clone)]
+struct CodeIndex {
+    /// 256 of them.
+    low: Vec<Option<Coded>>,
+    high: HashMap<char, Coded>,
+}
+
+impl CodeIndex {
+    fn new() -> CodeIndex {
+        CodeIndex {
+            low: vec![None; 256],
+            high: HashMap::new(),
+        }
+    }
+
+    /// Gives `ch` its code, unless it has one.
+    fn add(&mut self, ch: char, code: Coded) {
+        match self.low.get_mut(ch as usize) {
+            Some(low) => {
+                low.get_or_insert(code);
+            }
+            None => {
+                self.high.entry(ch).or_insert(code);
+            }
+        }
+    }
+
+    fn get(&self, ch: char) -> Option<&Coded> {
+        match self.low.get(ch as usize) {
+            Some(low) => low.as_ref(),
+            None => self.high.get(&ch),
+        }
+    }
+
+    /// How many characters have a code.
+    fn len(&self) -> usize {
+        self.low.iter().flatten().count() + self.high.len()
+    }
 }
 
 impl fmt::Debug for FontEncoder<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FontEncoder")
-            .field("mapped_chars", &self.map.len())
+            .field("mapped_chars", &self.codes.len())
             .finish()
     }
 }
@@ -196,8 +280,11 @@ impl<'a> FontEncoder<'a> {
     /// codes first and 2-byte codes when `font` uses a multi-byte CMap).
     #[must_use]
     pub fn new(font: &'a Font) -> Self {
-        let mut map: HashMap<char, ([u8; 4], u8, f32)> = HashMap::new();
+        let mut codes = CodeIndex::new();
         let single_byte = font.byte_widths().is_some();
+        if let Some(b) = bullet_code(font) {
+            codes.add('\u{2022}', ([b, 0, 0, 0], 1, font.width(u32::from(b))));
+        }
         if single_byte {
             for b in 0u8..=255u8 {
                 let code = u32::from(b);
@@ -205,7 +292,7 @@ impl<'a> FontEncoder<'a> {
                     && txt.chars().count() == 1
                 {
                     let ch = txt.chars().next().unwrap();
-                    map.entry(ch).or_insert(([b, 0, 0, 0], 1, font.width(code)));
+                    codes.add(ch, ([b, 0, 0, 0], 1, font.width(code)));
                 }
             }
         } else {
@@ -219,7 +306,7 @@ impl<'a> FontEncoder<'a> {
                         && txt.chars().count() == 1
                     {
                         let ch = txt.chars().next().unwrap();
-                        map.entry(ch).or_insert(([hi, 0, 0, 0], 1, font.width(c1)));
+                        codes.add(ch, ([hi, 0, 0, 0], 1, font.width(c1)));
                     }
                 } else if r1.len() == 2 {
                     for lo in 0u8..=255u8 {
@@ -230,13 +317,16 @@ impl<'a> FontEncoder<'a> {
                             && txt.chars().count() == 1
                         {
                             let ch = txt.chars().next().unwrap();
-                            map.entry(ch).or_insert(([hi, lo, 0, 0], 2, font.width(c2)));
+                            codes.add(ch, ([hi, lo, 0, 0], 2, font.width(c2)));
                         }
                     }
                 }
             }
         }
-        Self { font, map }
+        if let Some(b) = half_width_space(font) {
+            codes.add(' ', ([b, 0, 0, 0], 1, font.width(u32::from(b))));
+        }
+        Self { font, codes }
     }
 }
 
@@ -246,11 +336,11 @@ impl LayoutFont for FontEncoder<'_> {
     }
 
     fn char_advance(&self, ch: char) -> Option<f32> {
-        self.map.get(&ch).map(|&(_, _, w)| w)
+        self.codes.get(ch).map(|&(_, _, w)| w)
     }
 
     fn encode_char(&self, ch: char, out: &mut Vec<u8>) -> bool {
-        let Some(&(bytes, len, _)) = self.map.get(&ch) else {
+        let Some(&(bytes, len, _)) = self.codes.get(ch) else {
             return false;
         };
         out.extend_from_slice(&bytes[..usize::from(len)]);
@@ -533,6 +623,14 @@ where
         glyph.codes_len = tmp_codes.len() as u8;
     }
     Ok(())
+}
+
+/// Whether `ch` may be in a grapheme cluster of more than one character
+/// (Unicode Standard Annex #29) in text without line breaks: where every
+/// character is below U+0300, the first combining mark, each is a cluster of
+/// its own.
+pub(crate) fn may_join(ch: char) -> bool {
+    ch >= '\u{300}'
 }
 
 /// Horizontal text alignment within a layout box. A release may add a way
@@ -1047,9 +1145,9 @@ pub fn layout_text<F: FontSet + ?Sized>(
     let mut tmp_codes = Vec::with_capacity(4);
     let mut other_faces = false;
     for para in paragraph_ranges(text) {
-        let mut glyphs: Vec<EncodedGlyph> = Vec::new();
         let body = &text[para.clone()];
-        if style.clusters {
+        let mut glyphs: Vec<EncodedGlyph> = Vec::with_capacity(body.chars().count());
+        if style.clusters && body.chars().any(may_join) {
             for (offset, cluster) in body.grapheme_indices(true) {
                 let at = para.start + offset;
                 let unit = cluster.char_indices().map(move |(i, ch)| (at + i, ch));
@@ -1314,15 +1412,15 @@ struct WrappedSlice<'a> {
 }
 
 /// `glyphs`, a paragraph's, cut into lines no wider than `max_width` by
-/// `wrap`, the spaces kept where `keep_spaces`
-/// ([`TextBoxStyle::line_end_spaces`]).
-fn wrap_paragraph<'a>(
+/// `wrap`, the spaces kept where `KEEP_SPACES`
+/// ([`TextBoxStyle::line_end_spaces`]): one or the other for a whole layout,
+/// so not asked again at each character's width.
+fn wrap_paragraph<'a, const KEEP_SPACES: bool>(
     para_range: &Range<usize>,
     glyphs: &'a [EncodedGlyph],
     max_width: f32,
     font_size: f32,
     wrap: WrapMode,
-    keep_spaces: bool,
 ) -> Vec<WrappedSlice<'a>> {
     if glyphs.is_empty() {
         return vec![WrappedSlice {
@@ -1346,11 +1444,11 @@ fn wrap_paragraph<'a>(
     // advance times the size, then times `0.001`, in `f32`, and the line full
     // where the sum passes the width at all. Otherwise, by the scale, with an
     // allowance of `1e-4` for its rounding.
-    let advance = |g: &EncodedGlyph| match keep_spaces {
+    let advance = |g: &EncodedGlyph| match KEEP_SPACES {
         true => g.units * font_size * 0.001,
         false => g.units * scale,
     };
-    let passes = |after: f32| match keep_spaces {
+    let passes = |after: f32| match KEEP_SPACES {
         true => after > max_width,
         false => after > max_width + 1e-4,
     };
@@ -1361,7 +1459,7 @@ fn wrap_paragraph<'a>(
     while start < n {
         // Skip leading spaces on wrapped continuation lines (not on index 0 of
         // the paragraph so intentional leading indentation is preserved).
-        if start > 0 && !keep_spaces {
+        if start > 0 && !KEEP_SPACES {
             while start < n && is_space_unit(glyphs, start) {
                 start += 1;
             }
@@ -1384,18 +1482,18 @@ fn wrap_paragraph<'a>(
             }
             // Keeping spaces, a line breaks before a word, which a character
             // that would pass the width may itself begin.
-            if keep_spaces && wrap == WrapMode::Word && end > start && begins_word(glyphs, end) {
+            if KEEP_SPACES && wrap == WrapMode::Word && end > start && begins_word(glyphs, end) {
                 last_break = Some(end);
             }
             if end > start && passes(after) {
                 // If this glyph is a space, break right here and consume trailing spaces.
-                if !keep_spaces && is_space_unit(glyphs, end) {
+                if !KEEP_SPACES && is_space_unit(glyphs, end) {
                     last_break = Some(end);
                 }
                 break;
             }
             width = after;
-            if wrap == WrapMode::Word && !keep_spaces {
+            if wrap == WrapMode::Word && !KEEP_SPACES {
                 if is_space_unit(glyphs, end) {
                     last_break = Some(end);
                 } else if glyphs[end].ch == '-' && next < n {
@@ -1407,7 +1505,7 @@ fn wrap_paragraph<'a>(
 
         if end == n {
             let kept = &glyphs[start..end];
-            let trimmed = if keep_spaces {
+            let trimmed = if KEEP_SPACES {
                 kept
             } else {
                 trim_trailing_spaces(kept)
@@ -1431,7 +1529,7 @@ fn wrap_paragraph<'a>(
         };
 
         let raw_slice = &glyphs[start..split_at];
-        let trimmed = if keep_spaces {
+        let trimmed = if KEEP_SPACES {
             raw_slice
         } else {
             trim_trailing_spaces(raw_slice)
@@ -1463,6 +1561,15 @@ fn wrap_paragraph<'a>(
 /// Of a unit of several characters (a grapheme cluster), its first stands
 /// for it, before it and after it.
 fn begins_word(glyphs: &[EncodedGlyph], i: usize) -> bool {
+    // Two characters of a word, as most are: neither opens a bracket nor
+    // divides from the other.
+    if let [.., prev, ch] = &glyphs[..=i]
+        && !prev.joined
+        && prev.ch.is_ascii_alphanumeric()
+        && ch.ch.is_ascii_alphanumeric()
+    {
+        return false;
+    }
     // The characters that begin each unit before this one, last first.
     let mut before = glyphs[..i].iter().rev().filter(|g| !g.joined).map(|g| g.ch);
     let Some(prev) = before.next() else {
@@ -1649,16 +1756,13 @@ fn build_lines_at_size(
     let explicit_h = style.line_height.filter(|&lh| lh > 0.0 && lh.is_finite());
     let leading = style.leading_factor.max(0.5);
 
+    let cut = match style.line_end_spaces {
+        true => wrap_paragraph::<true>,
+        false => wrap_paragraph::<false>,
+    };
     let mut wrapped: Vec<WrappedSlice<'_>> = Vec::new();
     for (p_range, p_glyphs) in paragraphs {
-        wrapped.extend(wrap_paragraph(
-            p_range,
-            p_glyphs,
-            max_w,
-            font_size,
-            style.wrap,
-            style.line_end_spaces,
-        ));
+        wrapped.extend(cut(p_range, p_glyphs, max_w, font_size, style.wrap));
     }
 
     let line_count = wrapped.len();

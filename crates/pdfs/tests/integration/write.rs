@@ -4,10 +4,11 @@
 //! what a save refuses, with nothing written.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdfs::pdf_content_streams::{ContentWriter, Paint, Reserved};
+use pdfs::pdf_content_streams::{Balance, ContentWriter, Paint, Reserved};
 use pdfs::pdf_crypt::writer::{Kind, Settings};
 use pdfs::pdf_crypt::{Password, Permissions, Protection};
 use pdfs::pdf_fonts::Std14;
@@ -1162,6 +1163,200 @@ fn a_flattening_reads_within_the_files_bounds() {
     assert_eq!(*Document::new().bounds(), Bounds::DEFAULT);
 }
 
+/// A page flattened draws its annotations in their places whatever the
+/// `q`s and `Q`s of its content leave set: `Q`s that restore what it didn't
+/// save, `q`s left open, and both, across its streams, one the file broke
+/// joined as none, and content that stops lexing counted as far as it's
+/// read. The content's own streams are as they were.
+#[test]
+fn a_flattening_is_isolated_from_the_pages_content() {
+    use pdfs::annots::FlattenOpts;
+    use pdfs::gfx::{Kind, Matrix};
+
+    let page = ObjectId::new(3, 0);
+    let flate = || dict! { "Filter" => Object::name("FlateDecode") };
+    let cases: [(&[&[u8]], usize); 6] = [
+        (&[b"0 g"], 1),
+        (&[b"Q 2 0 0 2 0 0 cm"], 2),
+        (&[b"q 2 0 0 2 0 0 cm q"], 1),
+        (&[b"q Q Q", b"Q 2 0 0 2 0 0 cm", b"q"], 3),
+        (&[b"Q", b"broken", b"2 0 0 2 0 0 cm"], 2),
+        (&[b"Q 2 0 0 2 0 0 cm (no end Q Q"], 2),
+    ];
+    for (streams, opened) in cases {
+        let ids: Vec<Object> = (0..streams.len() as u32).map(|i| r(20 + i)).collect();
+        let held = dict! { "Annots" => vec![r(11)], "Contents" => ids.clone() };
+        let mut objects = objects_of(&[held], dict! {}, &square_annotation());
+        for (i, &stream) in streams.iter().enumerate() {
+            let data = match stream {
+                b"broken" => b"not zlib's Q Q".to_vec(),
+                _ => fixture::zlib(stream),
+            };
+            objects.push((20 + i as u32, Body::stream(flate(), &data)));
+        }
+        let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+        let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        let mut doc = pdf.edit().unwrap();
+        let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
+        assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+
+        let contents = doc.structure().get_dict(page).unwrap().get(b"Contents");
+        let contents = contents.and_then(Object::as_array).unwrap();
+        let held = contents[1..].iter().zip(&ids);
+        assert!((held.clone()).all(|(held, id)| held.as_reference() == id.as_reference()));
+        assert_eq!(contents.len(), ids.len() + 2);
+
+        let [whole, _, update] = saved_three_ways(&file, &mut doc);
+        for saved in [whole.unwrap(), update.unwrap()] {
+            let pdf = pdfs::from_bytes(&saved[..]).unwrap();
+            let pages = pdf.pages().unwrap();
+            let flattened = pages.get(0).unwrap();
+            let content = flattened.content().unwrap();
+            let opening = b"q\n".repeat(opened);
+            assert!(content.bytes().starts_with(&opening), "{streams:?}");
+            assert_ne!(content.bytes().get(opening.len()), Some(&b'q'));
+            if content.operations().any(|op| op.is_err()) {
+                continue;
+            }
+            let mut whole = Balance::default();
+            for op in content.operations() {
+                whole.take(&op.unwrap());
+            }
+            assert_eq!((whole.net, whole.min_prefix), (0, 0), "{streams:?}");
+            let mut drawn = Vec::new();
+            let interpreted = flattened.interpret(Default::default(), |event| {
+                if let Kind::Path(_) = event.kind {
+                    drawn.push(event.state.ctm);
+                }
+                ControlFlow::Continue(())
+            });
+            interpreted.unwrap();
+            // The square's form is placed in its `/Rect`.
+            assert_eq!(
+                drawn,
+                [Matrix::new(1.0, 0.0, 0.0, 1.0, 10.0, 10.0)],
+                "{streams:?}"
+            );
+        }
+    }
+}
+
+/// A flattening that draws counts its page's content within the file's
+/// bounds, and by what the document holds: past them, or of a stream whose
+/// data a document alone doesn't hold, it's refused with nothing changed.
+/// One that draws nothing doesn't read the content.
+#[test]
+fn a_flattening_counts_its_content_within_the_files_bounds() {
+    use pdfs::annots::FlattenOpts;
+    use pdfs::pdf_content_streams::ErrorKind;
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_objects::limits::Budget;
+
+    let page = ObjectId::new(3, 0);
+    let image = [
+        &b"Q BI /W 4000 /H 1 /BPC 8 /CS /G /F /Fl ID "[..],
+        &fixture::zlib(&[0; 4000]),
+        b" EI",
+    ]
+    .concat();
+    let file = |content: &[u8], drawn: bool| {
+        let held = dict! { "Annots" => vec![r(11)], "Contents" => r(20) };
+        let mut objects = objects_of(&[held], dict! {}, &square_annotation());
+        if !drawn {
+            objects.retain(|(n, _)| *n != 12);
+        }
+        objects.push((20, Body::stream(dict! {}, content)));
+        fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table)
+    };
+    let flattened = |file: &[u8], bounds: Bounds| {
+        let mut options = pdfs::Options::DEFAULT;
+        options.bounds = bounds;
+        let pdf = options.from_bytes(file).unwrap();
+        let mut doc = pdf.edit().unwrap();
+        let flattened = doc.flatten_page(page, FlattenOpts::DEFAULT);
+        let changed = doc.save_update_to(&mut Vec::new()).unwrap().is_some();
+        assert_eq!(changed, flattened.is_ok());
+        flattened.map(|plan| (plan.drawn_count, plan.removed_count))
+    };
+    let small = Bounds::DEFAULT.with_stream_bytes(64);
+    let long = b"0 g ".repeat(20);
+    match flattened(&file(&long, true), small).unwrap_err() {
+        Error::Content(_) => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(flattened(&file(&long, false), small).unwrap(), (0, 1));
+    // Finding where the image ends is past the work.
+    match flattened(&file(&image, true), Bounds::DEFAULT.with_work(10)).unwrap_err() {
+        Error::Gfx(pdfs::gfx::Error::Content { form: None, error }) => {
+            assert_eq!(error.kind, ErrorKind::ImageEnds);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        flattened(&file(&image, true), Bounds::DEFAULT).unwrap(),
+        (1, 1)
+    );
+
+    // The document alone, without the file it's edited from; and with it,
+    // which writes what the document edited does.
+    for drawn in [true, false] {
+        let file = file(b"Q 0 g", drawn);
+        let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        let mut edited = pdf.edit().unwrap();
+        edited.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
+        let mut doc = pdf.edit().unwrap().into_structure();
+        let held = doc.clone();
+        let mut whole = doc.clone();
+        let read = Some(pdf.reading() as &dyn pdfs::pdf_objects::Streams);
+        let budget = &mut Budget::default();
+        let opts = FlattenOpts::DEFAULT;
+        // As the document edited deflates.
+        let mut deflate = Deflate::DEFAULT;
+        deflate.backend = pdfs::pdf_filters::Backend::ZlibRs;
+        pdfs::build::flatten_page(&mut whole, read, page, opts, deflate, budget).unwrap();
+        assert!(whole == *edited.structure() && whole != held);
+        let flattened =
+            pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget);
+        if drawn {
+            let refused = flattened.unwrap_err();
+            assert_eq!(
+                refused.unreadable().map(|u| (u.id, u.why)),
+                Some((ObjectId::new(20, 0), Why::Detached))
+            );
+            assert!(doc == held);
+        } else {
+            assert_eq!(flattened.unwrap().removed_count, 1);
+        }
+    }
+}
+
+/// The content a flattening counts is held while it's counted: its budget's
+/// memory is given back, whatever the content's length.
+#[test]
+fn a_flattening_gives_back_the_memory_its_content_took() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, FlattenOpts, PaintStyle, ShapeKind};
+    use pdfs::pdf_objects::limits::Budget;
+
+    let used = |length: usize| {
+        let (mut doc, page) = placed_page();
+        let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+        let rect = pdfs::Rect::new(72.0, 500.0, 372.0, 560.0);
+        let square = BuiltAnnot::shape(ShapeKind::Square, rect, &style);
+        let budget = &mut Budget::default();
+        pdfs::build::add_annot(&mut doc, page, square, Deflate::DEFAULT, budget).unwrap();
+        let content = doc.add(pdfs::pdf_objects::Stream::new(
+            Dict::new(),
+            b"0 g ".repeat(length),
+        ));
+        doc.get_dict_mut(page).unwrap().set("Contents", content);
+        let opts = FlattenOpts::DEFAULT;
+        let budget = &mut Budget::default();
+        pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget).unwrap();
+        budget.memory_used()
+    };
+    assert_eq!(used(1), used(1000));
+}
+
 /// A file whose outline's items loop through `/Next`, its catalog asking
 /// for its outline shown: read as far as the loop, and edited, saved whole,
 /// linearized and as an update, each returning and read back so; and its
@@ -1475,7 +1670,8 @@ fn an_edit_finds_its_page_and_its_catalog_first() {
             pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget);
         assert!(matches!(added, Err(Error::NoPageTree)), "{page}: {added:?}");
         let opts = FlattenOpts::DEFAULT;
-        let flattened = pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget);
+        let flattened =
+            pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget);
         assert!(matches!(flattened, Err(Error::NoPageTree)), "{page}");
         assert!(doc == held, "{page}");
     }
@@ -1585,9 +1781,9 @@ fn an_edit_fails_on_what_doesnt_read_for_the_callers_reason() {
     doc.get_dict_mut(page).unwrap().set("Contents", contents);
     let held = doc.clone();
     let opts = pdfs::annots::FlattenOpts::DEFAULT;
-    let refused =
-        pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget).unwrap_err();
-    assert!(matches!(refused, Error::Annots(_)), "{refused:?}");
+    let refused = pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget)
+        .unwrap_err();
+    assert!(matches!(refused, Error::Content(_)), "{refused:?}");
     assert_eq!(unreadable(&refused), Some((contents, Why::Locked)));
     assert!(doc == held);
 
@@ -1637,6 +1833,7 @@ fn an_edit_fails_on_a_page_or_a_catalog_that_doesnt_read_for_the_callers_reason(
                 pdfs::build::add_annot(&mut doc, page, square(), Deflate::DEFAULT, budget),
                 (pdfs::build::flatten_page(
                     &mut doc,
+                    None,
                     page,
                     FlattenOpts::DEFAULT,
                     Deflate::DEFAULT,
@@ -2197,7 +2394,8 @@ fn a_document_is_an_object_store() {
         .unwrap()
     };
     assert_eq!(plan.drawn_count, 1);
-    plan.apply(&mut doc, page, Rules::Pdfium).unwrap();
+    plan.apply(&mut doc, page, Rules::Pdfium, Balance::default())
+        .unwrap();
     let contents = doc.structure().get_dict(page).unwrap().get(b"Contents");
     let contents = contents.and_then(Object::as_array).unwrap().to_vec();
     assert_eq!(contents.len(), 3);

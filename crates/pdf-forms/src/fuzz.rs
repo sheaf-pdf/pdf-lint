@@ -1622,10 +1622,24 @@ const GROUP_NAMES: [Option<&[u8]>; 8] = [
     Some(b"Yes"),
     Some(b"On"),
     Some(b"1"),
-    Some(b"2"),
+    // Not UTF-8: read in PDFDocEncoding ([`GROUP_TEXTS`]).
+    Some(b"\x90\xe9"),
     Some(b"spouse"),
     Some(b"Choice1"),
     Some(b"Off"),
+];
+
+/// What each of [`GROUP_NAMES`] is as an export value, where a widget has one
+/// of its own.
+const GROUP_TEXTS: [&str; 8] = [
+    "Yes",
+    "Yes",
+    "On",
+    "1",
+    "\u{2019}\u{e9}",
+    "spouse",
+    "Choice1",
+    "Yes",
 ];
 
 /// The export values [`check_group`] gives a widget, by three bits.
@@ -1684,10 +1698,7 @@ pub fn check_group(data: &[u8]) {
         match widgets[index].export.as_deref() {
             Some(own) if !own.is_empty() => assert_eq!(export, own),
             _ if under_opt => assert_eq!(export, "Yes"),
-            _ => assert_eq!(
-                export.as_bytes(),
-                &*group.on_state(index).expect("a widget's on state")
-            ),
+            _ => assert_eq!(export, GROUP_TEXTS[usize::from(byte(4 + index) & 7)]),
         }
         let own = GROUP_NAMES[usize::from(byte(4 + index) & 7)].filter(|name| *name != b"Off");
         let expected = crate::group::on_state_name(own, under_opt, index);

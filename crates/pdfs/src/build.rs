@@ -14,7 +14,9 @@
 use std::collections::HashMap;
 
 use pdf_annots::DefaultAppearance;
-use pdf_content_streams::{ContentWriter, Join, Res, Reserved, ResourceNeeds};
+use pdf_content_streams::{
+    Balance, Concat, ContentWriter, ErrorKind, Join, Res, ResCx, Reserved, ResourceNeeds,
+};
 use pdf_filters::Prediction;
 use pdf_fonts::{Fonts, GlyphlessFont, Std14};
 use pdf_forms::default_resources;
@@ -546,9 +548,9 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 }
 
 /// Flattens eligible annotations on `page_id` in `doc` according to `opts`,
-/// isolating any existing `/Contents` streams inside `q ... Q`
-/// without decompressing untouched base streams (so copy-on-write and
-/// incremental updates remain intact), binding new `/Resources/XObject` entries,
+/// isolating any existing `/Contents` streams between streams of `q`s and of
+/// `Q`s, each existing one left as it is (so copy-on-write and incremental
+/// updates remain intact), binding new `/Resources/XObject` entries,
 /// and updating `/Annots`. Its annotations and their appearances are read by
 /// the document's rules ([`Document::rules`]) within `budget`, and the
 /// resources it inherits are what the page tree's walk by those rules gives
@@ -567,6 +569,16 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// `/Resources` is read only where the plan binds a form, and
 /// `/Contents` only where it draws an overlay.
 ///
+/// There the page's content is joined and its `q`s and `Q`s counted
+/// (pdf-content-streams' [`Balance`]), within `budget`, so the overlay is
+/// isolated from what it leaves set whatever it saves and restores. A stream
+/// the file broke counts as one of no data, as a render goes without it, and
+/// content that stops lexing counts as far as it's read. `doc` alone decodes
+/// only the streams it holds as bytes, and `streams` those whose data is
+/// still in the file `doc` was read from: its reading, which
+/// [`Document::flatten_page`](crate::Document::flatten_page) gives for a
+/// document edited from a file, or none for a document read from none.
+///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
 /// flattening never removes the content under a mark, so drawing one would
@@ -582,38 +594,105 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// [`PAGE_DEPTH`](pdf_semantics::PAGE_DEPTH), one that loops by PDFium's
 /// rules, or an object on it that doesn't read for the caller's reason),
 /// and [`Error::Annots`] if `plan_flatten` fails, past `budget` among it, or
-/// where the page's `/Resources`, its `/XObject` or its `/Contents` is a
+/// where the page's `/Resources` or its `/XObject` is a
 /// reference whose chain reaches an object that doesn't read for the
 /// caller's reason, or that's longer than
 /// [`HOPS`](pdf_objects::limits::HOPS) (pdf-annots' `Unreadable`), which is
 /// never read as none.
+/// And where the plan draws an overlay, [`Error::Content`] if the page's
+/// `/Contents`, or a stream of it, doesn't read for the caller's reason (a
+/// stream whose data `doc` doesn't hold, with no `streams` given,
+/// [`Why::Detached`](pdf_objects::Why::Detached), among them), or its streams
+/// joined are past `budget`'s `stream_bytes`; [`Error::Budget`] if they're
+/// past what's left of its memory, where that's no more;
+/// [`Error::Unreadable`] if the resources its inline images' color spaces are
+/// sized by don't read; and [`Error::Gfx`], as an interpretation of the page
+/// gives it, if finding where an inline image ends is past `budget`'s work.
 /// [`Error::Write`] if deflating the overlay content stream fails, what was
 /// put before it left in `doc`, named by nothing.
 pub fn flatten_page(
     doc: &mut Document,
+    streams: Option<&dyn Streams>,
     page_id: ObjectId,
     opts: pdf_annots::FlattenOpts,
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<pdf_annots::FlattenPlan, Error> {
     let rules = doc.rules();
-    let (page, plan) = {
+    let (page, plan, content) = {
         let (page, page_dict) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
         let page_dict = &page_dict;
         let res = pages::inherited(&*doc, page_dict, Inheritable::Resources, rules)?;
         let res = res.map(|res| res.written);
         let plan =
             pdf_annots::plan_flatten(&*doc, page_dict, Some(page_id), res, rules, opts, budget)?;
-        (page, plan)
+        let content = match page_dict.get(b"Contents") {
+            Some(contents) if !plan.overlay_content.is_empty() => {
+                let view = DocView {
+                    doc: &*doc,
+                    streams,
+                };
+                balance_of(view, contents, res, rules, budget)?
+            }
+            _ => Balance::default(),
+        };
+        (page, plan, content)
     };
     if !plan.changed() {
         return Ok(plan);
     }
     let mut store = Deflating::new(doc, deflate);
-    let applied = plan.apply(&mut store, page, rules);
+    let applied = plan.apply(&mut store, page, rules, content);
     store.finish(&mut HashMap::new())?;
     applied.map_err(annots_error)?;
     Ok(plan)
+}
+
+/// How the `q`s and `Q`s of `contents`, a page's `/Contents`, balance, its
+/// streams joined as `rules` read them, `resources` the page's: the join
+/// held, and charged to `budget`, only while it's read.
+fn balance_of(
+    view: DocView<'_, '_>,
+    contents: &Object,
+    resources: Option<&Object>,
+    rules: Rules,
+    budget: &mut Budget,
+) -> Result<Balance, Error> {
+    let mut join = Join::for_budget(budget);
+    (join.push_contents(view, contents, rules, budget)).map_err(|pushed| past(budget, pushed))?;
+    let concat = join.finish();
+    let held = concat.bytes().len();
+    budget.charge_memory(held)?;
+    let counted = counted(view, &concat, resources, budget);
+    budget.release_memory(held);
+    counted
+}
+
+/// How the `q`s and `Q`s of `concat` balance, as far as it lexes: where the
+/// budget stops it, larger bounds would read on, so that's an error.
+fn counted(
+    view: DocView<'_, '_>,
+    concat: &Concat<'_>,
+    resources: Option<&Object>,
+    budget: &mut Budget,
+) -> Result<Balance, Error> {
+    let res = ResCx::read(view, resources, budget)?;
+    let mut operations = concat.operations(&res, budget.take());
+    let mut balance = Balance::default();
+    let mut stopped = None;
+    for op in &mut operations {
+        match op {
+            Ok(op) => balance.take(&op),
+            Err(error) => stopped = Some(error),
+        }
+    }
+    *budget = operations.into_budget();
+    match stopped {
+        Some(error) if error.kind == ErrorKind::ImageEnds => {
+            Err(Error::Gfx(pdf_gfx::Error::Content { form: None, error }))
+        }
+        _ => Ok(balance),
+    }
 }
 
 /// Summary returned by [`add_invisible_text`], [`add_invisible_text_lines`],
@@ -1709,7 +1788,8 @@ mod tests {
                 let label = format!("{shape} {opts:?} {given}");
                 let (mut ours, mut theirs) = (doc.clone(), doc.clone());
                 let budget = &mut Budget::default();
-                let plan = flatten_page(&mut ours, given, opts, Deflate::DEFAULT, budget).unwrap();
+                let plan =
+                    flatten_page(&mut ours, None, given, opts, Deflate::DEFAULT, budget).unwrap();
                 let rules = theirs.rules();
                 let made = {
                     let page_dict = theirs.get_dict(page).unwrap();
@@ -1730,7 +1810,9 @@ mod tests {
                 assert_eq!(made, plan, "{label}");
                 assert!(plan.changed(), "{label}");
                 let before = held(&theirs);
-                made.apply(&mut theirs, page, rules).unwrap();
+                // Every shape's content balances.
+                let content = Balance::default();
+                made.apply(&mut theirs, page, rules, content).unwrap();
                 deflate_new(&mut theirs, &before);
                 same(&ours, &theirs, &label);
                 if shape == 5 {

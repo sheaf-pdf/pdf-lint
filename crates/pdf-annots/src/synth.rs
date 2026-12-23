@@ -1736,6 +1736,10 @@ fn draw_box_text(cv: &mut Canvas, text: &BoxText<'_>) {
 /// Synthesizes a normal appearance (`/AP /N`) directly from an existing decoded
 /// [`Annot`], returning `None` for non-visual subtypes (`Link`, `Popup`) or
 /// degenerate rectangles.
+///
+/// A `Line`, `Square`, `Circle`, `Ink`, `Caret`, or `FileAttachment` with no
+/// `/C` that reads as a color is drawn in black, one whose `/C` is empty with
+/// no stroke (transparent: ISO 32000-2, Table 166).
 #[must_use]
 pub fn synth_annot(annot: &Annot<'_>) -> Option<SynthesizedAp> {
     if !annot.has_valid_rect() {
@@ -1790,8 +1794,11 @@ pub fn synth_annot(annot: &Annot<'_>) -> Option<SynthesizedAp> {
         TypedAnnot::Shape(sh) => synth_shape(
             sh.kind,
             rect,
+            // With no `/C`, black, as a line's: PDFium draws one so (`as of
+            // chromium/8152`). An empty `/C` is transparent (ISO 32000-2,
+            // Table 166), and strokes nothing.
             &PaintStyle {
-                stroke: annot.color(),
+                stroke: Some(annot.color().unwrap_or(AnnotColor::Gray(0.0))),
                 fill: sh.interior_color,
                 border: annot.border().clone(),
                 opacity,

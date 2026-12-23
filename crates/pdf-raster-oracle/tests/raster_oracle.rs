@@ -12,7 +12,7 @@ use pdf_raster::pdf_content_streams::{Blend, Color, GState};
 use pdf_raster::pdf_gfx::{Canvas, Matrix, PageGeom, Rect, Rotation};
 use pdf_raster::pdf_images::{JpegColorSpace, encode_jpeg};
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
-use pdf_raster::pdf_objects::{Object, Resolve, Stream, Value, dict};
+use pdf_raster::pdf_objects::{Dict, Object, Resolve, Stream, Value, dict};
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{
     AntiAlias, Draw, PixelFormat, Pixmap, RenderCache, RenderOpts, Viewport, render_page_with,
@@ -2030,4 +2030,174 @@ fn pdfium_places_a_page_drawn_without_widgets_where_it_places_one_drawn_with_the
     }
     // The fills land in a good share of the tiles.
     assert!(tiles_drawn * 4 > tiles, "{tiles_drawn} of {tiles}");
+}
+
+/// One annotation at `[100 100 180 140]` of a 200-point page, `annot` its
+/// entries but its `/Rect`: object 5 is its `Yes` appearance, red over its
+/// left half, and object 6 its `Off` one, blue over its right. A widget is
+/// the form's one field.
+fn stateful_annot(annot: Dict) -> Arc<[u8]> {
+    let ints = |v: &[i64]| v.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
+    let form = |content: &[u8]| {
+        let dict = dict! {
+            "Type" => Object::name("XObject"),
+            "Subtype" => Object::name("Form"),
+            "BBox" => ints(&[0, 0, 80, 40]),
+        };
+        Object::from(Stream::new(dict, content.to_vec()))
+    };
+    let mut catalog = dict! {
+        "Type" => Object::name("Catalog"),
+        "Pages" => Object::reference(2),
+    };
+    if annot.has(b"FT") {
+        catalog.set(
+            "AcroForm",
+            dict! {
+                "Fields" => vec![Object::reference(4)],
+                "DA" => Object::text("/Helv 0 Tf 0 g"),
+            },
+        );
+    }
+    let mut entries = dict! {
+        "Type" => Object::name("Annot"),
+        "Rect" => ints(&[100, 100, 180, 140]),
+        "F" => 4,
+    };
+    for entry in annot.entries() {
+        entries.set(entry.key().to_vec(), entry.value().clone());
+    }
+    Arc::from(build_pdf_bytes(vec![
+        (1, Object::from(catalog)),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+            }),
+        ),
+        (
+            3,
+            Object::from(dict! {
+                "Type" => Object::name("Page"),
+                "Parent" => Object::reference(2),
+                "MediaBox" => ints(&[0, 0, 200, 200]),
+                "Annots" => vec![Object::reference(4)],
+            }),
+        ),
+        (4, Object::from(entries)),
+        (5, form(b"1 0 0 rg 0 0 40 40 re f")),
+        (6, form(b"0 0 1 rg 40 0 40 40 re f")),
+    ]))
+}
+
+/// The state drawn of an annotation whose `/AP /N` is a state dictionary and
+/// that has no `/AS`: a stamp's and a text field's as PDFium draws them, the
+/// state `/V` names if the dictionary has that key, else `Off`, and nothing,
+/// with no appearance made in its place, where that's no stream.
+///
+/// A check box and a radio button differ from PDFium, on purpose. Its form
+/// drawing takes one with no `/AS` for a widget with no valid appearance and
+/// draws a gray hairline box, whatever `/V` and the states are. Here the
+/// state the rule gives is drawn, which is the file's own and what flattening
+/// then draws; and where it gives none, the appearance made for the field.
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_and_rust_draw_the_same_state_of_an_annotation_with_no_as() {
+    /// Pixels of `Yes`'s red, of `Off`'s blue, and of anything else but the
+    /// page's white.
+    type Drawn = (usize, usize, usize);
+    const YES: Drawn = (1600, 0, 0);
+    const OFF: Drawn = (0, 1600, 0);
+    const NOTHING: Drawn = (0, 0, 0);
+    const GRAY_BOX: Drawn = (0, 0, 480);
+
+    let pdfium = require_pdfium_backend();
+    let rust = RustBackend::new();
+    let mut opts = RenderOpts::with_viewport(Viewport::Page {
+        width: 200,
+        rotation: Rotation::R0,
+    });
+    opts.rules = Rules::Pdfium;
+    let drawn = |backend: &dyn RenderBackend, pdf: &Arc<[u8]>| -> Drawn {
+        let doc = backend.open_bytes(Arc::clone(pdf), None).unwrap();
+        let (pix, _) = doc.render_page(0, &opts).unwrap();
+        let mut counts = (0, 0, 0);
+        for pixel in pix.as_bytes().as_chunks::<4>().0 {
+            match pixel[..3] {
+                [255, 0, 0] => counts.0 += 1,
+                [0, 0, 255] => counts.1 += 1,
+                [255, 255, 255] => {}
+                _ => counts.2 += 1,
+            }
+        }
+        counts
+    };
+
+    let (yes, off) = (|| Object::reference(5), || Object::reference(6));
+    let v = || Some(("V", Object::name("Yes")));
+    // Each shape's entry beside its `/AP`, its states, and the state the rule
+    // draws of it.
+    let shapes = [
+        (
+            "as-yes",
+            Some(("AS", Object::name("Yes"))),
+            dict! { "Yes" => yes(), "Off" => off() },
+            YES,
+        ),
+        ("v-yes", v(), dict! { "Yes" => yes(), "Off" => off() }, YES),
+        ("no-v", None, dict! { "Yes" => yes(), "Off" => off() }, OFF),
+        (
+            "v-null",
+            v(),
+            dict! { "Yes" => Object::null(), "Off" => off() },
+            NOTHING,
+        ),
+        ("yes-only", None, dict! { "Yes" => yes() }, NOTHING),
+    ];
+    let button = |flags: i64| dict! { "Subtype" => Object::name("Widget"), "FT" => Object::name("Btn"), "Ff" => flags, "T" => Object::text("a") };
+    let kinds = [
+        ("check box", button(0), true),
+        ("radio button", button(49152), true),
+        (
+            "text field",
+            dict! { "Subtype" => Object::name("Widget"), "FT" => Object::name("Tx"), "T" => Object::text("a") },
+            false,
+        ),
+        ("stamp", dict! { "Subtype" => Object::name("Stamp") }, false),
+    ];
+    for (kind, entries, toggle) in &kinds {
+        for (shape, entry, states, rule) in &shapes {
+            let mut annot = entries.clone();
+            match entry {
+                // A text field's value is a string, which an appearance made
+                // for it would show: it names a state as a name does.
+                Some(("V", _)) if *kind == "text field" => {
+                    annot.set("V", Object::text("Yes"));
+                }
+                Some((key, value)) => {
+                    annot.set(*key, value.clone());
+                }
+                None => {}
+            }
+            annot.set("AP", dict! { "N" => states.clone() });
+            let pdf = stateful_annot(annot);
+            let (theirs, ours) = (drawn(&pdfium, &pdf), drawn(&rust, &pdf));
+            if *toggle && *shape != "as-yes" {
+                assert_eq!(theirs, GRAY_BOX, "PDFium's {kind}, {shape}");
+                if *rule == NOTHING {
+                    // The made one, of neither of the file's states: a mark
+                    // where `/V` names the on state, else none.
+                    assert_eq!((ours.0, ours.1), (0, 0), "{kind}, {shape}");
+                    assert_eq!(ours.2 > 0, *shape == "v-null", "{kind}, {shape}");
+                } else {
+                    assert_eq!(ours, *rule, "{kind}, {shape}");
+                }
+            } else {
+                assert_eq!(theirs, *rule, "PDFium's {kind}, {shape}");
+                assert_eq!(ours, theirs, "{kind}, {shape}");
+            }
+        }
+    }
 }

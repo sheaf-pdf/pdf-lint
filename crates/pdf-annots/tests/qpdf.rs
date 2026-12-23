@@ -165,7 +165,8 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
     // The redaction mark isn't flattened: it stays on the page.
     assert_eq!(plan.drawn_count, 5);
     assert_eq!(plan.kept_annots.len(), 1);
-    plan.apply(&mut doc, p1, Rules::Iso).unwrap();
+    let balanced = pdf_annots::pdf_content_streams::Balance::default();
+    plan.apply(&mut doc, p1, Rules::Iso, balanced).unwrap();
     // The page's content kept as written, between the new streams.
     let p1_dict = doc.get(p1).unwrap().as_dict().unwrap();
     let contents = p1_dict.get(b"Contents").and_then(Object::as_array).unwrap();

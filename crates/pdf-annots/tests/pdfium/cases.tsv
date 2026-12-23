@@ -17,6 +17,9 @@ link-named-dests-tree-and-dict	annots	link-named-dests-tree-and-dict.pdf
 link-actions-uri-goto-gotor-launch-named	annots	link-actions-uri-goto-gotor-launch-named.pdf
 flatten-display-matrix-isolation-and-state	annots-flatten-display	flatten-display-matrix-isolation-and-state.pdf
 flatten-print-flags-and-state	annots-flatten-print	flatten-print-flags-and-state.pdf
+flatten-display-content-unmatched-restores	annots-flatten-display	flatten-display-content-unmatched-restores.pdf
+flatten-display-content-open-saves	annots-flatten-display	flatten-display-content-open-saves.pdf
+flatten-display-content-both	annots-flatten-display	flatten-display-content-both.pdf
 flatten-display-redact-mark	annots-flatten-display	flatten-display-redact-mark.pdf
 flatten-display-matrix-length-and-numbers	annots-flatten-display	flatten-display-matrix-length-and-numbers.pdf
 flatten-display-matrix-references	annots-flatten-display	flatten-display-matrix-references.pdf
@@ -97,4 +100,13 @@ entry-annots-null	annots	entry-annots-null.pdf
 flatten-display-ap-references	annots-flatten-display	flatten-display-ap-references.pdf
 flatten-display-ap-states	annots-flatten-display	flatten-display-ap-states.pdf
 flatten-display-ap-types	annots-flatten-display	flatten-display-ap-types.pdf
+flatten-display-ap-no-as-v-null	annots-flatten-display	flatten-display-ap-no-as-v-null.pdf
+flatten-display-ap-no-as-v-stream	annots-flatten-display	flatten-display-ap-no-as-v-stream.pdf
+flatten-display-ap-no-as-v-dangling	annots-flatten-display	flatten-display-ap-no-as-v-dangling.pdf
+flatten-display-ap-no-as-v-number	annots-flatten-display	flatten-display-ap-no-as-v-number.pdf
+flatten-display-ap-no-as-v-no-state	annots-flatten-display	flatten-display-ap-no-as-v-no-state.pdf
+flatten-display-ap-no-as-no-v	annots-flatten-display	flatten-display-ap-no-as-no-v.pdf
+flatten-display-ap-no-as-no-off	annots-flatten-display	flatten-display-ap-no-as-no-off.pdf
+flatten-display-ap-no-as-parent-v	annots-flatten-display	flatten-display-ap-no-as-parent-v.pdf
+flatten-display-ap-no-as-empty	annots-flatten-display	flatten-display-ap-no-as-empty.pdf
 flatten-display-subtype-popup	annots-flatten-display	flatten-display-subtype-popup.pdf

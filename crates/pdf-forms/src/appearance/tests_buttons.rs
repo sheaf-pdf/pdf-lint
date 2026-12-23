@@ -846,6 +846,19 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
         ),
         widget(dict! { "T" => Object::text("text"), "FT" => Object::name("Tx") }),
         widget(dict! { "T" => Object::text("check"), "FT" => Object::name("Btn") }),
+        // Positions at the ends of the seven, and past them.
+        push(
+            "icon, 6",
+            dict! { "MK" => dict! { "CA" => Object::text("Go"), "I" => id(50), "TP" => 6 } },
+        ),
+        push(
+            "icon, 7",
+            dict! { "MK" => dict! { "CA" => Object::text("Go"), "I" => id(50), "TP" => 7 } },
+        ),
+        push(
+            "icon, -1",
+            dict! { "MK" => dict! { "CA" => Object::text("Go"), "I" => id(50), "TP" => -1 } },
+        ),
     ];
     let (objects, catalog) = form_of(fields, vec![(50, form_stream())]);
     let source = reading(&objects);
@@ -894,6 +907,9 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
     assert_eq!(read(5, &mut told).unwrap().button().caption, "Go");
     assert_eq!(read(6, &mut told).unwrap_err(), Unmade::NotButton);
     assert_eq!(read(7, &mut told).unwrap_err(), Unmade::NotButton);
+    assert_eq!(read(8, &mut told).unwrap_err(), Unmade::Icon);
+    assert_eq!(read(9, &mut told).unwrap().button().caption, "Go");
+    assert_eq!(read(10, &mut told).unwrap().button().caption, "Go");
     // And a toggle's reader refuses a push button and a text field.
     for index in [0, 6] {
         let field = &form.fields()[index];

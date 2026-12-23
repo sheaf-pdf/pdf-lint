@@ -270,6 +270,22 @@ def cases():
         kind="annots-flatten-print",
     )
 
+    #    ... and over content whose `Q`s restore states it didn't save, which one `q` before it
+    #    doesn't isolate, that leaves `q`s open, and both.
+    for shape, content in (
+        ("unmatched-restores", b"Q Q 2 0 0 2 0 0 cm 0 0 10 10 re f"),
+        ("open-saves", b"q 2 0 0 2 0 0 cm q 3 0 0 3 0 0 cm 0 0 10 10 re f"),
+        ("both", b"Q q 2 0 0 2 0 0 cm Q Q 3 0 0 3 0 0 cm q q 0 0 10 10 re f"),
+    ):
+        add(
+            "flatten-display-content-" + shape,
+            annots=b"[<< /Subtype /Stamp /Rect [100 200 180 240] /F 4 /AP << /N 11 0 R >> >>]",
+            extra_objs={10: stream_obj(b"<<", content), 11: flatten_objs[11]},
+            page_extra=b"/Contents 10 0 R",
+            page_count=1,
+            kind="annots-flatten-display",
+        )
+
     # 10. A redaction mark flattened by `FPDFPage_Flatten`: a `/Redact` with an `/AP /N` beside
     #     a `/Square`, both printed and shown, over page content the mark covers
     add(
@@ -525,6 +541,30 @@ def cases():
         {40: b"2", 41: b"43 0 R", 43: b"2",
          42: stream_obj(b"<< /N 11 0 R", b"")},
     )
+
+    # A state dictionary with no /AS, or an empty one, by what /V or the
+    # /Parent's /V names. PDFium shows the state it names, else `Off`
+    # (`GetAnnotAPInternal`), but flattens the first state by name, `Off`
+    # where there's one. The `Off` appearance is 20 by 10, the other 40 by
+    # 20 and half filled, so which was drawn is told by the shape.
+    objs = {10: stream_obj(b"<<", b"0 0 1 1 re f"),
+            11: stream_obj(b"<< /Type /XObject /Subtype /Form /BBox [0 0 20 10]", b"0 0 20 10 re f"),
+            12: stream_obj(b"<< /Type /XObject /Subtype /Form /BBox [0 0 40 20]", b"0 0 20 20 re f"),
+            31: b"<< /V /Yes >>"}
+    for shape, entries in [
+        ("v-null", b"/V /Yes /AP << /N << /Yes null /Off 11 0 R >> >>"),
+        ("v-stream", b"/V /Yes /AP << /N << /Yes 12 0 R /Off 11 0 R >> >>"),
+        ("v-dangling", b"/V /Yes /AP << /N << /Yes 99 0 R /Off 11 0 R >> >>"),
+        ("v-number", b"/V /Yes /AP << /N << /Yes 4 /Off 11 0 R >> >>"),
+        ("v-no-state", b"/V /Nope /AP << /N << /Yes 12 0 R /Off 11 0 R >> >>"),
+        ("no-v", b"/AP << /N << /Yes 12 0 R /Off 11 0 R >> >>"),
+        ("no-off", b"/AP << /N << /Yes 12 0 R >> >>"),
+        ("parent-v", b"/Parent 31 0 R /AP << /N << /Yes 12 0 R /Off 11 0 R >> >>"),
+        ("empty", b"/AS () /V /Yes /AP << /N << /Yes 12 0 R /Off 11 0 R >> >>"),
+    ]:
+        add("flatten-display-ap-no-as-" + shape,
+            annots=b"[<< /Subtype /Widget /Rect [100 100 180 140] /F 4 " + entries + b" >>]",
+            extra_objs=objs, page_extra=b"/Contents 10 0 R", page_count=1, kind="annots-flatten-display")
 
     # 15. /Subtype as FPDFPage_Flatten reads it, by `GetByteStringFor`: one
     #     reference, and a string's bytes, so a pop-up written as a string or

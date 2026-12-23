@@ -1039,6 +1039,41 @@ fn esc_writes_long_strings_by_their_hash() {
     assert_eq!(esc(&[b'a'; 65]), "#65:8087e9a889f8a14c");
 }
 
+/// The font the first field of case `name` is drawn in, its `/DR` font read
+/// with nothing told.
+#[cfg(feature = "text-layout")]
+fn first_fields_font(name: &str) -> pdf_forms::appearance::FieldFont {
+    use pdf_forms::pdf_fonts::Fonts;
+    use pdf_forms::pdf_gfx::DefaultAppearance;
+
+    let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
+    let mut opts = read::Options::DEFAULT;
+    opts.rules = Rules::Pdfium;
+    let reading = Reading::open(&bytes, &opts).unwrap();
+    let catalog = pdf_forms::pdf_semantics::catalog(&reading, reading.trailer().dict())
+        .unwrap()
+        .unwrap();
+    let form = Form::read(&reading, catalog, Rules::Pdfium, &mut Budget::default())
+        .unwrap()
+        .unwrap();
+    let da = form.fields()[0].default_appearance().unwrap();
+    let da = DefaultAppearance::parse(da, &mut Budget::default());
+    let font_name = da.and_then(|da| da.font_name).unwrap();
+    let mut told: Vec<(pdf_forms::pdf_objects::fault::Place, pdf_forms::Fault)> = Vec::new();
+    let font = form
+        .field_font(
+            &reading,
+            &font_name,
+            &Fonts::default(),
+            Rules::Pdfium,
+            &mut Budget::default(),
+            &mut told,
+        )
+        .unwrap();
+    assert!(!font.is_fallback() && told.is_empty(), "{name}: {told:?}");
+    font
+}
+
 /// Each standard 14 face's heights, as a field's `/DR` font gives them to its
 /// layout, are the ones PDFium's appearances at 100 points show (the
 /// `ap-face-*` cases: boxes 400 by 300 with no border). A single line's
@@ -1047,8 +1082,8 @@ fn esc_writes_long_strings_by_their_hash() {
 #[cfg(feature = "text-layout")]
 #[test]
 fn standard_faces_heights_are_the_recorded_ones() {
-    use pdf_forms::pdf_fonts::{Fonts, Std14};
-    use pdf_forms::pdf_gfx::{DefaultAppearance, LayoutFont};
+    use pdf_forms::pdf_fonts::Std14;
+    use pdf_forms::pdf_gfx::LayoutFont;
 
     let recorded: HashMap<String, String> = read_tsv::<2>("chromium-8152.txt")
         .into_iter()
@@ -1073,31 +1108,7 @@ fn standard_faces_heights_are_the_recorded_ones() {
         let ascent = (300.0 - baseline(1)) * 10.0;
         let sum = (150.0 - baseline(0)) * 20.0;
 
-        let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
-        let mut opts = read::Options::DEFAULT;
-        opts.rules = Rules::Pdfium;
-        let reading = Reading::open(&bytes, &opts).unwrap();
-        let catalog = pdf_forms::pdf_semantics::catalog(&reading, reading.trailer().dict())
-            .unwrap()
-            .unwrap();
-        let form = Form::read(&reading, catalog, Rules::Pdfium, &mut Budget::default())
-            .unwrap()
-            .unwrap();
-        let da = form.fields()[0].default_appearance().unwrap();
-        let da = DefaultAppearance::parse(da, &mut Budget::default());
-        let font_name = da.and_then(|da| da.font_name).unwrap();
-        let mut told: Vec<(pdf_forms::pdf_objects::fault::Place, pdf_forms::Fault)> = Vec::new();
-        let font = form
-            .field_font(
-                &reading,
-                &font_name,
-                &Fonts::default(),
-                Rules::Pdfium,
-                &mut Budget::default(),
-                &mut told,
-            )
-            .unwrap();
-        assert!(!font.is_fallback() && told.is_empty(), "{name}: {told:?}");
+        let font = first_fields_font(name);
         let metrics = font.layout().font_metrics();
         assert!(
             (metrics.ascent - ascent).abs() < 0.5
@@ -1110,6 +1121,53 @@ fn standard_faces_heights_are_the_recorded_ones() {
         held.push(face);
     }
     assert_eq!(held.len(), Std14::ALL.len(), "a case for each face");
+}
+
+/// Each Latin face's widths, as a field's `/DR` font and the fallback of its
+/// name give them to their layout, are the ones PDFium's right-justified
+/// appearances at 100 points show (the `ap-widths-*` cases, boxes 400 wide
+/// with no border): the characters some face has at a width that isn't
+/// Adobe's, in every face.
+#[cfg(feature = "text-layout")]
+#[test]
+fn standard_faces_widths_are_the_recorded_ones() {
+    use pdf_forms::appearance::FieldFont;
+    use pdf_forms::pdf_fonts::Std14;
+    use pdf_forms::pdf_gfx::LayoutFont;
+
+    let recorded: HashMap<String, String> = read_tsv::<2>("chromium-8152.txt")
+        .into_iter()
+        .map(|[k, v]| (k, v))
+        .collect();
+    let (mut held, mut not_adobes) = (0, 0);
+    for face in Std14::ALL {
+        if matches!(face, Std14::Symbol | Std14::ZapfDingbats) {
+            continue;
+        }
+        let name = format!("ap-widths-{}", face.name().to_ascii_lowercase());
+        let made = made_appearances(&recorded[&name]);
+        let font = first_fields_font(&name);
+        let fallback = FieldFont::standard(face);
+        let chars = ['\u{20ac}', '\u{ab}', '\u{bb}', '@', '5', '\u{f8}'];
+        assert_eq!(made.len(), chars.len(), "{name}");
+        for (ch, made) in chars.into_iter().zip(&made) {
+            let tx = made.as_ref().and_then(|made| made.tx.as_ref());
+            let (_, shown) = tx.and_then(|tx| tx.text.as_ref()).unwrap();
+            assert_eq!((shown.len(), shown[0].size), (1, 100.0), "{name}");
+            let width = (400.0 - shown[0].at[0]) * 10.0;
+            for font in [&font, &fallback] {
+                let ours = font.layout().char_advance(ch).unwrap();
+                assert!(
+                    (ours - width).abs() < 0.5,
+                    "{name}, {ch:?}: ours {ours}, PDFium's {width}"
+                );
+            }
+            // `Std14` is measured by Adobe's metrics alone.
+            not_adobes += u32::from((face.char_advance(ch).unwrap() - width).abs() >= 0.5);
+        }
+        held += 1;
+    }
+    assert_eq!((held, not_adobes), (12, 14));
 }
 
 /// The kinds of case besides `forms`: `forms-ap`, a text field's appearance;

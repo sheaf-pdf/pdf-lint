@@ -121,7 +121,8 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 /// 5. `/Tx BMC`, then in a `q`..`Q` the box less the border's reach as a
 ///    clip (`re W n`), the text color (`da`'s, black where it gives none),
 ///    and the text in `BT`..`ET`, then `EMC`. With no text, `/Tx BMC EMC`
-///    with nothing between.
+///    with nothing between. Lines with no text in them, of line breaks
+///    alone, write no `BT`..`ET`.
 ///
 /// How the text is laid out, the box less the border's reach being the
 /// text box:
@@ -150,7 +151,9 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 ///   [`overflowed`](Appearance::overflowed).
 /// - **Password** ([`FieldFlags::PASSWORD`]): each character is drawn as
 ///   `*`, one a Unicode scalar value of the text as given. No character of
-///   the text reaches the font, the content, or an error.
+///   the text reaches the font, the content, or an error, and a multiline
+///   one's lines break by its stars alone, where PDFium breaks them at the
+///   text's own words: the lines show its length, never where a word ends.
 /// - **Composed:** the text is cut into extended grapheme clusters (a
 ///   character and the marks that go with it, Unicode Standard Annex #29),
 ///   and each is drawn composed (Normalization Form C, Annex #15) where a
@@ -687,14 +690,15 @@ fn is_break(ch: char) -> bool {
 }
 
 /// Each extended grapheme cluster of `text` (Unicode Standard Annex #29),
-/// with its byte offset: a byte at a time where it's ASCII but `\r`, each
-/// byte a cluster of its own, as `pdf_gfx::layout_text` lays such text out
-/// a character at a time.
-fn clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let ascii = text.is_ascii() && !text.contains('\r');
-    let bytes = ascii.then(|| (0..text.len()).map(move |at| (at, &text[at..=at])));
-    let graphemes = (!ascii).then(|| text.grapheme_indices(true));
-    bytes
+/// with its byte offset: a character at a time where it has no `\r` and
+/// none from U+0300, the first combining mark, on, each character a cluster
+/// of its own, as `pdf_gfx::layout_text` lays such text out.
+pub(super) fn clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let apart = text.chars().all(|ch| ch < '\u{300}' && ch != '\r');
+    let characters = apart
+        .then(|| (text.char_indices()).map(move |(at, ch)| (at, &text[at..at + ch.len_utf8()])));
+    let graphemes = (!apart).then(|| text.grapheme_indices(true));
+    characters
         .into_iter()
         .flatten()
         .chain(graphemes.into_iter().flatten())

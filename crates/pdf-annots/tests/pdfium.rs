@@ -7,7 +7,7 @@ use std::fs;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use pdf_annots::pdf_content_streams::{Concat, FillRule, Paint};
+use pdf_annots::pdf_content_streams::{Balance, Concat, FillRule, Paint, ResCx, operations};
 use pdf_annots::pdf_fonts::Fonts;
 use pdf_annots::pdf_gfx::{self, Kind, Opts, Seg};
 use pdf_annots::pdf_objects::limits::Budget;
@@ -356,7 +356,12 @@ fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
     {
         existing = decoded.to_vec();
     }
-    let combined = plan.combine_with_page(&existing);
+    // Its `q`s and `Q`s as far as it lexes, as `interpret` below reads it.
+    let mut balance = Balance::default();
+    for op in operations(&existing, &ResCx::none(), Budget::default()).map_while(Result::ok) {
+        balance.take(&op);
+    }
+    let combined = plan.combine_with_page(&existing, balance);
 
     let mut xo = Dict::new();
     for (name, id) in &plan.xobject_bindings {

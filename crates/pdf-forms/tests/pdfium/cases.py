@@ -478,6 +478,9 @@ FONTS = {
     b"HeDif": (115, std(b"Helvetica", b" /Encoding << /Type /Encoding /Differences [128 /bullet /dagger"
                                      b" /daggerdbl /ellipsis /emdash /endash 141 /quotedblleft /quotedblright"
                                      b" 160 /Euro] >>")),
+    # Helvetica with /Widths of its own: every code's 500.
+    b"HeWid": (133, std(b"Helvetica", b" /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths ["
+                                     + b" ".join([b"500"] * 224) + b"]")),
     b"Desc": (116, described(800, -200)),
     b"DeLo": (119, described(600, -150)),
     b"TT": (122, truetype(800, -200)),
@@ -860,6 +863,23 @@ def push_cases():
     ap("push-size-negative", [push(b"/DA (/Helv " + size + b" Tf 0 g) /MK << /CA (Neg) /BC [0] >>", i)
                               for i, size in enumerate((b"-10", b"0"))])
     as_kind("forms-ap-all")
+    # An icon beside a /TP that is none of its seven codes, by which the caption
+    # is shown alone, as at 0; 2^32 + 1 is past 32 bits, and reads as 0.
+    ap("push-text-position-odd",
+       [push(b"/DA (/Helv 10 Tf 0 g) /MK << /CA (Go) /I 50 0 R /TP " + tp + b" >>", i)
+        for i, tp in enumerate((b"0", b"7", b"-1", b"4294967297"))],
+       objs={50: stream(b"/Type /XObject /Subtype /Form /BBox [0 0 5 5] ", b"0 0 5 5 re f")})
+    as_kind("forms-ap-all")
+    # A widget's own /DA held in each shape, over its field's and the form's,
+    # as a text field's (ap-kid-da-held).
+    held = [b"/DA null", b"/DA ()", b"/DA 99 0 R", b"/DA 60 0 R", b"/DA 61 0 R", b""]
+    ap("push-kid-da-held", [b"<< /Parent 50 0 R " + da + b" /MK << /CA (Go) >> " + WIDGET + b" /Rect "
+                            + at(i, 50, 20, cols=4) + b" >>" for i, da in enumerate(held)],
+       fonts=[b"HeBo", b"Cour", b"TiRo"], fields=b"50 0 R", form=b"/DA (/TiRo 10 Tf 0 1 0 rg)",
+       objs={50: b"<< /T (top) /FT /Btn " + PUSH + b" /DA (/Cour 9 Tf 1 0 0 rg) /Kids ["
+             + b" ".join(b"%d 0 R" % (5 + i) for i in range(len(held))) + b"] >>",
+             60: b"61 0 R", 61: b"(/HeBo 8 Tf 0 0 1 rg)"})
+    as_kind("forms-ap-all")
     # Down beveled push button over a CMYK background, and `/MK /IF << /FB true >>`
     # with no icon stream.
     ap(
@@ -923,6 +943,17 @@ def choice_cases():
         (0, b"/DA (0 0 1 rg) " + pairs + b" /V (e3) /MK << /BG [1 1 0] >>"),
         (0, b"/DA (/Helv 10 Tf 0 g) " + pairs + b" /V [(e2) (e1)]"),
     ]
+    # A widget's own /DA held in each shape, over its field's and the form's,
+    # as a text field's (ap-kid-da-held).
+    held = [b"/DA null", b"/DA ()", b"/DA 99 0 R", b"/DA 60 0 R", b"/DA 61 0 R", b""]
+    for name, ff in (("combo", COMBO), ("list", b"/Ff 0")):
+        ap(name + "-kid-da-held", [b"<< /Parent 50 0 R " + da + b" " + WIDGET + b" /Rect " + place(i, 100, 20) + b" >>"
+                                   for i, da in enumerate(held)],
+           fonts=[b"HeBo", b"Cour", b"TiRo"], fields=b"50 0 R", form=b"/DA (/TiRo 10 Tf 0 1 0 rg)",
+           objs={50: b"<< /T (top) /FT /Ch " + ff + b" /Opt [(one) (two)] /V (two) /DA (/Cour 9 Tf 1 0 0 rg) /Kids ["
+                 + b" ".join(b"%d 0 R" % (5 + i) for i in range(len(held))) + b"] >>",
+                 60: b"61 0 R", 61: b"(/HeBo 8 Tf 0 0 1 rg)"})
+        as_kind("forms-ap-all")
     ap("combo-values", [widget_of(b"/FT /Ch /Ff %d " % (131072 | ff) + rest, place(i, 100, 20))
                         for i, (ff, rest) in enumerate(combos)])
     as_kind("forms-ap-all")
@@ -1042,6 +1073,20 @@ def ap_cases():
         ap("ap-face-" + words, [tx(bs(b"0"), value=value, da=da, rect=b"[10 10 410 310]"),
                                 tx(MULTILINE + b" " + bs(b"0"), value=value, da=da, rect=b"[10 320 410 620]")])
 
+    # The widths of the Latin faces that aren't Adobe's, each character
+    # right-justified at 100 points in a box 400 wide, so where it begins says
+    # how wide it is, in every face, those that have it at Adobe's among them;
+    # and the Euro where /Differences puts it, and in a font with /Widths.
+    for font, words in ((b"Helv", "helvetica"), (b"HeBo", "helvetica-bold"), (b"HeOb", "helvetica-oblique"),
+                        (b"HeBO", "helvetica-boldoblique"), (b"Cour", "courier"), (b"CoBo", "courier-bold"),
+                        (b"CoOb", "courier-oblique"), (b"CoBO", "courier-boldoblique"), (b"TiRo", "times-roman"),
+                        (b"TiBo", "times-bold"), (b"TiIt", "times-italic"), (b"TiBI", "times-bolditalic")):
+        ap("ap-widths-" + words, [tx(b"/Q 2 " + bs(b"0"), value=utf16(c), da=b"/" + font + b" 100 Tf 0 g",
+                                     rect=b"[10 %d 410 %d]" % (10 + 120 * i, 130 + 120 * i))
+                                  for i, c in enumerate("\u20ac\u00ab\u00bb@5\u00f8")])
+    ap("ap-euro-differences", [tx(b"/Q %d" % q, value=utf16("\u20ac 5"), da=b"/HeDif 12 Tf 0 g") for q in (1, 2)])
+    ap("ap-euro-widths", [tx(b"/Q %d" % q, value=utf16("\u20ac 5"), da=b"/HeWid 12 Tf 0 g") for q in (1, 2)])
+
     # Fonts that aren't standard, a /DA font /DR lacks, and /DA that names none.
     ap("ap-font-described", [tx(da=b"/Desc 10 Tf 0 g"), tx(MULTILINE, value=b"Hello\\rworld", da=b"/Desc 10 Tf 0 g",
                                                           rect=b"[10 40 110 90]")])
@@ -1113,6 +1158,13 @@ def ap_cases():
     ap("ap-comb-multiline", [tx(b"/Ff 16781312 /MaxLen 5", value=b"123", da=b"/Helv 12 Tf 0 g")])
     ap("ap-comb-password", [tx(b"/Ff 16785408 /MaxLen 5", value=b"123", da=b"/Helv 12 Tf 0 g")])
     ap("ap-comb-no-maxlen", [tx(COMB, value=b"123", da=b"/Helv 12 Tf 0 g")])
+    # A /MaxLen that reads as 0, or below it, makes no cells either, at a size
+    # given in each alignment and at an automatic one.
+    ap("ap-comb-maxlen-zero",
+       [tx(COMB + b" /MaxLen " + n + b" /Q %d" % q, value=b"123", da=b"/Helv %d Tf 0 g" % size,
+           rect=b"[%d %d %d %d]" % (10 + 120 * j, 10 + 30 * i, 110 + 120 * j, 30 + 30 * i))
+        for i, n in enumerate((b"0", b"null", b"(5)", b"99 0 R", b"-3"))
+        for j, (q, size) in enumerate(((0, 12), (1, 12), (2, 12), (0, 0)))])
     ap("ap-comb-described-auto", [tx(COMB + b" /MaxLen 5", value=b"123", da=b"/Desc 0 Tf 0 g")])
     # Cells narrower than the box is tall, where the font's box and PDFium's
     # sizes give different sizes.
@@ -1129,6 +1181,8 @@ def ap_cases():
                                      rect=b"[10 10 110 60]")])
     ap("ap-multiline-empty-line", [tx(MULTILINE, value=b"a\\r\\rb\\r", da=b"/Helv 8 Tf 0 g",
                                       rect=b"[10 10 110 60]")])
+    ap("ap-multiline-breaks-alone", [tx(MULTILINE, value=b"\\r\\r\\n\\n", da=b"/Helv 8 Tf 0 g",
+                                        rect=b"[10 10 110 60]")])
     ap("ap-multiline-long-word", [tx(MULTILINE, value=b"Supercalifragilistic expi-ali docious",
                                      da=b"/Helv 10 Tf 0 g", rect=b"[10 10 60 60]")])
     ap("ap-multiline-hyphens", [tx(MULTILINE, value=b"well-known state-of-the-art half-baked ideas",
@@ -1153,6 +1207,10 @@ def ap_cases():
            rect=b"[%d %d %d %d]" % (x, 10 + 70 * i, x + 2 + 6 * size, 70 + 70 * i))
         for x, value in ((10, b"AAAAAAAAAAAA"), (300, b"AAAAA AAAA AAAA")) for i, size in enumerate(sizes)]
        + [tx(b"/Ff 12288", value=b"passwords", da=b"/Cour 10 Tf 0 g", rect=b"[150 10 194 70]")])
+    # A password of two words, in that box: PDFium breaks the stars where the
+    # value's own words break.
+    ap("ap-multiline-password-words", [tx(b"/Ff 12288", value=b"pass word", da=b"/Cour 10 Tf 0 g",
+                                          rect=b"[10 10 54 70]")])
 
     # A single line: line ends in the value, past the box at a fixed size in
     # each alignment, DoNotScroll, a password, /MaxLen without comb, no
@@ -1188,6 +1246,23 @@ def ap_cases():
                                 + b" /Rect [10 40 110 60] >>"],
        fonts=[b"Helv", b"Cour"], fields=b"50 0 R",
        objs={50: b"<< /T (top) /FT /Tx /V (Hello) /DA (/Helv 10 Tf 0 g) /Q 1 /Kids [5 0 R 6 0 R] >>"})
+    # A widget's own /DA held in each shape, over its field's (Cour) and the
+    # form's (TiRo), then in a widget that is its field, over the form's
+    # alone: PDFium reads the string twice, for the size and the color through
+    # one reference, stopping at a /DA held whatever it holds, and for the
+    # font through two, passing over a reference to no object. A reference to
+    # a reference names a font of its own (HeBo), so each says whose it is.
+    held = [b"/DA null", b"/DA 62 0 R", b"/DA 7", b"/DA ()", b"/DA /Cour", b"/DA [(/HeBo 8 Tf 0 0 1 rg)]",
+            b"/DA 99 0 R", b"/DA 60 0 R", b"/DA 61 0 R", b""]
+    chain = {60: b"61 0 R", 61: b"(/HeBo 8 Tf 0 0 1 rg)", 62: b"null"}
+    at_row = lambda i: b" /Rect [10 %d 110 %d]" % (10 + 30 * i, 30 + 30 * i)
+    ap("ap-kid-da-held", [b"<< /Parent 50 0 R " + da + b" " + WIDGET + at_row(i) + b" >>" for i, da in enumerate(held)],
+       fonts=[b"HeBo", b"Cour", b"TiRo"], fields=b"50 0 R", form=b"/DA (/TiRo 10 Tf 0 1 0 rg)",
+       objs={50: b"<< /T (top) /FT /Tx /V (Hello) /DA (/Cour 9 Tf 1 0 0 rg) /Kids ["
+             + b" ".join(b"%d 0 R" % (5 + i) for i in range(len(held))) + b"] >>", **chain})
+    ap("ap-own-da-held", [b"<< /T (f%d) /FT /Tx /V (Hello) " % i + da + b" " + WIDGET + at_row(i) + b" >>"
+                          for i, da in enumerate(held)],
+       fonts=[b"HeBo", b"Cour", b"TiRo"], form=b"/DA (/TiRo 10 Tf 0 1 0 rg)", objs=chain)
     ap("ap-inherited-one-level", [b"<< /T (kid) /Parent 50 0 R /V (123) " + WIDGET + b" /Rect " + BOX + b" >>"],
        fonts=[b"Helv"], fields=b"50 0 R",
        objs={50: b"<< /T (top) /FT /Tx " + COMB + b" /MaxLen 5 /DA (/Helv 12 Tf 0 g) /Q 2 /Kids [5 0 R] >>"})

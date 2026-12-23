@@ -49,11 +49,12 @@ pub enum Error {
         #[source]
         error: pdf_content_streams::Error,
     },
-    /// A Form XObject's stream could not be decoded (e.g., damaged filter data
-    /// or an unsupported stream filter), or decodes past the budget's
+    /// A Form XObject's stream decodes past the budget's
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
-    /// ([`Why::Limit`](pdf_objects::Why::Limit)). Its words say which form;
-    /// why is its `source()`.
+    /// ([`Why::Limit`](pdf_objects::Why::Limit)): with larger ones it may be
+    /// read. Its words say which form; why is its `source()`. A form whose
+    /// stream the file broke is no error: it's gone without
+    /// ([`Refused::Unread`](crate::Refused::Unread)).
     #[error("form XObject {form} stream failed to decode")]
     FormStream {
         /// Object ID of the Form XObject.

@@ -51,12 +51,17 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         at: 7,
         kind: ErrorKind::String,
     };
+    let unreadable = Unreadable::new(form, Why::Locked, "4 0 R doesn't read");
     let faults = [
         Fault::ExtraRestore,
         Fault::ExtraEndMarked,
         Fault::UnclosedMarked { count: 2 },
         Fault::FormCycle { form },
         Fault::FormDepth { form },
+        Fault::FormUnread {
+            form,
+            why: unreadable.clone(),
+        },
         Fault::Damaged { id: form },
         Fault::DefaultAppearanceUnreadable(lexed),
         Fault::DefaultAppearanceOperand {
@@ -68,10 +73,9 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     ];
     let mut said: Vec<String> = faults.iter().map(ToString::to_string).collect();
     assert_eq!(
-        said[7],
+        said[8],
         "a default appearance string's Tf at byte 3 lacks an operand it needs"
     );
-    let unreadable = Unreadable::new(form, Why::Locked, "4 0 R doesn't read");
     let exhausted = Bounds::DEFAULT
         .budget()
         .charge_memory(usize::MAX)

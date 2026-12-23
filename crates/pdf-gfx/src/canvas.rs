@@ -782,18 +782,18 @@ impl Canvas {
     ///
     /// A resource is named only where a cell or a string is drawn in it, so
     /// a layout whose text is the first face's names the first face alone,
-    /// as [`draw_layout`](Self::draw_layout) writes it, byte for byte.
+    /// as [`draw_layout`](Self::draw_layout) writes it, byte for byte, and
+    /// one with nothing to draw (line breaks alone) writes no text object.
     ///
     /// Returns `false` and writes nothing where the layout can't be drawn
     /// whole: a face something is drawn in is past `fonts`, or a run names
     /// bytes its line's `codes` don't have. Nothing is drawn in part.
     #[cfg(feature = "text-layout")]
     pub fn draw_layout_in(&mut self, fonts: &[Res], layout: &crate::wrap::LaidOutText) -> bool {
-        let font_of = |face: usize| fonts.get(face).cloned();
-        if !whole(layout) || unnamed(layout, &font_of).is_some() {
+        if !whole(layout) || unnamed(layout, |face| face < fonts.len()).is_some() {
             return false;
         }
-        self.draw_faces(layout, font_of);
+        self.draw_faces(layout, |face| fonts.get(face).cloned());
         true
     }
 
@@ -805,9 +805,11 @@ impl Canvas {
         layout: &crate::wrap::LaidOutText,
         font_of: impl Fn(usize) -> Option<Res>,
     ) {
-        // Written where a line has codes or cells, as one font's layout is.
+        // Written where a string has codes: a layout of line breaks alone has
+        // lines, and nothing to draw.
         let first = (layout.lines.iter())
             .flat_map(strings)
+            .filter(|(_, _, codes)| !codes.is_empty())
             .find_map(|(face, _, _)| Some((face, font_of(face)?)));
         let Some((mut face_now, font)) = first else {
             return;
@@ -908,13 +910,14 @@ impl Canvas {
         style: &crate::wrap::TextBoxStyle,
     ) -> Result<crate::wrap::LaidOutText, crate::wrap::TextBoxError> {
         let laid = crate::wrap::layout_text(font, text, rect, style)?;
+        let named = |face: usize| face == 0 || font.face_resource(face).is_some();
+        if let Some(face) = unnamed(&laid, named) {
+            return Err(crate::wrap::TextBoxError::NoResource { face });
+        }
         let font_of = |face: usize| match face {
             0 => Some(font_res.clone()),
             face => font.face_resource(face),
         };
-        if let Some(face) = unnamed(&laid, &font_of) {
-            return Err(crate::wrap::TextBoxError::NoResource { face });
-        }
         self.boxed(&laid, rect, style.clip, font_of);
         Ok(laid)
     }
@@ -941,27 +944,21 @@ impl Canvas {
     }
 }
 
-/// The first face `layout` draws a string in that `font_of` has no resource
-/// for, if any.
+/// The first face `layout` draws a string in that has no resource, as `named`
+/// says whether one has, if any.
 #[cfg(feature = "text-layout")]
-fn unnamed(
-    layout: &crate::wrap::LaidOutText,
-    font_of: &impl Fn(usize) -> Option<Res>,
-) -> Option<usize> {
+fn unnamed(layout: &crate::wrap::LaidOutText, named: impl Fn(usize) -> bool) -> Option<usize> {
     // A face is asked once where its strings follow one another.
-    let mut named = None;
+    let mut asked = None;
     (layout.lines.iter())
         .flat_map(strings)
         .filter(|(_, _, codes)| !codes.is_empty())
         .find_map(|(face, _, _)| {
-            if named == Some(face) {
+            if asked == Some(face) {
                 return None;
             }
-            if font_of(face).is_none() {
-                return Some(face);
-            }
-            named = Some(face);
-            None
+            asked = Some(face);
+            (!named(face)).then_some(face)
         })
 }
 

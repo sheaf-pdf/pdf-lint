@@ -374,6 +374,11 @@ pub enum Refused {
     /// [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) (PDFium's
     /// `kMaxFormLevel`, 40).
     Depth,
+    /// The form's stream doesn't read because the file broke it
+    /// ([`Unreadable::goes_without`]: damaged, or through a filter the reader
+    /// doesn't take), so the form is gone without. Why is the
+    /// [`Fault::FormUnread`] told beside it.
+    Unread,
 }
 
 /// Where a placed image's encoded data lives.
@@ -555,6 +560,8 @@ pub(crate) struct Form<'o> {
 pub(crate) enum XObject<'o> {
     Form(Form<'o>),
     SkippedForm,
+    /// A form gone without, and why its stream doesn't read.
+    UnreadForm(Unreadable),
     Image(ImageFacts),
     Other,
     None,
@@ -609,13 +616,10 @@ impl<'o> XObject<'o> {
                     source: unreadable,
                 });
             }
-            // What the file broke, the form goes without (the use rule for
-            // stream data).
+            // What the file broke, the page goes without (the use rule for
+            // stream data): each `Do` of the form is refused, and told why.
             Err(limits::Refused::Unreadable(unreadable)) if unreadable.goes_without() => {
-                return Err(Error::FormStream {
-                    form: id,
-                    source: unreadable,
-                });
+                return Ok(XObject::UnreadForm(unreadable));
             }
             Err(limits::Refused::Unreadable(unreadable)) => {
                 return Err(Error::Unreadable(unreadable));
