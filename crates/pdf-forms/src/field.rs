@@ -750,7 +750,8 @@ impl<'o> Widget<'o> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
+    /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures,
+    /// of that `/V` or the `/Parent` it's looked for in too.
     pub fn states<R: Resolve<'o>>(&self, objects: R, rules: Rules) -> Result<WidgetStates, Error> {
         self.states_with(objects, rules, &mut ())
     }

@@ -98,7 +98,14 @@ impl AppearanceEntry {
 /// Parsed `/AP` appearance dictionary and `/AS` active state name on an
 /// annotation (ISO 32000-2 §12.5.5).
 ///
-/// Its `Debug` implementation omits raw state-name bytes.
+/// Read under [`Rules::Pdfium`] with no `/AS`, it also keeps the state PDFium
+/// draws of each state dictionary, which [`Self::stream`] gives and no field
+/// shows. It's worked out as the appearances are read: setting a field
+/// afterwards doesn't change it, but for a [`state`](Self::state) that isn't
+/// empty, which is then the one drawn. It takes part in `==`, so appearances
+/// read under the two rules can differ in it alone.
+///
+/// Its `Debug` implementation omits raw state-name bytes, and that state.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Appearances {

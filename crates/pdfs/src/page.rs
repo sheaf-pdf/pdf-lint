@@ -483,6 +483,14 @@ where
 /// flattening never removes the content under a mark, so drawing one would
 /// only make the page look redacted.
 ///
+/// To write the plan ([`apply`](pdf_annots::FlattenPlan::apply),
+/// [`combine_with_page`](pdf_annots::FlattenPlan::combine_with_page)) takes the
+/// count of the page's `q`s and `Q`s too, as its content stands then:
+/// pdf-content-streams' [`Balance`](pdf_content_streams::Balance), each
+/// operation of its [`content`](fn@content) taken in turn.
+/// `Balance::default()` is for content known to balance: given for any other,
+/// what the page leaves set reaches what's flattened.
+///
 /// # Errors
 ///
 /// [`Error::Annots`] if `/Annots` or an appearance Form XObject fails to read.

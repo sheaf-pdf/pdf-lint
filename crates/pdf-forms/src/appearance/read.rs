@@ -511,10 +511,11 @@ impl fmt::Debug for WidgetPush {
 ///   rectangle, the border, `/MK`'s colors, rotation, and captions, and the
 ///   widget's own `/DA`, else the field's effective one. With none at all, or
 ///   an empty one under [`Rules::Pdfium`], the captions are drawn at 12
-///   points, as PDFium as of chromium/8152 draws them; one that names no font draws them in Helvetica at an
-///   automatic size, told as [`Fault::MissingDefaultAppearance`] where
-///   there is a caption to draw, but where it's the widget's own, which
-///   `pdf-annots` tells names no font.
+///   points, as PDFium as of chromium/8152 draws them; one that names no
+///   font draws them in Helvetica at an automatic size, told as
+///   [`Fault::MissingDefaultAppearance`] where there is a caption to draw,
+///   but where it's the widget's own, which `pdf-annots` tells names no
+///   font.
 /// - **The captions** are `/MK`'s `/CA`, `/RC`, and `/AC`; with `/MK /TP 1`
 ///   (the icon alone) and no icon, none is shown. A `/TP` outside `0` to `6`
 ///   is `0`, the caption alone (ISO 32000-2, Table 192, its default).
