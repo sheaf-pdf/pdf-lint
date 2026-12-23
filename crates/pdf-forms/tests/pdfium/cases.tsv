@@ -30,6 +30,9 @@ forms-mixed-kids-own-entries	forms	forms-mixed-kids-own-entries.pdf
 forms-type-on-widget	forms	forms-type-on-widget.pdf
 forms-type-on-widget-over-inherited	forms	forms-type-on-widget-over-inherited.pdf
 forms-type-on-widget-named-sibling	forms	forms-type-on-widget-named-sibling.pdf
+forms-merged-with-kids	forms	forms-merged-with-kids.pdf
+forms-merged-with-field-kids	forms	forms-merged-with-field-kids.pdf
+forms-merged-with-no-kids	forms	forms-merged-with-no-kids.pdf
 forms-widget-outside-the-tree	forms	forms-widget-outside-the-tree.pdf
 forms-not-a-widget	forms	forms-not-a-widget.pdf
 forms-no-form	forms	forms-no-form.pdf
@@ -168,6 +171,7 @@ ap-own-da-held	forms-ap	ap-own-da-held.pdf
 ap-inherited-one-level	forms-ap	ap-inherited-one-level.pdf
 ap-inherited-two-levels	forms-ap	ap-inherited-two-levels.pdf
 ap-mixed-kids	forms-ap	ap-mixed-kids.pdf
+ap-merged-with-kids	forms-ap	ap-merged-with-kids.pdf
 ap-max-len-from-a-widget	forms-ap	ap-max-len-from-a-widget.pdf
 ap-max-len-held-by-null	forms-ap	ap-max-len-held-by-null.pdf
 ap-value-kinds	forms-ap	ap-value-kinds.pdf

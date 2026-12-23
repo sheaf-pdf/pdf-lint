@@ -281,8 +281,9 @@ impl<'o> Field<'o> {
         self.kids.is_empty()
     }
 
-    /// The field's widgets, in `/Kids` order: the kids that are widgets, or the
-    /// field's own dictionary when it is a widget too. A kid with no name and
+    /// The field's widgets: the kids that are widgets, in `/Kids` order, then
+    /// the field's own dictionary when it is a widget too
+    /// ([`Widget::is_merged`]). A kid with no name and
     /// no kids of its own, beside one that is a field, is a widget of this
     /// field under [`Rules::Pdfium`], as PDFium as of chromium/8152 has it,
     /// and a terminal field of its own under [`Rules::Iso`].
@@ -678,6 +679,7 @@ pub struct Widget<'o> {
     pub(crate) dict: &'o Dict,
     pub(crate) id: Option<ObjectId>,
     pub(crate) merged: bool,
+    pub(crate) has_kids: bool,
     pub(crate) index: usize,
 }
 
@@ -700,6 +702,17 @@ impl<'o> Widget<'o> {
     #[must_use]
     pub const fn is_merged(&self) -> bool {
         self.merged
+    }
+
+    /// Whether the widget is its field's own dictionary
+    /// ([`is_merged`](Self::is_merged)) and has a `/Kids` array too, an empty
+    /// one among them. Such a field is a widget by its `/Subtype` alone, last
+    /// of [`Field::widgets`]. PDFium as of chromium/8152 takes the field's
+    /// kids alone for its widgets: it makes no appearance for this one, and a
+    /// caller that draws as it does makes none either.
+    #[must_use]
+    pub const fn has_kids(&self) -> bool {
+        self.has_kids
     }
 
     /// The widget's index among its field's widgets
@@ -790,6 +803,7 @@ impl fmt::Debug for Widget<'_> {
         f.debug_struct("Widget")
             .field("id", &self.id)
             .field("merged", &self.merged)
+            .field("has_kids", &self.has_kids)
             .field("index", &self.index)
             .finish_non_exhaustive()
     }

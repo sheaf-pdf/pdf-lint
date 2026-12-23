@@ -1393,6 +1393,67 @@ fn fields_array_children_and_mixed_kids_inherit_and_keep_every_widget() {
     }
 }
 
+/// A field's own dictionary with a `/Subtype /Widget` and a `/Kids` array is
+/// one of its widgets by both rules, after its kids'; a `/Rect` alone, or a
+/// `/Kids` that is no array, makes it none such.
+#[test]
+fn a_field_with_kids_can_be_a_widget_too() {
+    let widget = || Object::name("Widget");
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        // `/Kids`, the field's own `/Subtype`, its kids that are fields, and
+        // its widgets: which are merged, and which have kids.
+        let kid = (false, false);
+        for (kids, subtype, fields, widgets) in [
+            ("ww", true, 0, vec![kid, kid, (true, true)]),
+            ("ww", false, 0, vec![kid, kid]),
+            ("", true, 0, vec![(true, true)]),
+            ("", false, 0, vec![]),
+            ("n", true, 1, vec![(true, true)]),
+            ("n", false, 1, vec![]),
+            ("0", true, 0, vec![(true, false)]),
+        ] {
+            let mut store = Store::default();
+            let top = store.reserve();
+            let ids: Vec<_> = (kids.chars().filter(|&kid| kid != '0'))
+                .map(|kid| {
+                    let mut dict = dict! { "Parent" => top, "Subtype" => widget(), "MaxLen" => 3 };
+                    if kid == 'n' {
+                        dict.push("T", Object::text("n"));
+                    }
+                    store.put(dict)
+                })
+                .collect();
+            let array = if kids == "0" {
+                Object::from(7)
+            } else {
+                Object::from(refs(&ids))
+            };
+            let mut field = dict! {
+                "T" => Object::text("top"), "FT" => Object::name("Tx"),
+                "Rect" => rect(), "Kids" => array,
+            };
+            if subtype {
+                field.push("Subtype", widget());
+            }
+            store.set(top, field);
+            let cat = catalog_of(refs(&[top]));
+            let (form, _) = read_by(&store, &cat, rules);
+            let field = &form.fields()[0];
+            assert_eq!(field.kids().len(), fields, "{kids} {rules:?}");
+            let got: Vec<_> = (field.widgets().iter())
+                .map(|widget| (widget.is_merged(), widget.has_kids()))
+                .collect();
+            assert_eq!(got, widgets, "{kids} {rules:?}");
+            for (index, widget) in field.widgets().iter().enumerate() {
+                assert_eq!(widget.index(), index);
+                assert_eq!(widget.id() == Some(top), widget.is_merged());
+            }
+            let shown: usize = form.terminals().map(|(_, f)| f.widgets().len()).sum();
+            assert_eq!(shown, widgets.len() + fields, "{kids} {rules:?}");
+        }
+    }
+}
+
 /// By PDFium's rules a field with no `/FT` entry of its own takes its first
 /// widget's that has one, and that widget's `/Ff`, over the one it inherits
 /// where its first kid is a field; by ISO's each nameless kid beside a field

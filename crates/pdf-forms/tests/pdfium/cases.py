@@ -445,6 +445,35 @@ def cases():
         },
     )
 
+    # A field's own dictionary that is a widget too and has /Kids: a widget
+    # alone, which PDFium still finds the field of by its name; a field alone,
+    # or no kid; and a /Kids that is null, which is none.
+    add(
+        "forms-merged-with-kids",
+        b"[5 0 R 7 0 R]",
+        b"[5 0 R 6 0 R 7 0 R]",
+        {
+            5: merged(b"m", b"/FT /Tx /V (v) /Kids [6 0 R]", 0),
+            6: widget(5, 1),
+            7: merged(b"null", b"/FT /Tx /V (v) /Kids null", 2),
+        },
+    )
+    add(
+        "forms-merged-with-field-kids",
+        b"[5 0 R]",
+        b"[5 0 R 6 0 R]",
+        {
+            5: merged(b"m", b"/FT /Tx /V (v) /Kids [6 0 R]", 0),
+            6: named % 5 + rect(1) + b" >>",
+        },
+    )
+    add(
+        "forms-merged-with-no-kids",
+        b"[5 0 R]",
+        b"[5 0 R]",
+        {5: merged(b"m", b"/FT /Tx /V (v) /Kids []", 0)},
+    )
+
     # Annotations that aren't a tree's widgets.
     add(
         "forms-widget-outside-the-tree",
@@ -1366,6 +1395,16 @@ def ap_cases():
        fonts=[b"Helv"], fields=b"50 0 R 51 0 R",
        objs={50: b"<< /T (top) /FT /Tx /V (top) /DA (/Helv 12 Tf 0 g) /Kids [5 0 R 6 0 R] >>",
              51: b"<< /T (rev) /FT /Tx /V (rev) /DA (/Helv 12 Tf 0 g) /Kids [8 0 R 7 0 R] >>"})
+    # A field's own dictionary that is a widget too and has /Kids, a widget,
+    # none, and a field: PDFium makes no appearance for it.
+    kids = [b"[6 0 R]", None, b"[]", b"[9 0 R]", None]
+    ap("ap-merged-with-kids",
+       [(tx(b"/T (m%d) /Kids " % i + entry, da=b"/Helv 12 Tf 0 g", rect=b"[10 %d 110 %d]" % (10 + 30 * i, 30 + 30 * i))
+         if entry else
+         b"<< " + (b"/T (k) " if i == 4 else b"") + b"/Parent %d 0 R " % (4 + i) + WIDGET
+         + b" /Rect [10 %d 110 %d] >>" % (10 + 30 * i, 30 + 30 * i))
+        for i, entry in enumerate(kids)],
+       fonts=[b"Helv"], fields=b"5 0 R 7 0 R 8 0 R")
     # A comb field with no /MaxLen of its own takes its first widget's that
     # has one, for each of its widgets (PDFium's GetMaxLen): the second's
     # where the first has none, the first's before the second's, the

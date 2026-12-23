@@ -297,7 +297,8 @@ where
 
 /// Draws the appearance made for `annot`'s widget, or nothing where its field
 /// isn't one of `form`'s, or `toggles_alone` and it's no check box or radio
-/// button.
+/// button, or, by PDFium's rules, the field itself is the widget and has
+/// `/Kids`, for which PDFium makes none (as of chromium/8152).
 #[cfg(feature = "text-layout")]
 #[allow(clippy::too_many_arguments)]
 fn draw_synthesized_widget<'o, 'a, O, S>(
@@ -337,6 +338,9 @@ where
     let Some((field, widget)) = matched else {
         return Ok(false);
     };
+    if opts.rules == Rules::Pdfium && widget.has_kids() {
+        return Ok(false);
+    }
     let is_toggle = matches!(field.kind(), Some(FieldKind::CheckBox | FieldKind::Radio));
     if toggles_alone && !is_toggle {
         return Ok(false);

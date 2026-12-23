@@ -24,6 +24,8 @@ forms-nameless-at-the-top	PDFium finds a widget's field by its name and finds no
 forms-kids-loop	PDFium follows the loop to its depth limit and then finds no /FT one level up; here a field reached twice is left out and the type is inherited
 forms-direct-field	PDFium finds a widget's field through the widget's /Parent, which a kid of a direct field can't have; here the walk down from /Fields finds it
 forms-type-on-widget-named-sibling	the type and flags a field takes from its nameless widget are its own alone, and its named kid inherits what its ancestors' dictionaries hold (flags 4096, and the type and value one up); PDFium copies the widget's /FT and /Ff into the field's dictionary as it loads the form, so the named kid inherits them
+forms-merged-with-field-kids	a field's own dictionary that is a widget too is one of its widgets though its kids are fields; PDFium makes no field of a parent whose kids are fields
+forms-merged-with-no-kids	a field whose /Kids is empty is a terminal field, and its own dictionary its widget; PDFium leaves out a field whose /Kids has no dictionary first
 forms-widget-outside-the-tree	PDFium adds a page's widget that has a /FT to the form though /Fields doesn't reach it; this reads the tree /Fields gives and sees no pages
 forms-kids-chained	PDFium reads /Kids by GetArrayFor, through one reference, so the /Kids written as a reference to a reference is no array to it or here and the walk down from /Fields reaches no widget; PDFium then adds the page's widget to the form as in forms-widget-outside-the-tree
 forms-kids-a-dictionary	a /Kids that is a dictionary is no array, to PDFium or here, so the walk down from /Fields reaches no widget; PDFium then adds the page's widget to the form as in forms-widget-outside-the-tree
@@ -43,6 +45,9 @@ ap-comb-maxlen-zero	text	a /MaxLen of 0, or one that reads as 0 or below it, mak
 ap-max-len	text@0	/MaxLen cuts only a comb field's text, as the maker draws the display text it's given (a value formatted for display may be longer than the value /MaxLen limits); PDFium cuts every text field's text at /MaxLen
 ap-box-under-its-border	paint	a solid border wider than half its box covers the box, as its stroke does; PDFium fills an even-odd ring whose inner rectangle, turned inside out, leaves a hole
 ap-inherited-two-levels	made@0	the field's type is inherited from its grandparent, as ISO 32000-2 has it inherited, and its widget is made; PDFium makes a terminal field only where /FT is the field's own or its parent's, as in forms-three-deep
+ap-merged-with-kids	made@0	a field's own dictionary that is a widget too is one of its widgets though it has /Kids, and its appearance is made for whoever asks (Widget::has_kids tells it, and a render by PDFium's rules asks for none); PDFium takes the field's kids alone for its widgets and makes none
+ap-merged-with-kids	made@2	as in annotation 0, its /Kids empty
+ap-merged-with-kids	made@3	as in annotation 0, its kid a field
 ap-mixed-kids	text@2	a named kid is a field of its own, drawn with its own /V (kid), whatever its siblings are; PDFium, where the first kid is a nameless widget, takes every kid that is a widget for its parent's and draws this one with the parent's /V (rev), though asked for its field it names the kid's own
 ap-value-kinds	clip@2	a text field's /V that is an array is no text (ISO 32000-2, §12.7.5.3: a text string or a text stream), so its /Tx is empty; PDFium draws the array's first element
 ap-value-kinds	text@2	a text field's /V that is an array is no text (ISO 32000-2, §12.7.5.3: a text string or a text stream), so nothing is drawn; PDFium draws the array's first element

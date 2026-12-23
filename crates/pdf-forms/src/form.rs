@@ -847,6 +847,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             dict,
             id,
             merged: false,
+            has_kids: false,
             // Its place among its field's widgets, known where it's kept.
             index: 0,
         }));
@@ -1024,6 +1025,19 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 type_from_widget(reader, &mut walk.fields[index], at)?;
                 field_type = walk.fields[index].field_type;
             }
+            // A field that is a widget too, though it has a `/Kids` array:
+            // one more of its widgets, after its kids', so none of theirs
+            // moves.
+            if dict.get("Subtype").and_then(Object::as_name) == Some(b"Widget") {
+                let field = &mut walk.fields[index];
+                field.widgets.push(Widget {
+                    dict,
+                    id,
+                    merged: true,
+                    has_kids: true,
+                    index: field.widgets.len(),
+                });
+            }
         }
         None => {
             if parent.is_none() && walk.fields[index].name.is_none() {
@@ -1041,6 +1055,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     dict,
                     id,
                     merged: true,
+                    has_kids: false,
                     index: 0,
                 });
             }
