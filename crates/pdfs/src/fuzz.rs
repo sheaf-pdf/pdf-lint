@@ -310,6 +310,17 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
     let ef = pdf.embedded_files().map_err(words);
     let mut ef_faults = Vec::new();
     assert_eq!(ef, pdf.embedded_files_with(&mut ef_faults).map_err(words));
+    let own = pdf.document_scripts().map_err(words);
+    let mut own_faults = Vec::new();
+    let again = pdf.document_scripts_with(&mut own_faults);
+    assert_eq!(own, again.map_err(words));
+    for own in own.iter().flatten().take(16) {
+        let mut budget = pdf.bounds().budget();
+        let text = own
+            .script
+            .text(pdf.reading(), pdf.rules(), &mut budget, &mut ());
+        let _ = text.map_err(|error| words(error.into()));
+    }
     let af = pdf.associated_files().map_err(words);
     let mut af_faults = Vec::new();
     assert_eq!(af, pdf.associated_files_with(&mut af_faults).map_err(words));

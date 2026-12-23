@@ -20,6 +20,7 @@ use pdf_semantics::labels::{self, PageLabels};
 use pdf_semantics::ocg::{self, OcProperties};
 use pdf_semantics::outlines::{self, OutlineItem};
 use pdf_semantics::pages::Pages;
+use pdf_semantics::script::{self, DocumentScript};
 use pdf_semantics::viewer::{self, CatalogView};
 use pdf_semantics::xmp::{self, Claims, Metadata};
 use pdf_semantics::{Fault, catalog};
@@ -303,6 +304,28 @@ pub fn embedded_files<S: ByteSource, K: Sink<Fault> + ?Sized>(
 ) -> Result<Vec<FileSpec>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
     Ok(files::embedded_files(reading, root, rules, budget, sink)?)
+}
+
+/// Finds the document's own scripts, which a viewer runs as it opens the file,
+/// in `reading`'s catalog's `/Names /JavaScript` name tree (ISO 32000-2,
+/// 12.6.4.17), its walk spending `budget`'s work
+/// ([`script::document`]). None is decoded, run or parsed.
+///
+/// # Errors
+///
+/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
+/// the catalog doesn't read for the reader's own reason, or
+/// [`Error::Semantics`] (pdf-semantics' [`Script`](pdf_semantics::Error::Script))
+/// past `budget`, or for an object of the tree that doesn't read for such a
+/// reason.
+pub fn document_scripts<'r, S: ByteSource, K: Sink<Fault> + ?Sized>(
+    reading: &'r Reading<S>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut K,
+) -> Result<Vec<DocumentScript<'r>>, Error> {
+    let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
+    Ok(script::document(reading, root, rules, budget, sink)?)
 }
 
 /// Reads catalog-level `/AF` Associated Files from `reading`'s catalog.

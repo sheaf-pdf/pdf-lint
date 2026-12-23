@@ -31,7 +31,8 @@
 //!   claims, bookmarks ([`Pdf::outlines`]), page labels ([`Pdf::page_labels`]),
 //!   embedded/associated files ([`Pdf::embedded_files`],
 //!   [`Pdf::associated_files`]), optional content ([`Pdf::optional_content`]),
-//!   viewer preferences ([`Pdf::catalog_view`]), the interactive form's field
+//!   viewer preferences ([`Pdf::catalog_view`]), the document's own scripts,
+//!   found and never run ([`Pdf::document_scripts`]), the interactive form's field
 //!   tree ([`Pdf::form`]), and linearization validity ([`Pdf::linearized`]).
 //! - **Create, edit, encrypt, and linearize** documents via [`Document::new`]
 //!   or [`Pdf::edit`]: draw pages with [`standard_font`] and [`pdf_gfx::Canvas`]

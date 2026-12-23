@@ -1170,6 +1170,66 @@ fn no_debug_holds_a_password_and_each_is_bounded() {
     }
 }
 
+/// The document's own scripts are found with no text decoded, a stream's read
+/// when it's asked for, a broken one gone without; past the call's budget the
+/// error is found by `Error::budget`. The catalog's own trigger beside them.
+#[test]
+fn a_documents_scripts_are_found_and_their_text_read_when_asked_for() {
+    use pdfs::pdf_semantics::Fault;
+    use pdfs::pdf_semantics::script::{self, Trigger};
+
+    let runs = |js: u32| dict! { "S" => Object::name("JavaScript"), "JS" => r(js) };
+    let names = vec![
+        Object::text("Init"),
+        Object::from(runs(11)),
+        Object::text("Lost"),
+        Object::from(runs(12)),
+    ];
+    let more = [
+        (10, Body::from(dict! { "Names" => names })),
+        (11, Body::stream(dict! {}, b"\xEF\xBB\xBFvar \xC3\xA9 = 1;")),
+        (
+            12,
+            Body::stream(
+                dict! { "Filter" => Object::name("FlateDecode") },
+                b"no zlib",
+            ),
+        ),
+    ];
+    let mut root = catalog();
+    root.set("Names", dict! { "JavaScript" => r(10) });
+    root.set("AA", dict! { "WS" => runs(11) });
+    let file = file_of("1.7", &[dict! {}], &more, root);
+
+    let mut options = Options::DEFAULT;
+    options.rules = Rules::Iso;
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let scripts = pdf.document_scripts().unwrap();
+    let found: Vec<_> = scripts.iter().map(|s| (s.name, s.script.id())).collect();
+    let id = |number| Some(ObjectId::new(number, 0));
+    assert_eq!(found, [(&b"Init"[..], id(11)), (b"Lost", id(12))]);
+
+    let mut told = Vec::new();
+    let mut text = |script: script::Script<'_>| {
+        let mut budget = pdf.bounds().budget();
+        script.text(pdf.reading(), pdf.rules(), &mut budget, &mut told)
+    };
+    assert_eq!(text(scripts[0].script), Ok(Some("var \u{E9} = 1;".into())));
+    assert_eq!(text(scripts[1].script), Ok(None));
+    let reading = pdf.reading();
+    let root = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
+    let root = root.unwrap().unwrap();
+    let saved =
+        script::triggered(reading, root, None, Trigger::WillSave, pdf.rules(), &mut ()).unwrap();
+    assert_eq!(saved, [scripts[0].script]);
+    assert!(matches!(told[..], [(_, Fault::Damaged { id })] if id == ObjectId::new(12, 0)));
+
+    options.bounds = Bounds::DEFAULT.with_work(1);
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let refused = pdf.document_scripts().unwrap_err();
+    assert!(refused.budget().is_some(), "{refused:?}");
+}
+
 /// The document's destinations and its open action that don't read are
 /// pdf-semantics' errors, as that crate gives them: a name tree's walk past
 /// the call's budget, which `Error::budget` finds, and an action chain past

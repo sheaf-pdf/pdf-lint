@@ -480,6 +480,51 @@ impl<S: ByteSource> Pdf<S> {
         file::embedded_files(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
+    /// Finds the document's own scripts, which a viewer runs as it opens the
+    /// file (`/Names /JavaScript`, [`file::document_scripts`]): each its name
+    /// and where it is, its text decoded when it's asked for
+    /// ([`Script::text`](pdf_semantics::script::Script::text)). A field's, an
+    /// annotation's or the catalog's are
+    /// [`script::triggered`](pdf_semantics::script::triggered)'s. No script is
+    /// run or parsed.
+    ///
+    /// ```
+    /// use pdfs::pdf_objects::Budget;
+    ///
+    /// let file = b"%PDF-1.7\n\
+    ///     1 0 obj\n<< /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>\nendobj\n\
+    ///     2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
+    ///     3 0 obj\n<< /Names [(Init) << /S /JavaScript /JS (var total = 0;) >>] >>\nendobj\n\
+    ///     trailer\n<< /Root 1 0 R >>\n";
+    /// let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    /// let scripts = pdf.document_scripts().unwrap();
+    /// assert_eq!(scripts[0].name, b"Init");
+    /// let mut budget = Budget::from_bounds(pdf.bounds());
+    /// let text = scripts[0].script.text(pdf.reading(), pdf.rules(), &mut budget, &mut ());
+    /// assert_eq!(text.unwrap().as_deref(), Some("var total = 0;"));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`file::document_scripts`] fails.
+    pub fn document_scripts(
+        &self,
+    ) -> Result<Vec<pdf_semantics::script::DocumentScript<'_>>, Error> {
+        self.document_scripts_with(&mut ())
+    }
+
+    /// [`Pdf::document_scripts`], reporting recoverable ISO 32000-2 departures to `sink`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pdf::document_scripts`] fails.
+    pub fn document_scripts_with<K: Sink<pdf_semantics::Fault> + ?Sized>(
+        &self,
+        sink: &mut K,
+    ) -> Result<Vec<pdf_semantics::script::DocumentScript<'_>>, Error> {
+        file::document_scripts(&self.reading, self.rules, &mut self.budget(), sink)
+    }
+
     /// Reads catalog-level `/AF` Associated Files ([`file::associated_files`]).
     ///
     /// # Errors
