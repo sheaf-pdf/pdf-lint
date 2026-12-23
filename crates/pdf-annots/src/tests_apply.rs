@@ -2,13 +2,14 @@
 //! and nothing put where one fails.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::ControlFlow;
 
-use pdf_content_streams::{Need, Res, ResKind, ResourceNeeds};
+use pdf_content_streams::{Balance, Concat, Need, Res, ResCx, ResKind, ResourceNeeds, operations};
 use pdf_gfx::{Matrix, Rect};
-use pdf_objects::limits::HOPS;
+use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::{ObjectStore, Overlay};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, dict};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, WithStreams, dict};
 
 use crate::{AnnotColor, BuiltAnnot, Cap, Error, FlattenPlan, SynthesizedAp, TextIcon};
 
@@ -305,7 +306,8 @@ fn a_flattening_binds_in_resources_of_the_page_s_own() {
     ]);
     let mut store = Overlay::new(&file, 9);
     let plan = plan_of(b"/Fm1 Do", &[(b"Fm1", 8)], vec![r(9)]);
-    plan.apply(&mut store, id(1), Rules::Iso).unwrap();
+    plan.apply(&mut store, id(1), Rules::Iso, Balance::default())
+        .unwrap();
     let page = dict_at(&store, 1);
     assert_eq!(
         page.get(b"Resources"),
@@ -330,7 +332,7 @@ fn a_flattening_binds_in_resources_of_the_page_s_own() {
     };
     let mut store = Overlay::new(&unreads, 9);
     plan_of(b"0 g", &[], vec![])
-        .apply(&mut store, id(1), Rules::Iso)
+        .apply(&mut store, id(1), Rules::Iso, Balance::default())
         .unwrap();
     let page = dict_at(&store, 1);
     assert!(!page.has(b"Resources") && !page.has(b"Annots"));
@@ -354,7 +356,7 @@ fn a_flattening_binds_in_resources_of_the_page_s_own() {
         };
         let mut store = Overlay::new(&unreads, 9);
         plan_of(b"/Fm1 Do", &[(b"Fm1", 8)], vec![])
-            .apply(&mut store, id(1), Rules::Iso)
+            .apply(&mut store, id(1), Rules::Iso, Balance::default())
             .unwrap();
         let resources = dict_at(&store, 1)
             .get(b"Resources")
@@ -400,7 +402,7 @@ fn a_flattening_wraps_the_content_as_written() {
         };
         let mut store = Overlay::new(&unreads, 9);
         plan_of(b"/Fm1 Do", &[], vec![])
-            .apply(&mut store, id(1), Rules::Iso)
+            .apply(&mut store, id(1), Rules::Iso, Balance::default())
             .unwrap();
         let page = dict_at(&store, 1).clone();
         let puts = store.into_puts();
@@ -446,10 +448,107 @@ fn a_flattening_wraps_the_content_as_written() {
     };
     let mut store = Overlay::new(&unreads, 9);
     plan_of(b"", &[], vec![])
-        .apply(&mut store, id(1), Rules::Iso)
+        .apply(&mut store, id(1), Rules::Iso, Balance::default())
         .unwrap();
     assert_eq!(store.puts().len(), 1);
     assert_eq!(dict_at(&store, 1).get(b"Contents"), Some(&r(2)));
+}
+
+/// A count of `net` `q`s less `Q`s, `min_prefix` the lowest it goes.
+fn count_of(net: i32, min_prefix: i32) -> Balance {
+    let mut count = Balance::default();
+    (count.net, count.min_prefix) = (net, min_prefix);
+    count
+}
+
+/// Where a plan's overlay is drawn after `content`, combined by the content's own count and as
+/// written on a page of it: the matrix each path the overlay draws is placed by, `None` where
+/// pdf-gfx refuses it.
+fn drawn_over(content: &[u8]) -> [Option<Matrix>; 2] {
+    let counted = |content: &[u8]| {
+        let mut count = Balance::default();
+        for op in operations(content, &ResCx::none(), Budget::default()) {
+            count.take(&op.unwrap());
+        }
+        count
+    };
+    let placed = |content: &[u8]| {
+        let mut last = None;
+        let file = BTreeMap::new();
+        pdf_gfx::interpret(
+            WithStreams::new(&file, |id: ObjectId, _| {
+                Err(Unreadable::new(id, Why::Damaged, "no stream"))
+            }),
+            &Concat::new(&[content]),
+            None,
+            &pdf_fonts::Fonts::default(),
+            pdf_gfx::Opts::default(),
+            &mut Budget::default(),
+            |event| {
+                if let pdf_gfx::Kind::Path(_) = event.kind {
+                    last = Some(event.state.ctm);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .ok()?;
+        last
+    };
+    let plan = plan_of(b"0 0 1 1 re f", &[], vec![]);
+    let combined = plan.combine_with_page(content, counted(content));
+
+    let file = BTreeMap::from([
+        at(1, page_of(dict! { "Contents" => r(2) })),
+        at(2, Stream::new(Dict::new(), content.to_vec())),
+    ]);
+    let mut store = Overlay::new(&file, 2);
+    plan.apply(&mut store, id(1), Rules::Iso, counted(content))
+        .unwrap();
+    let streams = dict_at(&store, 1).get(b"Contents").unwrap();
+    let written: Vec<_> = (streams.as_array().unwrap().iter())
+        .map(|stream| {
+            let stream = store.lookup(stream.as_reference().unwrap()).unwrap();
+            stream.unwrap().as_stream().unwrap().data.bytes().unwrap()
+        })
+        .collect();
+    let written = written.join(&b' ');
+    // The two hold the same `q`s, `Q`s and content.
+    assert_eq!(counted(&written), counted(&combined));
+    [placed(&combined), placed(&written)]
+}
+
+/// An overlay is drawn where its annotations are whatever the page's content saves and
+/// restores: `Q`s that restore what it didn't save, `q`s left open, and both, combined or
+/// applied. Past 128 `Q`s that restore nothing, 128 `q`s and every `Q` are written.
+#[test]
+fn an_overlay_is_isolated_from_content_out_of_balance() {
+    let mut deep = b"Q ".repeat(100);
+    deep.extend_from_slice(b"2 0 0 2 0 0 cm q q q 1 0 0 rg");
+    for content in [
+        &b"2 0 0 2 0 0 cm"[..],
+        b"Q 2 0 0 2 0 0 cm",
+        b"q 2 0 0 2 0 0 cm q",
+        b"q Q Q Q 2 0 0 2 0 0 cm q q 3 0 0 3 0 0 cm",
+        &deep,
+    ] {
+        assert_eq!(drawn_over(content), [Some(Matrix::IDENTITY); 2]);
+    }
+
+    // 200 `Q`s, then three `q`s left open: 201 `q`s would isolate it, and 128 are written; the
+    // `Q`s after are those of the 201, so none of the three is left open.
+    let plan = plan_of(b"0 g", &[], vec![]);
+    let mut past = b"Q ".repeat(200);
+    past.extend_from_slice(b"q q q");
+    let combined = plan.combine_with_page(&past, count_of(-197, -200));
+    let mut expected = b"q\n".repeat(128);
+    expected.extend_from_slice(&past);
+    expected.push(b'\n');
+    expected.extend(b"Q\n".repeat(4));
+    expected.extend_from_slice(b"0 g");
+    assert_eq!(combined, expected);
+    // Nothing set after them reaches the overlay but what's set at the depth they end at.
+    past.extend_from_slice(b" 2 0 0 2 0 0 cm");
+    assert_eq!(drawn_over(&past), [Some(Matrix::IDENTITY); 2]);
 }
 
 /// What a flattening reads is read by the triage: a `/Resources`, an `/XObject`, a `/Contents`
@@ -487,7 +586,9 @@ fn a_locked_resources_fails_the_flattening_and_changes_nothing() {
         };
         let mut store = Overlay::new(&unreads, 9);
         let plan = plan_of(b"/Fm1 Do", &[(b"Fm1", 8)], vec![]);
-        let err = plan.apply(&mut store, id(target), Rules::Iso).unwrap_err();
+        let err = plan
+            .apply(&mut store, id(target), Rules::Iso, Balance::default())
+            .unwrap_err();
         let Error::Unreadable(unreadable) = &err else {
             panic!("{err:?}")
         };
@@ -498,11 +599,11 @@ fn a_locked_resources_fails_the_flattening_and_changes_nothing() {
     // A plan that changes nothing writes nothing, but its target is a page all the same.
     let mut store = Overlay::new(&file, 9);
     FlattenPlan::default()
-        .apply(&mut store, id(1), Rules::Iso)
+        .apply(&mut store, id(1), Rules::Iso, Balance::default())
         .unwrap();
     assert!(store.puts().is_empty());
     let err = FlattenPlan::default()
-        .apply(&mut store, id(7), Rules::Iso)
+        .apply(&mut store, id(7), Rules::Iso, Balance::default())
         .unwrap_err();
     assert_eq!(err, Error::NoPage(id(7)));
 }
@@ -524,7 +625,9 @@ fn a_parent_chain_the_walk_fails_on_fails_the_flattening() {
     file.insert(id(1), page_of(dict! { "Parent" => r(2) }));
     let mut store = Overlay::searching(&file);
     let plan = || plan_of(b"/Fm1 Do", &[(b"Fm1", 8)], vec![]);
-    let err = plan().apply(&mut store, id(1), Rules::Iso).unwrap_err();
+    let err = plan()
+        .apply(&mut store, id(1), Rules::Iso, Balance::default())
+        .unwrap_err();
     assert_eq!(err, Error::Limit(Cap::PageDepth));
     assert!(store.puts().is_empty());
 
@@ -536,7 +639,9 @@ fn a_parent_chain_the_walk_fails_on_fails_the_flattening() {
         ),
     ]);
     let mut store = Overlay::new(&file, 2);
-    let err = plan().apply(&mut store, id(1), Rules::Pdfium).unwrap_err();
+    let err = plan()
+        .apply(&mut store, id(1), Rules::Pdfium, Balance::default())
+        .unwrap_err();
     assert!(matches!(err, Error::Semantics(_)), "{err:?}");
     assert!(store.puts().is_empty());
 }

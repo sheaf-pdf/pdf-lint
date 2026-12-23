@@ -6949,6 +6949,42 @@ fn balance_is_the_q_count() {
     assert_eq!(balance(&c, &ResCx::none(), LIM).unwrap(), b(-1, -1));
 }
 
+/// The `q`s and `Q`s a count gives to isolate its content: wrapped in them,
+/// content balances, never restores past the first, and leaves nothing
+/// saved; and so for the counts at the ends of their range.
+#[test]
+fn a_balance_says_what_isolates_its_content() {
+    let of = |s: &[u8]| balance(&Concat::new(&[s]), &ResCx::none(), LIM).unwrap();
+    for (content, isolation) in [
+        (&b""[..], (1, 1)),
+        (b"q 1 g Q", (1, 1)),
+        (b"q q Q", (1, 2)),
+        (b"Q", (2, 1)),
+        (b"Q q", (2, 2)),
+        (b"Q Q Q q q", (4, 3)),
+        (b"q Q Q q q q", (2, 4)),
+    ] {
+        assert_eq!(of(content).isolation(), isolation, "{content:?}");
+        let (open, close) = isolation;
+        let mut wrapped = b"q ".repeat(open as usize);
+        wrapped.extend_from_slice(content);
+        // Down to the first `q` and no further, before the last `Q`.
+        wrapped.extend(b" Q".repeat(close as usize - 1));
+        let mut inside = of(&wrapped);
+        assert_eq!((inside.net, inside.min_prefix), (1, 0), "{content:?}");
+        wrapped.extend_from_slice(b" Q");
+        inside = of(&wrapped);
+        assert_eq!((inside.net, inside.min_prefix), (0, 0), "{content:?}");
+    }
+    let of = |net, min_prefix| Balance { net, min_prefix }.isolation();
+    assert_eq!(of(i32::MAX, 0), (1, 1 << 31));
+    assert_eq!(of(i32::MIN, i32::MIN), ((1 << 31) + 1, 1));
+    assert_eq!(of(i32::MAX, i32::MIN), ((1 << 31) + 1, 1 << 32));
+    // No count has these.
+    assert_eq!(of(-3, 0), (4, 1));
+    assert_eq!(of(0, 5), (1, 1));
+}
+
 #[test]
 fn names_used_are_by_category() {
     let s: &[u8] = b"/GS0 gs /F1 9 Tf /CS0 cs /DeviceRGB CS /P0 scn 0.5 /P1 SCN /Im1 Do \

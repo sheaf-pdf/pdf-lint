@@ -1037,7 +1037,8 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         xo_dict.set(name.clone(), *id);
     }
     let res_obj = Object::from(dict! { "XObject" => xo_dict });
-    let combined = disp_plan.combine_with_page(b"10 0 0 10 0 0 cm");
+    let balanced = pdf_content_streams::Balance::default();
+    let combined = disp_plan.combine_with_page(b"10 0 0 10 0 0 cm", balanced);
 
     let streams = WithStreams::new(objects, |id: ObjectId, _limit: usize| {
         let s = (objects.resolve(id).ok().flatten())
@@ -1875,7 +1876,11 @@ fn flattening_keeps_redaction_marks_unless_asked() {
     assert!(p.xobject_bindings.is_empty());
     assert!(p.removed_ids.is_empty());
     assert_eq!(p.kept_annots, ids(&[redact, second]));
-    assert_eq!(p.combine_with_page(b"0 0 1 1 re f"), b"0 0 1 1 re f");
+    let balanced = pdf_content_streams::Balance::default();
+    assert_eq!(
+        p.combine_with_page(b"0 0 1 1 re f", balanced),
+        b"0 0 1 1 re f"
+    );
     let p = plan_flatten(
         &store.objects,
         &marks,

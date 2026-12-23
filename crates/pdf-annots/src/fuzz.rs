@@ -49,7 +49,8 @@
 //!     `BuiltAnnot::apply`) is written as it says: the page's `/Annots` are
 //!     the annotations the plan keeps, or none, or end with the one built;
 //!     each binding is in the page's `/Resources /XObject`; the overlay is
-//!     drawn after the content, in `q` and `Q`, or alone, in streams of its
+//!     drawn after the content, in the `q`s and `Q`s its count gives, 128 `q`s
+//!     at most, or alone, in streams of its
 //!     own; the built annotation's appearances are streams of their own; and
 //!     nothing is put but the page and objects at numbers the file holds none
 //!     at. A plan that changes nothing writes nothing, and an apply that fails
@@ -57,6 +58,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use pdf_content_streams::Balance;
 use pdf_gfx::{FormHeader, Rect};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
@@ -254,8 +256,10 @@ pub fn check(data: &[u8]) {
                     &mut bounds.budget(),
                 ) {
                     let _ = format!("{plan:?}");
-                    let (store, page) = with_page(&map, &page_dict);
-                    flattened_as_planned(store, page, &plan, rules);
+                    for content in counts() {
+                        let (store, page) = with_page(&map, &page_dict);
+                        flattened_as_planned(store, page, &plan, rules, content);
+                    }
                     // With redaction marks flattened too (a mark's own
                     // appearance may fail to read), nothing that was drawn
                     // or removed without them is kept back.
@@ -320,12 +324,23 @@ fn puts_are_new<'o, R: Resolve<'o>>(store: &Overlay<'o, R>, page: ObjectId) {
     }
 }
 
+/// Counts of a page's `q`s and `Q`s: none, one that leaves `q`s open, one
+/// whose `Q`s restore states it didn't save, and one that does both, past the
+/// `q`s written.
+fn counts() -> [Balance; 4] {
+    [(0, 0), (2, 0), (-1, -3), (5, -200)].map(|(net, min_prefix)| {
+        let mut content = Balance::default();
+        (content.net, content.min_prefix) = (net, min_prefix);
+        content
+    })
+}
+
 /// `plan` written as it says ([`FlattenPlan::apply`]) onto the page whose
 /// dictionary is object `page` of `store`, by `rules`: the page's `/Annots`
 /// are the annotations it keeps, or none where it keeps none; each binding is
 /// in the page's `/Resources /XObject`; the overlay is drawn after the
-/// content, wrapped in streams of `q` and of `Q`, or alone, each a stream of
-/// its own; and nothing is put but the page and objects at numbers the file
+/// content, wrapped in streams of the `q`s and of the `Q`s `content`, its
+/// count, gives, or alone, each a stream of its own; and nothing is put but the page and objects at numbers the file
 /// holds none at. A plan that changes nothing writes nothing, and one that
 /// fails changes nothing.
 fn flattened_as_planned<'o, R: Resolve<'o>>(
@@ -333,9 +348,10 @@ fn flattened_as_planned<'o, R: Resolve<'o>>(
     page: ObjectId,
     plan: &FlattenPlan,
     rules: Rules,
+    content: Balance,
 ) {
     let before = store.puts().clone();
-    let applied = plan.apply(&mut store, page, rules);
+    let applied = plan.apply(&mut store, page, rules, content);
     if applied.is_err() || !plan.changed() {
         assert_eq!(store.puts(), &before);
         return;
@@ -371,12 +387,15 @@ fn flattened_as_planned<'o, R: Resolve<'o>>(
             new.then(|| puts.get(&id)?.as_stream()?.data.bytes())
                 .flatten()
         };
-        let mut pop = b"\nQ\n".to_vec();
+        let (open, close) = content.isolation();
+        let push = b"q\n".repeat(open.min(128) as usize);
+        let mut pop = b"\n".to_vec();
+        pop.extend(b"Q\n".repeat(close as usize));
         pop.extend_from_slice(&plan.overlay_content);
         let contents = dict.get(b"Contents");
         match contents.and_then(Object::as_array) {
             Some(array) => {
-                assert_eq!(array.first().and_then(new), Some(&b"q\n"[..]));
+                assert_eq!(array.first().and_then(new), Some(&push[..]));
                 assert_eq!(array.last().and_then(new), Some(&pop[..]));
             }
             None => assert_eq!(contents.and_then(new), Some(&plan.overlay_content[..])),
@@ -584,7 +603,10 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
             // Written into an overlay of the file on the page it was made of,
             // new numbers the first the file holds none at.
             if let (Ok(plan), Some(id)) = (plan, page.id) {
-                flattened_as_planned(Overlay::searching(objects), id, &plan, Rules::Pdfium);
+                for content in counts() {
+                    let store = Overlay::searching(objects);
+                    flattened_as_planned(store, id, &plan, Rules::Pdfium, content);
+                }
             }
         }
         if let Ok(annots) = p1 {

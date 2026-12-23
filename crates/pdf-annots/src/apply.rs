@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use pdf_content_streams::Res;
+use pdf_content_streams::{Balance, Res};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::{self, ObjectStore, Stored};
 use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, access};
@@ -29,7 +29,7 @@ use pdf_semantics::pages::{self, Inheritable};
 
 use crate::build::{AnnotMut, BuiltAnnot};
 use crate::error::Error;
-use crate::flatten::FlattenPlan;
+use crate::flatten::{FlattenPlan, isolating};
 use crate::synth::SynthesizedAp;
 
 impl SynthesizedAp {
@@ -194,9 +194,16 @@ impl FlattenPlan {
     /// Writes the flattening onto the page whose dictionary is object `page`
     /// in `store`, the page the plan was made of: each appearance's binding
     /// put in the page's `/Resources /XObject`, the page's content wrapped in
-    /// `q` and `Q` with the overlay drawn after it, and `/Annots` the
+    /// `q`s and `Q`s with the overlay drawn after it, and `/Annots` the
     /// annotations kept, or none where none is. A plan that changes nothing
     /// writes nothing.
+    ///
+    /// `content` is the count of the page's `q`s and `Q`s as its content
+    /// stands (pdf-content-streams' [`balance`](fn@pdf_content_streams::balance)
+    /// of its streams joined), which a store, decoding nothing, can't take:
+    /// it says how many `q`s and `Q`s isolate the overlay from what the page
+    /// leaves set ([`Balance::isolation`]). For content that balances, or a
+    /// plan that draws nothing, it's [`Balance::default`].
     ///
     /// The plan is borrowed, as its caller may give it back (pdfs'
     /// `flatten_page` does, for what it says of the page), and what's put of
@@ -213,10 +220,12 @@ impl FlattenPlan {
     ///   there's none, or none that's a dictionary, or one the file damaged,
     ///   or a loop of references. It's read and written only where there are
     ///   bindings.
-    /// - `/Contents` is made an array: a stream of `q`, the content it had as
+    /// - `/Contents` is made an array: a stream of `q`s, one for content that
+    ///   balances and 128 at most (as [`combine_with_page`](Self::combine_with_page)
+    ///   says), the content it had as
     ///   written (the elements of the array it is or names, each as written,
     ///   or the stream it is or names, a reference staying one; nothing is
-    ///   decoded), and a stream of `Q` and the overlay. Where it had none, or
+    ///   decoded), and a stream of the `Q`s and the overlay. Where it had none, or
     ///   none that's a stream or an array, or one the file damaged, it's the
     ///   overlay's stream alone. Each new stream is an object of its own, put
     ///   in that order, uncompressed.
@@ -240,6 +249,7 @@ impl FlattenPlan {
         store: &mut S,
         page: ObjectId,
         rules: Rules,
+        content: Balance,
     ) -> Result<(), Error> {
         let (mut object, resources, contents) = {
             let (object, dict) = page_dict(&*store, page)?;
@@ -274,9 +284,11 @@ impl FlattenPlan {
             if existing.is_empty() {
                 return Object::from(stream(self.overlay_content.clone()));
             }
-            let push = stream(b"q\n".to_vec());
-            let mut pop = Vec::with_capacity(self.overlay_content.len() + 3);
-            pop.extend_from_slice(b"\nQ\n");
+            let (open, close) = isolating(content);
+            let push = stream(open);
+            let mut pop = Vec::with_capacity(1 + close.len() + self.overlay_content.len());
+            pop.push(b'\n');
+            pop.extend_from_slice(&close);
             pop.extend_from_slice(&self.overlay_content);
             let pop = stream(pop);
             let mut array = Vec::with_capacity(existing.len() + 2);

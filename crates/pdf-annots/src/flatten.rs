@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use pdf_content_streams::{Res, ResBody, ResKind, Reserved};
+use pdf_content_streams::{Balance, Res, ResBody, ResKind, Reserved};
 use pdf_gfx::Canvas;
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
@@ -118,6 +118,22 @@ impl Default for FlattenOpts {
     }
 }
 
+/// The most `q`s written before a page's content to isolate it: pdf-gfx
+/// refuses a stream that saves more than [`STATES`](pdf_gfx::STATES) states,
+/// so a page's own `q`s are left as much room again.
+const OPENING: u64 = 128;
+
+/// The `q`s before a page's content and the `Q`s after it that isolate it, a
+/// line each, `content` its count ([`Balance::isolation`]). At most
+/// [`OPENING`] `q`s, but every `Q`: counted from the `q`s written they'd fall
+/// short where the content saves states after `Q`s that restored nothing,
+/// and one too many restores nothing.
+pub(crate) fn isolating(content: Balance) -> (Vec<u8>, Vec<u8>) {
+    let (open, close) = content.isolation();
+    let lines = |line: &[u8], count: u64| line.repeat(usize::try_from(count).unwrap_or(usize::MAX));
+    (lines(b"q\n", open.min(OPENING)), lines(b"Q\n", close))
+}
+
 /// Result of planning annotation flattening for a single page.
 ///
 /// Its `Debug` implementation reports byte lengths and counts rather than raw
@@ -129,10 +145,10 @@ pub struct FlattenPlan {
     /// XObject in `/Annots` order (`q <matrix> cm /<Name> Do Q` per drawn
     /// appearance).
     ///
-    /// To preserve graphics-state isolation when appending after an existing
-    /// page stream, wrap the original page stream in `q\n...\nQ\n` (or use
-    /// [`Self::combine_with_page`], or write the plan with
-    /// [`Self::apply`], which wraps it so).
+    /// Drawn after an existing page stream, it's isolated from that stream's
+    /// graphics state by as many `q`s before the stream and `Q`s after it as
+    /// the stream's own leave needed ([`Balance::isolation`]), as
+    /// [`Self::combine_with_page`] and [`Self::apply`] write them.
     pub overlay_content: Vec<u8>,
     /// Collision-free `(xobject_name, form_stream_id)` bindings to add to the
     /// page's `/Resources/XObject` dictionary.
@@ -171,24 +187,31 @@ impl FlattenPlan {
     }
 
     /// Combines `existing_page_content` with `self.overlay_content`, isolating
-    /// `existing_page_content` inside `q\n...\nQ\n` so an unclosed CTM or color
-    /// on the page cannot distort flattened annotations.
+    /// `existing_page_content` between as many `q`s and `Q`s as its own leave
+    /// needed, `balance` their count (pdf-content-streams'
+    /// [`balance`](fn@pdf_content_streams::balance)), so neither a CTM or
+    /// color it leaves set, a `q` it leaves open, nor a `Q` that restores a
+    /// state it didn't save can distort flattened annotations. Content that
+    /// balances, [`Balance::default`], is wrapped in one of each.
+    ///
+    /// At most 128 `q`s are written, half what pdf-gfx reads of a stream
+    /// ([`STATES`](pdf_gfx::STATES)): what a page sets after more `Q`s than
+    /// that restore nothing isn't kept from the overlay.
     #[must_use]
-    pub fn combine_with_page(&self, existing_page_content: &[u8]) -> Vec<u8> {
+    pub fn combine_with_page(&self, existing_page_content: &[u8], balance: Balance) -> Vec<u8> {
         if self.overlay_content.is_empty() {
             return existing_page_content.to_vec();
         }
         if existing_page_content.is_empty() {
             return self.overlay_content.clone();
         }
-        let mut out =
-            Vec::with_capacity(existing_page_content.len() + self.overlay_content.len() + 6);
-        out.extend_from_slice(b"q\n");
+        let (mut out, close) = isolating(balance);
+        out.reserve(existing_page_content.len() + 1 + close.len() + self.overlay_content.len());
         out.extend_from_slice(existing_page_content);
         if !existing_page_content.ends_with(b"\n") {
             out.push(b'\n');
         }
-        out.extend_from_slice(b"Q\n");
+        out.extend_from_slice(&close);
         out.extend_from_slice(&self.overlay_content);
         out
     }

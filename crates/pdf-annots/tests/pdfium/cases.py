@@ -270,6 +270,22 @@ def cases():
         kind="annots-flatten-print",
     )
 
+    #    ... and over content whose `Q`s restore states it didn't save, which one `q` before it
+    #    doesn't isolate, that leaves `q`s open, and both.
+    for shape, content in (
+        ("unmatched-restores", b"Q Q 2 0 0 2 0 0 cm 0 0 10 10 re f"),
+        ("open-saves", b"q 2 0 0 2 0 0 cm q 3 0 0 3 0 0 cm 0 0 10 10 re f"),
+        ("both", b"Q q 2 0 0 2 0 0 cm Q Q 3 0 0 3 0 0 cm q q 0 0 10 10 re f"),
+    ):
+        add(
+            "flatten-display-content-" + shape,
+            annots=b"[<< /Subtype /Stamp /Rect [100 200 180 240] /F 4 /AP << /N 11 0 R >> >>]",
+            extra_objs={10: stream_obj(b"<<", content), 11: flatten_objs[11]},
+            page_extra=b"/Contents 10 0 R",
+            page_count=1,
+            kind="annots-flatten-display",
+        )
+
     # 10. A redaction mark flattened by `FPDFPage_Flatten`: a `/Redact` with an `/AP /N` beside
     #     a `/Square`, both printed and shown, over page content the mark covers
     add(

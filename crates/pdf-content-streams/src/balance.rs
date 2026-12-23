@@ -60,6 +60,35 @@ impl Balance {
             _ => {}
         }
     }
+
+    /// How many `q`s before the content counted, and how many `Q`s after
+    /// it, leave nothing of its graphics state to what's drawn next (ISO
+    /// 32000-2, 8.4.2): one `q` and as many more as its `Q`s restore states
+    /// it didn't save, so none of them reaches past the first; and a `Q` for
+    /// each of those and for each state it leaves saved. `(1, 1)` for
+    /// content that balances.
+    ///
+    /// ```
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{Balance, ResCx, operations};
+    ///
+    /// // A `Q` with nothing saved, a matrix, and a `q` left open.
+    /// let content = b"Q 2 0 0 2 0 0 cm q";
+    /// let mut counted = Balance::default();
+    /// for op in operations(content, &ResCx::none(), Budget::default()) {
+    ///     counted.take(&op.unwrap());
+    /// }
+    /// let (open, close) = counted.isolation();
+    /// assert_eq!((open, close), (2, 2));
+    /// ```
+    #[must_use]
+    pub fn isolation(&self) -> (u64, u64) {
+        // `net` is never below `min_prefix` in a count, but both are public.
+        let lowest = i64::from(self.min_prefix.min(self.net).min(0));
+        let open = 1 - lowest;
+        let close = open + i64::from(self.net);
+        (open.unsigned_abs(), close.unsigned_abs())
+    }
 }
 
 /// How `content`'s `q`s and `Q`s balance, its operations read with `res`,
