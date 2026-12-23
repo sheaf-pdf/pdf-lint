@@ -60,3 +60,12 @@ resources-through-two-references-and-a-stream	gfx	resources-through-two-referenc
 images-header-reals-references-and-chains	gfx	images-header-reals-references-and-chains.pdf
 extgstate-entries-as-pdfium-reads-them	gfx	extgstate-entries-as-pdfium-reads-them.pdf
 contents-element-hidden-by-a-filter	gfx	contents-element-hidden-by-a-filter.pdf
+form-flate-no-header	gfx	form-flate-no-header.pdf
+form-flate-empty	gfx	form-flate-empty.pdf
+form-flate-cut-short	gfx	form-flate-cut-short.pdf
+form-flate-corrupt-block	gfx	form-flate-corrupt-block.pdf
+form-ascii85-invalid	gfx	form-ascii85-invalid.pdf
+form-lzw-invalid	gfx	form-lzw-invalid.pdf
+form-unknown-filter	gfx	form-unknown-filter.pdf
+form-jbig2-filter	gfx	form-jbig2-filter.pdf
+form-dct-filter	gfx	form-dct-filter.pdf

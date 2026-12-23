@@ -49,7 +49,9 @@ pub struct EncodedPage {
     pub content: Vec<u8>,
     /// Re-encoded content bytes of each distinct Form XObject entered on the
     /// page, in the order first drawn. Form XObjects that were only ever
-    /// refused are omitted.
+    /// refused are omitted, one whose stream the file broke
+    /// ([`Refused::Unread`](crate::Refused::Unread)) among them: its `Do` is
+    /// written as it was, and its stream is the caller's to leave as it is.
     pub forms: Vec<(ObjectId, Vec<u8>)>,
 }
 

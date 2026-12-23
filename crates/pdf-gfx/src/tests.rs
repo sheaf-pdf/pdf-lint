@@ -3646,6 +3646,180 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
     assert!(summary.segments >= 2);
 }
 
+/// A form whose stream the file broke, its data damaged or through a filter
+/// the reader doesn't take, isn't entered, and the page goes on past it: each
+/// `Do` of it, on the page or in another form, is refused and told why, though
+/// its stream is asked for once and what its decode wrote is charged once.
+/// With no sink the events and the summary are the same. Any other reason
+/// fails the call, past the budget's `stream_bytes` naming the form.
+#[test]
+fn a_form_the_file_broke_is_gone_without_and_told_at_each_do() {
+    let mut store = Store::default();
+    let form = || dict! { "Subtype" => Object::name("Form") };
+    let broken = store.put_stream(form(), b"BT /F1 9 Tf 3 Tr (ghost) Tj ET".to_vec());
+    let mut outer = form();
+    outer.set(
+        "Resources",
+        dict! { "XObject" => dict! { "X" => Object::from(broken) } },
+    );
+    let outer = store.put_stream(outer, b"/X Do 0 0 3 3 re f".to_vec());
+    let resources = Object::from(dict! {
+        "XObject" => dict! { "X" => broken, "O" => outer },
+        "Font" => dict! { "F1" => Std14::Helvetica.dict() },
+    });
+    let page: &[u8] = b"0 0 1 1 re f /X Do 0 0 2 2 re f /O Do /X Do BT /F1 9 Tf (past) Tj ET";
+    let content = Concat::new(&[page]);
+    let fonts = Fonts::default();
+    let asked = std::cell::Cell::new(0);
+    let failing = |why: Why| {
+        let (store, asked) = (&store, &asked);
+        move |id: ObjectId, _: usize| {
+            if id == broken {
+                asked.set(asked.get() + 1);
+                let spent = 1000 * WORK_BYTES as usize;
+                return Err(Unreadable::new(id, why, "it's broken").with_spent(spent));
+            }
+            Ok(store.streams[&id].clone())
+        }
+    };
+    let told = |sink: &mut Vec<_>, why: Why, wants: bool, budget: &mut Budget| {
+        let mut events = Vec::new();
+        let visit = |ev: crate::Event<'_>| {
+            match ev.kind {
+                Kind::Path(path) => events.push(format!("{:?}", path.bounds)),
+                Kind::Text(_) => events.push("text".to_string()),
+                Kind::FormBegin(form) => events.push(format!("in {}", form.form)),
+                Kind::FormRefused { form, why } => events.push(format!("{form} {why:?}")),
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        };
+        let streams = WithStreams::new(&store.objects, failing(why));
+        let (resources, opts) = (Some(&resources), Opts::default());
+        let summary = match wants {
+            true => interpret_with(
+                streams, &content, resources, &fonts, opts, budget, sink, visit,
+            ),
+            false => interpret(streams, &content, resources, &fonts, opts, budget, visit),
+        };
+        summary.map(|summary| (summary, events))
+    };
+    let square = |side: f32| format!("{:?}", Rect::new(0.0, 0.0, side, side));
+    let gone = format!("{broken} Unread");
+    for why in [Why::Damaged, Why::Filter] {
+        asked.set(0);
+        let mut faults = Vec::new();
+        let mut budget = Budget::default();
+        let (summary, events) = told(&mut faults, why, true, &mut budget).unwrap();
+        assert_eq!(
+            events,
+            [
+                square(1.0),
+                gone.clone(),
+                square(2.0),
+                format!("in {outer}"),
+                gone.clone(),
+                square(3.0),
+                gone.clone(),
+                "text".to_string(),
+            ]
+        );
+        assert_eq!((summary.refused, summary.uses, asked.get()), (3, 1, 1));
+        assert!((1000..2000).contains(&budget.work_used()), "{budget:?}");
+        let fault = Fault::FormUnread {
+            form: broken,
+            why: Unreadable::new(broken, why, "it's broken"),
+        };
+        assert_eq!(
+            fault.to_string(),
+            format!("form XObject {broken} isn't drawn: it's broken")
+        );
+        let places: Vec<_> = faults.iter().map(|(place, _)| place.object).collect();
+        assert_eq!(places, [None, Some(outer), None]);
+        assert!(faults.iter().all(|(_, told)| *told == fault), "{faults:?}");
+
+        let mut quiet = Budget::default();
+        let unsaid = told(&mut faults, why, false, &mut quiet).unwrap();
+        assert_eq!(unsaid, (summary, events));
+        assert_eq!(quiet.work_used(), budget.work_used());
+    }
+    let run = |why| told(&mut Vec::new(), why, true, &mut Budget::default()).unwrap_err();
+    assert!(matches!(run(Why::Limit), Error::FormStream { form, source }
+            if form == broken && source.why == Why::Limit));
+    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
+        assert!(matches!(run(why), Error::Unreadable(unread) if unread.why == why));
+    }
+}
+
+/// A page past a form the file broke is written, stripped and read for its
+/// text: the form's `Do` is kept, and the form itself is left out of what's
+/// written and of what's counted.
+#[test]
+fn a_page_is_written_and_read_past_a_form_the_file_broke() {
+    let mut store = Store::default();
+    let form = dict! { "Subtype" => Object::name("Form") };
+    let broken = store.put_stream(form.clone(), Vec::new());
+    let whole = store.put_stream(form, b"BT /F1 9 Tf 3 Tr 5 5 Td (under) Tj ET".to_vec());
+    store.streams.remove(&broken);
+    let resources = Object::from(dict! {
+        "XObject" => dict! { "X" => broken, "W" => whole },
+        "Font" => dict! { "F1" => Std14::Helvetica.dict() },
+    });
+    let content = Concat::new(&[
+        b"q BT /F1 9 Tf 3 Tr 5 50 Td (hid) Tj ET /X Do Q /W Do BT /F1 9 Tf 5 90 Td (seen) Tj ET",
+    ]);
+    let fonts = Fonts::default();
+    let encoded = encode(
+        store.as_streams(),
+        &content,
+        Some(&resources),
+        &fonts,
+        &mut Budget::default(),
+    )
+    .unwrap();
+    let written = String::from_utf8(encoded.content).unwrap();
+    assert_eq!(written.matches("/X Do").count(), 1, "{written}");
+    let forms: Vec<_> = encoded.forms.iter().map(|(id, _)| *id).collect();
+    assert_eq!(forms, [whole]);
+
+    let stripped = crate::strip_invisible_text(
+        store.as_streams(),
+        &content,
+        Some(&resources),
+        &fonts,
+        &crate::StripOpts::invisible_text(),
+        &mut Budget::default(),
+    )
+    .unwrap();
+    assert_eq!(stripped.removed_runs, 2);
+    let forms: Vec<_> = stripped.forms.iter().map(|(id, _)| *id).collect();
+    assert_eq!(forms, [whole]);
+    let Some(crate::StrippedStreams::Combined(page)) = &stripped.page else {
+        panic!("{stripped:?}");
+    };
+    let page = String::from_utf8_lossy(page);
+    assert!(page.contains("/X Do") && !page.contains("hid"), "{page}");
+
+    #[cfg(feature = "text-layout")]
+    {
+        let mut faults = Vec::new();
+        let text = crate::TextPage::extract_with(
+            store.as_streams(),
+            &content,
+            Some(&resources),
+            &fonts,
+            crate::TextPageOpts::default(),
+            &mut Budget::default(),
+            &mut faults,
+        )
+        .unwrap()
+        .text()
+        .to_string();
+        assert!(text.contains("seen"), "{text}");
+        assert!(matches!(&faults[..], [(_, Fault::FormUnread { form, .. })] if *form == broken));
+    }
+}
+
 /// An error with a cause says where, and gives the cause as its `source()`, so that what
 /// writes an error with its sources says each once; one that's only what it holds is that,
 /// its words and its `source()`.

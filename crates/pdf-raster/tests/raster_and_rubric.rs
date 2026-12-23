@@ -4030,6 +4030,96 @@ fn stream_data_that_doesnt_read_is_gone_without_only_where_the_file_broke_it() {
     }
 }
 
+/// A form a `Do` draws whose stream the file broke, damaged or through a
+/// filter the reader doesn't take, is gone without: the page is drawn around
+/// it, the interpreter's fault told, and the render marked approximated
+/// whatever the sink; but not where the form is drawn in hidden optional
+/// content, where nothing would have shown. Past the budget's `stream_bytes`,
+/// or for any other reason, it fails the render.
+#[test]
+fn a_page_is_drawn_past_a_form_the_file_broke() {
+    use pdf_raster::pdf_gfx;
+
+    let bad = ObjectId::new(6, 0);
+    let page = |content: &[u8]| {
+        let form = Stream::new(
+            dict! { "Subtype" => Object::name("Form") },
+            b"0 1 0 rg 0 0 8 8 re f".to_vec(),
+        );
+        page_of(
+            content,
+            dict! { "Resources" => dict! {
+                "XObject" => dict! { "Fm0" => Object::reference(6) },
+                "Properties" => dict! { "OC0" => Object::reference(7) },
+            } },
+            dict! { "OCProperties" => dict! {
+                "OCGs" => vec![Object::reference(7)],
+                "D" => dict! { "OFF" => vec![Object::reference(7)] },
+            } },
+            vec![
+                (6, Object::from(form)),
+                (
+                    7,
+                    Object::from(
+                        dict! { "Type" => Object::name("OCG"), "Name" => Object::bytes(&b"o"[..]) },
+                    ),
+                ),
+            ],
+        )
+    };
+    let shown = page(b"1 0 0 rg 0 0 8 8 re f /Fm0 Do");
+    let hidden = page(b"1 0 0 rg 0 0 8 8 re f /OC /OC0 BDC /Fm0 Do EMC");
+    for why in EVERY_WHY {
+        let told = |drawn: &Told| match &drawn[..] {
+            [(_, pdf_raster::Fault::Gfx(pdf_gfx::Fault::FormUnread { form, why }))] => {
+                (*form, why.why)
+            }
+            other => panic!("{why:?}: {other:?}"),
+        };
+        if matches!(why, Why::Damaged | Why::Filter) {
+            let (middle, approximated, faults) = middle_of(&shown, None, Some((bad, why)));
+            assert_eq!((middle, approximated), (RED, true));
+            assert_eq!(told(&faults), (bad, why));
+            let (middle, approximated, faults) = middle_of(&hidden, None, Some((bad, why)));
+            assert_eq!((middle, approximated), (RED, false));
+            assert_eq!(told(&faults), (bad, why));
+
+            // With no sink.
+            let store = Failing {
+                objects: &shown,
+                object: None,
+                data: Some((bad, why)),
+            };
+            let catalog = shown[&ObjectId::new(1, 0)].as_dict().unwrap();
+            let tbl = pages(store, catalog, Rules::Iso, &mut ()).unwrap();
+            let (pix, summary) = render_page(
+                store,
+                Some(catalog),
+                tbl.get(0).unwrap(),
+                &RenderCache::new(),
+                None,
+                &RenderOpts::page_width(16),
+                &mut Budget::default(),
+            )
+            .unwrap();
+            assert_eq!(pix.pixel_rgba8(8, 8), Some(RED));
+            assert!(summary.approximated);
+            assert_eq!(summary.gfx.refused, 1);
+            continue;
+        }
+        let error = render_failing(&shown, None, Some((bad, why)))
+            .0
+            .unwrap_err();
+        let unread = match &error {
+            Error::Gfx(pdf_gfx::Error::FormStream { source, .. }) if why == Why::Limit => source,
+            Error::Gfx(pdf_gfx::Error::Unreadable(unread)) => unread,
+            other => panic!("{why:?}: {other:?}"),
+        };
+        assert_eq!((unread.id, unread.why), (bad, why));
+    }
+    assert_eq!(middle_of(&shown, None, None).0, [0, 255, 0, 255]);
+}
+
 /// Objects held in memory, all read as they are but `object`, read as it is the first `after`
 /// times it's asked for and damaged from then on: so a site the render reaches after another
 /// reader has read the same object is the first to find it damaged, whichever it is.

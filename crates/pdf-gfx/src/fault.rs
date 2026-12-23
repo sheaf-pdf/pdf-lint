@@ -4,8 +4,8 @@
 use std::fmt;
 
 use pdf_content_streams::{FORM_DEPTH, Operator};
-use pdf_objects::ObjectId;
 use pdf_objects::fault::quote;
+use pdf_objects::{ObjectId, Unreadable};
 
 /// A recoverable ISO 32000-2 departure observed while interpreting a content
 /// stream with [`interpret_with`](crate::interpret_with), or reading a default
@@ -46,6 +46,16 @@ pub enum Fault {
     FormDepth {
         /// Object ID of the Form XObject not entered.
         form: ObjectId,
+    },
+    /// A Form XObject (`Do`) whose stream the file broke, its data damaged or
+    /// through a filter the reader doesn't take
+    /// ([`Unreadable::goes_without`]), wasn't drawn: told at each `Do` of it.
+    #[error("form XObject {form} isn't drawn: {why}")]
+    FormUnread {
+        /// Object ID of the Form XObject not entered.
+        form: ObjectId,
+        /// Why its stream doesn't read.
+        why: Unreadable,
     },
     /// An operator referenced a resource name absent from the effective
     /// `/Resources` dictionary (`Font`, `ExtGState`, `XObject`, `Shading`,
@@ -106,6 +116,11 @@ impl fmt::Debug for Fault {
                 .finish(),
             Fault::FormCycle { form } => f.debug_struct("FormCycle").field("form", form).finish(),
             Fault::FormDepth { form } => f.debug_struct("FormDepth").field("form", form).finish(),
+            Fault::FormUnread { form, why } => f
+                .debug_struct("FormUnread")
+                .field("form", form)
+                .field("why", why)
+                .finish(),
             Fault::MissingResource { category, name } => f
                 .debug_struct("MissingResource")
                 .field("category", category)

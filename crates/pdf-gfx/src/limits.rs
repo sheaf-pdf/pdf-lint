@@ -27,7 +27,8 @@
 //! stream past the budget's
 //! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes) is refused alone,
 //! as [`Error::FormStream`](crate::Error::FormStream) with
-//! [`Why::Limit`](pdf_objects::Why::Limit).
+//! [`Why::Limit`](pdf_objects::Why::Limit). One the file broke is gone without
+//! instead ([`Refused::Unread`](crate::Refused::Unread)).
 //!
 //! What nests stops at a constant: a form drawn
 //! [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep, PDFium's, is refused

@@ -536,7 +536,7 @@ pub struct RenderSummary {
     /// group, unrecognized blend mode, unimplemented `ShadingType 6`/`7` patch
     /// mesh, downsampled large shading grid or clamped tiling cell, dense dash
     /// drawn solid, oversized `> 65,535` px image, exceeded layer depth, or
-    /// skipped damaged stream/image/pattern/soft-mask.
+    /// skipped damaged stream/form/image/pattern/soft-mask.
     pub approximated: bool,
 }
 

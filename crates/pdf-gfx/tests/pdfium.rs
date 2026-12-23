@@ -99,8 +99,16 @@ fn agree(a: &str, b: &str) -> bool {
         })
 }
 
+/// The case opened as a viewer opens it, its streams' data read as PDFium
+/// reads it.
+fn open(bytes: &[u8]) -> Option<Reading<&[u8]>> {
+    let mut options = Options::DEFAULT;
+    options.rules = Rules::Pdfium;
+    Reading::open(bytes, &options).ok()
+}
+
 fn geom_answer(bytes: &[u8]) -> String {
-    let Ok(reading) = Reading::open(bytes, &Options::DEFAULT) else {
+    let Some(reading) = open(bytes) else {
         return "no-page".to_string();
     };
     let objects = &reading;
@@ -402,7 +410,7 @@ impl GlyphExt for pdf_gfx::Glyph<'_> {
 }
 
 fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
-    let Ok(reading) = Reading::open(bytes, &Options::DEFAULT) else {
+    let Some(reading) = open(bytes) else {
         return ("no-page".to_string(), Ok("no-page".to_string()));
     };
     let objects = &reading;
@@ -449,7 +457,7 @@ fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
 fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
     use pdf_gfx::{SearchOpts, TextPage, TextPageOpts};
 
-    let Ok(reading) = Reading::open(bytes, &Options::DEFAULT) else {
+    let Some(reading) = open(bytes) else {
         return "no-page".to_string();
     };
     let objects = &reading;
