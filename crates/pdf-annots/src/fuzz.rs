@@ -51,8 +51,8 @@
 //!     or end with the one built; each form is bound in the page's
 //!     `/Resources /XObject`, no name there bound otherwise than it was, and
 //!     the overlay is the plan's where each has its name; the overlay is
-//!     drawn after the content, in the `q`s and `Q`s its count gives, 128 `q`s
-//!     at most, or alone, in streams of its
+//!     drawn after the content, in the `q`s and `Q`s its count gives, which
+//!     leave the content's own room in `STATES`, or alone, in streams of its
 //!     own; the built annotation's appearances are streams of their own; and
 //!     nothing is put but the page and objects at numbers the file holds none
 //!     at. A plan that changes nothing writes nothing, and an apply that fails
@@ -61,7 +61,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use pdf_content_streams::Balance;
-use pdf_gfx::{FormHeader, Rect};
+use pdf_gfx::{FormHeader, Rect, STATES};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
@@ -330,9 +330,9 @@ fn puts_are_new<'o, R: Resolve<'o>>(store: &Overlay<'o, R>, page: ObjectId) {
 /// whose `Q`s restore states it didn't save, and one that does both, past the
 /// `q`s written.
 fn counts() -> [Balance; 4] {
-    [(0, 0), (2, 0), (-1, -3), (5, -200)].map(|(net, min_prefix)| {
+    [(0, 0, 0), (2, 0, 2), (-1, -3, 1), (5, -200, 150)].map(|(net, min_prefix, max_prefix)| {
         let mut content = Balance::default();
-        (content.net, content.min_prefix) = (net, min_prefix);
+        (content.net, content.min_prefix, content.max_prefix) = (net, min_prefix, max_prefix);
         content
     })
 }
@@ -344,11 +344,12 @@ fn counts() -> [Balance; 4] {
 /// that's none, but for a reference that named none and names one of
 /// `store`'s puts now; each form it draws is bound in the page's
 /// `/Resources /XObject`, by the plan's name but where that named another
-/// object, and no name there names another than it did; the overlay is drawn after the
-/// content, wrapped in streams of the `q`s and of the `Q`s `content`, its
-/// count, gives, or alone, each a stream of its own; and nothing is put but the page and objects at numbers the file
-/// holds none at. A plan that changes nothing writes nothing, and one that
-/// fails changes nothing.
+/// object, and no name there names another than it did; the overlay is drawn
+/// after the content, wrapped in streams of the `q`s and of the `Q`s
+/// `content`, its count, gives, or alone, each a stream of its own; and
+/// nothing is put but the page and objects at numbers the file holds none
+/// at. A plan that changes nothing writes nothing, and one that fails
+/// changes nothing.
 fn flattened_as_planned<'o, R: Resolve<'o>>(
     mut store: Overlay<'o, R>,
     page: ObjectId,
@@ -458,10 +459,11 @@ fn flattened_as_planned<'o, R: Resolve<'o>>(
             new.then(|| puts.get(&id)?.as_stream()?.data.bytes())
                 .flatten()
         };
-        let (open, close) = content.isolation();
-        let push = b"q\n".repeat(open.min(128) as usize);
+        let isolation = content.isolation(STATES);
+        assert!(isolation.saves + content.max_prefix as usize <= STATES);
+        let push = b"q\n".repeat(isolation.saves);
         let mut pop = b"\n".to_vec();
-        pop.extend(b"Q\n".repeat(close as usize));
+        pop.extend(b"Q\n".repeat(isolation.restores));
         let closing = pop.len();
         pop.extend_from_slice(&plan.overlay_content);
         // Under other names, an overlay of the same length: the names a

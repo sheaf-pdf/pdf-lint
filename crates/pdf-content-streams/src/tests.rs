@@ -6934,24 +6934,29 @@ fn marked_content_must_balance() {
 fn balance_is_the_q_count() {
     let of = |s: &[u8]| balance(&Concat::new(&[s]), &ResCx::none(), LIM).unwrap();
     // A state left saved, one restored that wasn't saved, and both.
-    let b = |net, min_prefix| Balance { net, min_prefix };
-    assert_eq!(of(b"q 1 0 0 1 0 0 cm"), b(1, 0));
-    assert_eq!(of(b"Q q"), b(0, -1));
-    assert_eq!(of(b"Q"), b(-1, -1));
-    assert_eq!(of(b"q q Q Q Q q"), b(0, -1));
+    let b = |net, min_prefix, max_prefix| Balance {
+        net,
+        min_prefix,
+        max_prefix,
+    };
+    assert_eq!(of(b"q 1 0 0 1 0 0 cm"), b(1, 0, 1));
+    assert_eq!(of(b"Q q"), b(0, -1, 0));
+    assert_eq!(of(b"Q"), b(-1, -1, 0));
+    assert_eq!(of(b"q q Q Q Q q"), b(0, -1, 2));
     // Not in strings, names or an image's data.
     assert_eq!(
         of(b"(Q) Tj /Q gs BI /W 1 /H 1 /CS /G /BPC 8 ID Q EI"),
-        b(0, 0)
+        b(0, 0, 0)
     );
     // Across streams.
     let c = Concat::new(&[b"q", b"Q Q"]);
-    assert_eq!(balance(&c, &ResCx::none(), LIM).unwrap(), b(-1, -1));
+    assert_eq!(balance(&c, &ResCx::none(), LIM).unwrap(), b(-1, -1, 1));
 }
 
 /// The `q`s and `Q`s a count gives to isolate its content: wrapped in them,
 /// content balances, never restores past the first, and leaves nothing
-/// saved; and so for the counts at the ends of their range.
+/// saved; and so for the counts at the ends of their range. The `q`s leave
+/// the content the states it saves, and as many as they are to spare.
 #[test]
 fn a_balance_says_what_isolates_its_content() {
     let of = |s: &[u8]| balance(&Concat::new(&[s]), &ResCx::none(), LIM).unwrap();
@@ -6964,7 +6969,8 @@ fn a_balance_says_what_isolates_its_content() {
         (b"Q Q Q q q", (4, 3)),
         (b"q Q Q q q q", (2, 4)),
     ] {
-        assert_eq!(of(content).isolation(), isolation, "{content:?}");
+        let given = of(content).isolation(256);
+        assert_eq!((given.saves, given.restores), isolation, "{content:?}");
         let (open, close) = isolation;
         let mut wrapped = b"q ".repeat(open as usize);
         wrapped.extend_from_slice(content);
@@ -6976,13 +6982,32 @@ fn a_balance_says_what_isolates_its_content() {
         inside = of(&wrapped);
         assert_eq!((inside.net, inside.min_prefix), (0, 0), "{content:?}");
     }
-    let of = |net, min_prefix| Balance { net, min_prefix }.isolation();
-    assert_eq!(of(i32::MAX, 0), (1, 1 << 31));
-    assert_eq!(of(i32::MIN, i32::MIN), ((1 << 31) + 1, 1));
-    assert_eq!(of(i32::MAX, i32::MIN), ((1 << 31) + 1, 1 << 32));
+    let of = |net, min_prefix, max_prefix, states| {
+        let count = Balance {
+            net,
+            min_prefix,
+            max_prefix,
+        };
+        let given = count.isolation(states);
+        (given.saves, given.restores)
+    };
+    let (min, max, all) = (i32::MIN, i32::MAX, usize::MAX);
+    assert_eq!(of(max, 0, max, all), (1, 1 << 31));
+    assert_eq!(of(min, min, 0, all), ((1 << 31) + 1, 1));
+    assert_eq!(of(max, min, max, all), ((1 << 31) + 1, 1 << 32));
     // No count has these.
-    assert_eq!(of(-3, 0), (4, 1));
-    assert_eq!(of(0, 5), (1, 1));
+    assert_eq!(of(-3, 0, 0, all), (4, 1));
+    assert_eq!(of(0, 5, -5, all), (1, 1));
+    assert_eq!(of(100, -200, 0, 256), (78, 301));
+
+    // Half of what the content leaves of the states, one at least, and every
+    // `Q` whatever that is.
+    assert_eq!(of(-197, -200, 0, 256), (128, 4));
+    assert_eq!(of(-127, -127, 0, 256), (128, 1));
+    assert_eq!(of(-150, -150, 150, 256), (53, 1));
+    assert_eq!(of(-9, -9, 254, 256), (1, 1));
+    assert_eq!(of(-9, -9, 300, 256), (1, 1));
+    assert_eq!(of(0, -9, 0, 0), (1, 10));
 }
 
 #[test]
@@ -7385,7 +7410,8 @@ fn balance_and_names_stepped_by_hand() {
         counted,
         Balance {
             net: 0,
-            min_prefix: -1
+            min_prefix: -1,
+            max_prefix: 1
         }
     );
     assert_eq!(counted, balance(&page, &none, LIM).unwrap());
@@ -7434,7 +7460,8 @@ fn what_content_keeps_without_ranges() {
         k.balance,
         Balance {
             net: 0,
-            min_prefix: 0
+            min_prefix: 0,
+            max_prefix: 1
         }
     );
     let list = |names: &NameSet| -> Vec<(ResKind, Vec<u8>)> {
@@ -7469,7 +7496,8 @@ fn what_content_keeps_without_ranges() {
         k.balance,
         Balance {
             net: 0,
-            min_prefix: 0
+            min_prefix: 0,
+            max_prefix: 1
         }
     );
     assert_eq!(
@@ -7486,7 +7514,8 @@ fn what_content_keeps_without_ranges() {
         all.balance,
         Balance {
             net: -1,
-            min_prefix: -1
+            min_prefix: -1,
+            max_prefix: 1
         }
     );
     assert_eq!(all.names.len(), 6);

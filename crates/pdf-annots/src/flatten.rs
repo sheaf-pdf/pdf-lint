@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use pdf_content_streams::{Balance, Res, ResBody, ResKind, Reserved};
-use pdf_gfx::{Canvas, Matrix};
+use pdf_gfx::{Canvas, Matrix, STATES};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Value};
@@ -119,20 +119,15 @@ impl Default for FlattenOpts {
     }
 }
 
-/// The most `q`s written before a page's content to isolate it: pdf-gfx
-/// refuses a stream that saves more than [`STATES`](pdf_gfx::STATES) states,
-/// so a page's own `q`s are left as much room again.
-const OPENING: u64 = 128;
-
 /// The `q`s before a page's content and the `Q`s after it that isolate it, a
-/// line each, `content` its count ([`Balance::isolation`]). At most
-/// [`OPENING`] `q`s, but every `Q`: counted from the `q`s written they'd fall
-/// short where the content saves states after `Q`s that restored nothing,
-/// and one too many restores nothing.
+/// line each, `content` its count ([`Balance::isolation`]), within the
+/// states pdf-gfx keeps of a stream ([`STATES`]).
 pub(crate) fn isolating(content: Balance) -> (Vec<u8>, Vec<u8>) {
-    let (open, close) = content.isolation();
-    let lines = |line: &[u8], count: u64| line.repeat(usize::try_from(count).unwrap_or(usize::MAX));
-    (lines(b"q\n", open.min(OPENING)), lines(b"Q\n", close))
+    let isolation = content.isolation(STATES);
+    (
+        b"q\n".repeat(isolation.saves),
+        b"Q\n".repeat(isolation.restores),
+    )
 }
 
 /// The overlay that draws each of `draws`, a form under a matrix, in order
@@ -227,8 +222,9 @@ pub struct FlattenPlan {
     ///
     /// Drawn after an existing page stream, it's isolated from that stream's
     /// graphics state by as many `q`s before the stream and `Q`s after it as
-    /// the stream's own leave needed ([`Balance::isolation`]), as
-    /// [`Self::combine_with_page`] and [`Self::apply`] write them.
+    /// the stream's own leave needed, as [`Self::combine_with_page`] and
+    /// [`Self::apply`] write them ([`Balance::isolation`], given pdf-gfx's
+    /// [`STATES`]).
     pub overlay_content: Vec<u8>,
     /// Collision-free `(xobject_name, form_stream_id)` bindings to add to the
     /// page's `/Resources/XObject` dictionary.
@@ -283,9 +279,10 @@ impl FlattenPlan {
     /// state it didn't save can distort flattened annotations. Content that
     /// balances, [`Balance::default`], is wrapped in one of each.
     ///
-    /// At most 128 `q`s are written, half what pdf-gfx reads of a stream
-    /// ([`STATES`](pdf_gfx::STATES)): what a page sets after more `Q`s than
-    /// that restore nothing isn't kept from the overlay.
+    /// At most half as many `q`s are written as the content's own leave of
+    /// the [`STATES`] pdf-gfx reads of a stream, 128 where it saves none, and
+    /// one at least, so a page pdf-gfx reads is read still: what a page sets
+    /// after more `Q`s than that restore nothing isn't kept from the overlay.
     #[must_use]
     pub fn combine_with_page(&self, existing_page_content: &[u8], balance: Balance) -> Vec<u8> {
         if self.overlay_content.is_empty() {

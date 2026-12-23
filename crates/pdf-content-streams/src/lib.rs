@@ -148,7 +148,7 @@ pub use pdf_objects;
 /// named through it, it's the version this crate is built with.
 pub use pdf_color;
 
-pub use balance::{Balance, balance};
+pub use balance::{Balance, Isolation, balance};
 pub use error::{Error, ErrorKind};
 pub use inline::{ImageStream, InlineImage, ResCx, expand_inline_key, expand_inline_value};
 pub use limits::{CodedEnds, DEPTH, FORM_DEPTH, OPERANDS, SPACE_VALUES, VALUES};

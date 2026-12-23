@@ -464,10 +464,12 @@ fn a_flattening_wraps_the_content_as_written() {
     assert_eq!(dict_at(&store, 1).get(b"Contents"), Some(&r(2)));
 }
 
-/// A count of `net` `q`s less `Q`s, `min_prefix` the lowest it goes.
-fn count_of(net: i32, min_prefix: i32) -> Balance {
+/// The count of `content`'s `q`s and `Q`s.
+fn counted(content: &[u8]) -> Balance {
     let mut count = Balance::default();
-    (count.net, count.min_prefix) = (net, min_prefix);
+    for op in operations(content, &ResCx::none(), Budget::default()) {
+        count.take(&op.unwrap());
+    }
     count
 }
 
@@ -475,13 +477,6 @@ fn count_of(net: i32, min_prefix: i32) -> Balance {
 /// written on a page of it: the matrix each path the overlay draws is placed by, `None` where
 /// pdf-gfx refuses it.
 fn drawn_over(content: &[u8]) -> [Option<Matrix>; 2] {
-    let counted = |content: &[u8]| {
-        let mut count = Balance::default();
-        for op in operations(content, &ResCx::none(), Budget::default()) {
-            count.take(&op.unwrap());
-        }
-        count
-    };
     let placed = |content: &[u8]| {
         let mut last = None;
         let file = BTreeMap::new();
@@ -549,7 +544,7 @@ fn an_overlay_is_isolated_from_content_out_of_balance() {
     let plan = plan_of(b"0 g", &[], vec![]);
     let mut past = b"Q ".repeat(200);
     past.extend_from_slice(b"q q q");
-    let combined = plan.combine_with_page(&past, count_of(-197, -200));
+    let combined = plan.combine_with_page(&past, counted(&past));
     let mut expected = b"q\n".repeat(128);
     expected.extend_from_slice(&past);
     expected.push(b'\n');
@@ -559,6 +554,30 @@ fn an_overlay_is_isolated_from_content_out_of_balance() {
     // Nothing set after them reaches the overlay but what's set at the depth they end at.
     past.extend_from_slice(b" 2 0 0 2 0 0 cm");
     assert_eq!(drawn_over(&past), [Some(Matrix::IDENTITY); 2]);
+}
+
+/// Content pdf-gfx reads is read still once an overlay is drawn after it, however deep it saves
+/// states before the `Q`s that restore nothing: the `q`s written leave it the room it takes. And so
+/// is what's written, drawn over again and again.
+#[test]
+fn content_that_saves_deep_is_read_with_an_overlay_after_it() {
+    let deep = |saves: usize, restores: usize| {
+        let mut content = b"q ".repeat(saves);
+        content.extend_from_slice(b"0 0 9 9 re f ");
+        content.extend(b"Q ".repeat(restores));
+        content
+    };
+    for (saves, restores) in [(150, 300), (127, 400), (200, 260), (255, 600), (0, 600)] {
+        let placed = drawn_over(&deep(saves, restores));
+        assert_eq!(placed, [Some(Matrix::IDENTITY); 2], "{saves} {restores}");
+    }
+
+    let plan = plan_of(b"0 0 1 1 re f", &[], vec![]);
+    let mut content = deep(0, 600);
+    for _ in 0..8 {
+        assert_eq!(drawn_over(&content), [Some(Matrix::IDENTITY); 2]);
+        content = plan.combine_with_page(&content, counted(&content));
+    }
 }
 
 /// A form drawn over its whole box.

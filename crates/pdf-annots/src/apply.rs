@@ -226,8 +226,8 @@ impl FlattenPlan {
     ///   not [`overlay_content`](Self::overlay_content), nor what a caller
     ///   has changed in it.
     /// - `/Contents` is made an array: a stream of `q`s, one for content that
-    ///   balances and 128 at most (as
-    ///   [`combine_with_page`](Self::combine_with_page) says), the content it
+    ///   balances and as many at most as
+    ///   [`combine_with_page`](Self::combine_with_page) says, the content it
     ///   had as written (the elements of the array it is or names, each as
     ///   written, or the stream it is or names, a reference staying one;
     ///   nothing is decoded), and a stream of the `Q`s and the overlay. Where
