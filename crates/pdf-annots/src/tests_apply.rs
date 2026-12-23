@@ -20,9 +20,9 @@ use crate::{
 };
 
 /// A resolver of a map's objects that says why for each it lists that doesn't read.
-struct Unreads<'m> {
-    objects: &'m BTreeMap<ObjectId, Object>,
-    unread: BTreeMap<ObjectId, Why>,
+pub(crate) struct Unreads<'m> {
+    pub(crate) objects: &'m BTreeMap<ObjectId, Object>,
+    pub(crate) unread: BTreeMap<ObjectId, Why>,
 }
 
 impl<'m> Resolve<'m> for &Unreads<'m> {
@@ -73,6 +73,7 @@ fn plan_of(overlay: &[u8], bindings: &[(&[u8], u32)], taken: Vec<Object>) -> Fla
         removed_ids: vec![id(90)],
         drawn_count: usize::from(!overlay.is_empty()),
         removed_count: 1,
+        unread: vec![],
         taken: (taken.into_iter().enumerate())
             .map(|(slot, element)| Taken::always(slot, element))
             .collect(),

@@ -1136,6 +1136,11 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// flattening never removes the content under a mark, so drawing one would
     /// only make the page look redacted.
     ///
+    /// An annotation that doesn't read, or whose appearance doesn't, stays on the
+    /// page with its pop-up, and the plan lists it
+    /// ([`unread`](pdf_annots::FlattenPlan::unread)): a caller that means to
+    /// leave nothing interactive on the page looks there.
+    ///
     /// To write the plan ([`apply`](pdf_annots::FlattenPlan::apply),
     /// [`combine_with_page`](pdf_annots::FlattenPlan::combine_with_page)) takes the
     /// count of the page's `q`s and `Q`s too, as its content stands then:

@@ -6,8 +6,9 @@ PDF annotations, appearance placement, destinations, and actions (ISO 32000-2, Â
 
 ## Core Concepts
 
-- **Page `/Annots` & `&Dict` inspection (`Annot`, `page_annots`, `page_annots_with`, `page_tabs`):**
+- **Page `/Annots` & `&Dict` inspection (`Annot`, `page_annots`, `page_annots_with`, `page_annots_each`, `page_tabs`):**
   - Walks page `/Annots` arrays under `Rules::Iso` or `Rules::Pdfium` as of chromium/8152, decoding `/Subtype` (`AnnotSubtype`), `/Rect`, `AnnotFlags`, `AnnotColor` (`/C`, `/IC`), `Border` (`/BS`, legacy `/Border`, `/BE`), `AppearanceChars` (`/MK`), `DefaultAppearance` (`/DA`, `pdf-gfx`'s shared parser and serializer, re-exported), and `MarkupInfo` (`/Subj`, `/CA`, `/CreationDate`, `/IRT`, `/Popup`); and, on any subtype, since files put them on others than the standard does, an author (`Annot::author`, `/T`) and a review state (`Annot::state`, `/StateModel` and `/State`). Each entry is read as [pdf-objects](https://crates.io/crates/pdf-objects)' `access` reads it by the rules given: by ISO's through its chain of references, of its type; by PDFium's as PDFium's getter for it reads it, through the references that getter follows, held to recorded cases.
+  - `page_annots` and `page_annots_with` fail with the first annotation past a constant, or that names an object past the reader's caps; `page_annots_each` reads on past it, an `UnreadAnnot` in its place that says which and why. Flattening reads so too: what doesn't read stays on the page with its pop-up, listed in `FlattenPlan::unread`.
   - `Annot::from_dict` and `Annot::from_dict_with` inspect any `&Dict` directly, including merged Field+Widget dictionaries.
   - `Border::read` reads an annotation's border (`/BS`, legacy `/Border`, `/BE`) and nothing else of it, what `Annot::border` gives for the same dictionary, so a caller that reads a widget itself draws its border by the same rules and a cap on the rest of the annotation can't cost it the border.
 - **Typed subtype payloads (`TypedAnnot`):**

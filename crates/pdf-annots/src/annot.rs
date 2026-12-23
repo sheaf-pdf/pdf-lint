@@ -462,6 +462,106 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<Annot<'o>>, Error> {
+    let mut out = Vec::new();
+    read_page(
+        objects,
+        page_dict,
+        page_id,
+        rules,
+        budget,
+        sink,
+        |_, read| {
+            out.push(read.map_err(|unread| unread.error)?);
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// An annotation of a page that didn't read, or whose appearance didn't:
+/// where [`page_annots_each`] has it in the place of an [`Annot`], and
+/// [`FlattenPlan::unread`](crate::FlattenPlan::unread) lists it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("annotation {index} of a page's /Annots doesn't read")]
+#[non_exhaustive]
+pub struct UnreadAnnot {
+    /// Zero-based index in the page's `/Annots` array, as [`Annot::index`]
+    /// is.
+    pub index: usize,
+    /// The number of the object it is: the one the array's element names,
+    /// where that object is what doesn't read. `None` for a dictionary written
+    /// in the array itself.
+    pub id: Option<ObjectId>,
+    /// Why: [`Error::Limit`] or [`Error::Unreadable`], for a reason that's its
+    /// own ([`page_annots_each`]).
+    #[source]
+    pub error: Error,
+}
+
+/// The work an annotation that didn't read is charged: the actions of the
+/// longest chain its `/A` and each entry of its `/AA` may have, as what was
+/// read of it before it failed is kept, and so charged, nowhere.
+const UNREAD_WORK: u64 = 20 * pdf_semantics::ACTION_CHAIN as u64;
+
+/// Reads each dictionary annotation in `page_dict`'s `/Annots` array as
+/// [`page_annots_with`] does, but goes on past one that doesn't read, which
+/// is an [`UnreadAnnot`] in its place: a page with one annotation past a
+/// constant, or one that names an object past the reader's caps, gives the
+/// others.
+///
+/// What fails an annotation is [`Error::Limit`], or an [`Error::Unreadable`]
+/// for any reason but a password ([`Why::Locked`](pdf_objects::Why::Locked))
+/// or the byte source ([`Why::Source`](pdf_objects::Why::Source)). What was
+/// told of it before it failed is told.
+///
+/// # Errors
+///
+/// What's no annotation's own: [`Error::Unreadable`] for those two reasons, or
+/// where `/Annots` itself doesn't read, and [`Error::Budget`] as
+/// [`page_annots`] has it, where an annotation that doesn't read spends the
+/// work of the longest action chains it could have.
+pub fn page_annots_each<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: R,
+    page_dict: &'o Dict,
+    page_id: Option<ObjectId>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Result<Vec<Result<Annot<'o>, UnreadAnnot>>, Error> {
+    let mut out = Vec::new();
+    read_page(
+        objects,
+        page_dict,
+        page_id,
+        rules,
+        budget,
+        sink,
+        |budget, read| {
+            if let Err(unread) = &read {
+                if !unread.error.is_one_annotation_s() {
+                    return Err(unread.error.clone());
+                }
+                budget.charge_work(UNREAD_WORK)?;
+                budget.charge_memory(size_of::<Annot<'_>>())?;
+            }
+            out.push(read);
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// Each dictionary annotation of `page_dict`'s `/Annots`, or why it doesn't
+/// read, given to `keep` in order, whose error ends the read.
+fn read_page<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: R,
+    page_dict: &'o Dict,
+    page_id: Option<ObjectId>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut S,
+    mut keep: impl FnMut(&mut Budget, Result<Annot<'o>, UnreadAnnot>) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut reader = Reader {
         objects,
         rules,
@@ -471,16 +571,22 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some((items, annots_id, _)) =
         reader.array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
     else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     phase!(DEBUG, "page_annots", count = items.len());
     reader.budget.charge_work(items.len() as u64)?;
 
     let mut seen_ids = HashSet::new();
-    let mut out = Vec::with_capacity(items.len().min(64));
     for (index, item) in items.iter().enumerate() {
         let direct_ref = item.as_reference();
-        let (entry, said) = reader.element(item, annots_id, Fault::AnnotNotDict)?;
+        let unread = |id, error| UnreadAnnot { index, id, error };
+        let (entry, said) = match reader.element(item, annots_id, Fault::AnnotNotDict) {
+            Ok(reached) => reached,
+            Err(error) => {
+                keep(reader.budget, Err(unread(direct_ref, error)))?;
+                continue;
+            }
+        };
         let Some((entry_obj, entry_id)) = entry else {
             // A reference to a reference, which PDFium's rules don't follow,
             // was told as no dictionary.
@@ -508,11 +614,13 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         } else {
             reader.say(annots_id, item.at(), Fault::DirectAnnot);
         }
-        let annot = read_one(&mut reader, dict, own_id, Some(index))?;
-        reader.charge(1, size_of::<Annot<'_>>())?;
-        out.push(annot);
+        let read = read_one(&mut reader, dict, own_id, Some(index));
+        if read.is_ok() {
+            reader.charge(1, size_of::<Annot<'_>>())?;
+        }
+        keep(reader.budget, read.map_err(|error| unread(own_id, error)))?;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(

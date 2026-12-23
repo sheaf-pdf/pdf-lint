@@ -9,7 +9,7 @@
 //!
 //! # Core Concepts
 //!
-//! - **Page `/Annots` & `&Dict` inspection ([`Annot`], [`page_annots`], [`page_annots_with`], [`page_tabs`]):**
+//! - **Page `/Annots` & `&Dict` inspection ([`Annot`], [`page_annots`], [`page_annots_with`], [`page_annots_each`], [`page_tabs`]):**
 //!   - Walks page `/Annots` arrays under [`Rules::Iso`](pdf_objects::pdf_tokenizer::Rules::Iso)
 //!     or [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules::Pdfium), decoding `/Subtype`
 //!     ([`AnnotSubtype`]), `/Rect`, [`AnnotFlags`], [`AnnotColor`] (`/C`, `/IC`), [`Border`]
@@ -18,6 +18,9 @@
 //!     `/CA`, `/CreationDate`, `/IRT`, `/Popup`); and, on any subtype, since files put them on
 //!     others than the standard does, an author ([`Annot::author`], `/T`) and a review state
 //!     ([`Annot::state`], `/StateModel` and `/State`).
+//!   - [`page_annots_each`] reads on past an annotation that doesn't read, an [`UnreadAnnot`] in
+//!     its place, where the other two fail with it; flattening reads so too
+//!     ([`FlattenPlan::unread`]).
 //!   - [`Annot::from_dict`] and [`Annot::from_dict_with`] inspect any `&Dict` directly (including
 //!     merged Field+Widget dictionaries).
 //!   - [`Border::read`] reads an annotation's border (`/BS`, legacy `/Border`, `/BE`) and nothing
@@ -212,9 +215,12 @@ mod tests_border;
 mod tests_reading;
 #[cfg(test)]
 mod tests_setters;
+#[cfg(test)]
+mod tests_unread;
 
 pub use annot::{
-    Annot, AnnotState, MarkupInfo, TabOrder, page_annots, page_annots_with, page_tabs,
+    Annot, AnnotState, MarkupInfo, TabOrder, UnreadAnnot, page_annots, page_annots_each,
+    page_annots_with, page_tabs,
 };
 pub use ap::{
     AppearanceEntry, AppearanceMode, Appearances, placement_matrix, stream_placement_matrix,

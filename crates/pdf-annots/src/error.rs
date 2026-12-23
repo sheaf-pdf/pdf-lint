@@ -1,7 +1,7 @@
 //! Hard errors returned when reading, writing or flattening annotations.
 
 use pdf_objects::limits::BudgetExhausted;
-use pdf_objects::{ObjectId, Unreadable};
+use pdf_objects::{ObjectId, Unreadable, Why};
 
 use crate::limits::Cap;
 
@@ -44,6 +44,21 @@ pub enum Error {
     /// [`FlattenPlan::apply`](crate::FlattenPlan::apply)).
     #[error("{0} R is no page's dictionary")]
     NoPage(ObjectId),
+}
+
+impl Error {
+    /// Whether it's of the one annotation it was met reading, which the rest
+    /// of a page is read without: a constant passed, or an object that
+    /// doesn't read for any reason but the reading's own (a password, the
+    /// byte source), which any other object would meet too. The budget run
+    /// out is the call's.
+    pub(crate) const fn is_one_annotation_s(&self) -> bool {
+        match self {
+            Self::Limit(_) => true,
+            Self::Unreadable(unreadable) => !matches!(unreadable.why, Why::Locked | Why::Source),
+            _ => false,
+        }
+    }
 }
 
 impl From<pdf_semantics::action::Error> for Error {
