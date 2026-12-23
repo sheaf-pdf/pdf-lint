@@ -390,10 +390,12 @@ impl<'o> Annot<'o> {
     }
 
     /// `/T`: the author's label, as a pop-up's title shows it (ISO 32000-2
-    /// §12.5.6.2 Table 172), on an annotation of any subtype but a widget's,
-    /// where the standard has it for markup annotations alone. A widget's
-    /// `/T` is its form field's partial name (§12.7.4.1), so a `/Widget` or
-    /// an `/XFAWidget` has none.
+    /// §12.5.6.2 Table 172), on a markup annotation, and on one of any other
+    /// subtype the standard gives no `/T`, since files put one there. Where
+    /// the standard gives it another meaning there's no author: a `/Movie`'s
+    /// and a `/Screen`'s is the annotation's own title (§12.5.6.17,
+    /// §12.5.6.18), and a `/Widget`'s, or an `/XFAWidget`'s, its form field's
+    /// partial name (§12.7.4.1).
     #[must_use]
     pub fn author(&self) -> Option<&str> {
         self.author.as_deref()
@@ -511,13 +513,19 @@ const UNREAD_WORK: u64 = 20 * pdf_semantics::ACTION_CHAIN as u64;
 /// others.
 ///
 /// What fails an annotation is [`Error::Limit`], or an [`Error::Unreadable`]
-/// for any reason but a password ([`Why::Locked`](pdf_objects::Why::Locked))
-/// or the byte source ([`Why::Source`](pdf_objects::Why::Source)). What was
-/// told of it before it failed is told.
+/// for a reason that's one object's: the file broke it, it's past a limit or a
+/// cap, or behind a filter the reader doesn't take, or its data is held
+/// nowhere. One past the reading's own bounds
+/// ([`Why::Bounds`](pdf_objects::Why::Bounds)) is among them, and may be many
+/// of a page's annotations, where an object stream that holds them is cut
+/// off: the file opened again with larger bounds reads them. What was told of
+/// an annotation before it failed is told.
 ///
 /// # Errors
 ///
-/// What's no annotation's own: [`Error::Unreadable`] for those two reasons, or
+/// What's no annotation's own: [`Error::Unreadable`] for a password
+/// ([`Why::Locked`](pdf_objects::Why::Locked)), the byte source
+/// ([`Why::Source`](pdf_objects::Why::Source)) or any other reason, or
 /// where `/Annots` itself doesn't read, and [`Error::Budget`] as
 /// [`page_annots`] has it, where an annotation that doesn't read spends the
 /// work of the longest action chains it could have.
@@ -667,7 +675,10 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let additional_actions = reader.additional_actions(dict, id)?;
 
     let author = match subtype {
-        AnnotSubtype::Widget | AnnotSubtype::XfaWidget => None,
+        AnnotSubtype::Widget
+        | AnnotSubtype::XfaWidget
+        | AnnotSubtype::Movie
+        | AnnotSubtype::Screen => None,
         _ => reader.text_entry(dict, id, "T")?,
     };
     let markup = if subtype.is_markup() {

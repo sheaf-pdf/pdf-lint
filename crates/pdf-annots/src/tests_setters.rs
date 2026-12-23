@@ -185,6 +185,24 @@ fn appearance_chars_replace_a_mk_that_isn_t_direct() {
     assert_eq!(objects.get(&mk_id), Some(&Object::from(named)));
 }
 
+/// What's read of a `/MK` given by reference and written back keeps the icon,
+/// which the dictionary made has as it was given.
+#[test]
+fn appearance_chars_read_through_a_reference_keep_their_icon() {
+    let (mut objects, ids) = forms(&[8]);
+    let mk_id = ObjectId::new(7, 0);
+    let named = dict! { "CA" => Object::text("Go"), "I" => ids[0], "TP" => 1 };
+    objects.insert(mk_id, Object::from(named.clone()));
+    let mut dict = widget(dict! { "MK" => mk_id });
+    let read = chars_read(&objects, &dict).unwrap();
+    assert_eq!(read.icon, Some(ids[0]));
+    AnnotMut::new(&mut dict).set_appearance_chars(&read);
+    let mk = dict.get(b"MK").and_then(Object::as_dict).unwrap();
+    assert_eq!(mk.get(b"I"), Some(&Object::from(ids[0])));
+    assert_eq!(mk.len(), 3);
+    assert_eq!(chars_read(&objects, &dict), Some(read));
+}
+
 /// A state dictionary of exactly the states given, in their order: a state
 /// not given isn't written, so a widget made with no `/Off` has none; a
 /// name given twice is written once, where it's first given, with its last

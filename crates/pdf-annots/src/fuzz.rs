@@ -1158,7 +1158,7 @@ fn setters_read_back(
         rollover_caption: annot.name().map(String::from),
         down_caption: None,
         text_position: Some(7),
-        // Given, and never written.
+        // Given, and written only in a `/MK` that's made.
         icon: Some(forms[0]),
     };
     // The icon the annotation's own `/MK` has, which is left where that's a
@@ -1167,7 +1167,7 @@ fn setters_read_back(
     let kept = dict
         .get(b"MK")
         .is_some_and(|mk| matches!(mk.value(), Value::Dict(_)));
-    let icon = Annot::from_dict(objects, dict, id, rules, &mut bounds.budget())
+    let held = Annot::from_dict(objects, dict, id, rules, &mut bounds.budget())
         .ok()
         .and_then(|read| match read.typed() {
             TypedAnnot::Widget(widget) if kept => widget.appearance_chars.as_ref()?.icon,
@@ -1201,9 +1201,11 @@ fn setters_read_back(
         for (key, had) in MK_KEYS.iter().zip(had) {
             assert_eq!(mk.has(key), had);
         }
+        let icon = if kept { held } else { chars.icon };
+        let made = chars.icon.map(|icon| (b"I".to_vec(), Object::from(icon)));
         assert_eq!(
             mk_others(&copy).unwrap_or_default(),
-            mk_others(dict).unwrap_or_default()
+            mk_others(dict).unwrap_or_else(|| made.into_iter().collect())
         );
         if whole && let TypedAnnot::Widget(_) = annot.typed() {
             let read = Annot::from_dict(objects, &copy, id, rules, &mut bounds.budget())

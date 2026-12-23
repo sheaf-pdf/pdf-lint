@@ -29,8 +29,8 @@ fn read<'o>(store: &'o Store, page: &'o Dict, rules: Rules) -> Vec<Annot<'o>> {
     page_annots(&store.objects, page, None, rules, &mut Budget::default()).unwrap()
 }
 
-/// `/T` is an annotation's author on any subtype but a widget's, whose name
-/// it is; `/StateModel` and `/State` are given as written on any, one without
+/// `/T` is an annotation's author on any subtype but those it means something
+/// else of, a widget's name and a movie's or a screen's title; `/StateModel` and `/State` are given as written on any, one without
 /// the other too.
 #[test]
 fn an_author_and_a_state_are_read_on_any_subtype() {
@@ -42,9 +42,9 @@ fn an_author_and_a_state_are_read_on_any_subtype() {
             "State" => Object::text("Accepted"),
         }
     };
-    let subtypes = ["Text", "Highlight", "Link", "Popup", "Screen", "Odd"];
-    let forms = ["Widget", "XFAWidget"];
-    let mut annots: Vec<Object> = (subtypes.iter().chain(&forms))
+    let subtypes = ["Text", "Highlight", "Link", "Popup", "Odd"];
+    let others = ["Widget", "XFAWidget", "Movie", "Screen"];
+    let mut annots: Vec<Object> = (subtypes.iter().chain(&others))
         .map(|subtype| Object::from(of(subtype, said())))
         .collect();
     for more in [
@@ -61,14 +61,14 @@ fn an_author_and_a_state_are_read_on_any_subtype() {
             model: Some("Review".into()),
             state: Some("Accepted".into()),
         };
-        for annot in &annots[..8] {
-            let form = forms
+        for annot in &annots[..9] {
+            let other = others
                 .iter()
                 .any(|f| annot.subtype().as_bytes() == f.as_bytes());
-            assert_eq!(annot.author(), (!form).then_some("Ada"), "{annot:?}");
+            assert_eq!(annot.author(), (!other).then_some("Ada"), "{annot:?}");
             assert_eq!(annot.state(), Some(&accepted), "{annot:?}");
         }
-        let states: Vec<_> = annots[8..].iter().map(Annot::state).collect();
+        let states: Vec<_> = annots[9..].iter().map(Annot::state).collect();
         let [alone, model, none] = states[..] else {
             panic!("three squares");
         };
@@ -293,6 +293,31 @@ fn an_attachment_gives_its_file_specification() {
         let told: Vec<_> = told.into_iter().map(|(_, fault)| fault).collect();
         let invalid = Fault::Semantics(pdf_semantics::Fault::FileSpecInvalid);
         assert_eq!(told, [invalid, Fault::WrongType { key: "FS" }]);
+    }
+}
+
+/// An attachment's `/FS` through two references is read by ISO's rules, and by
+/// PDFium's is none, told once, as it follows one.
+#[test]
+fn an_attachment_s_file_is_reached_as_the_rules_reach_it() {
+    let mut store = Store::default();
+    let spec = store.put(dict! { "UF" => Object::text("y.txt") });
+    let between = store.put(Object::from(spec));
+    let own = store.put(of("FileAttachment", dict! { "FS" => between }));
+    let page = dict! { "Annots" => vec![Object::from(own)] };
+    for (rules, reads) in [(Rules::Iso, true), (Rules::Pdfium, false)] {
+        let mut told = Vec::new();
+        let mut budget = Budget::default();
+        let annots = page_annots_with(&store.objects, &page, None, rules, &mut budget, &mut told);
+        let annots = annots.unwrap();
+        let TypedAnnot::FileAttachment(attached) = annots[0].typed() else {
+            panic!("an attachment");
+        };
+        let read = attached.spec.as_ref().map(|spec| (&*spec.name, spec.id));
+        assert_eq!(read, reads.then_some(("y.txt", Some(spec))), "{rules:?}");
+        let faults: Vec<_> = told.into_iter().map(|(_, fault)| fault).collect();
+        let wrong = Fault::WrongType { key: "FS" };
+        assert_eq!(faults, if reads { vec![] } else { vec![wrong] });
     }
 }
 

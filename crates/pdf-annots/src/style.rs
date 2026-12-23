@@ -619,9 +619,10 @@ pub struct AppearanceChars {
     pub text_position: Option<i32>,
     /// Normal icon (`/I`): the number of the stream a push button shows in
     /// its normal appearance, which isn't read. `None` where there's none, or
-    /// none that's a stream. It's read alone:
+    /// none that's a stream.
     /// [`AnnotMut::set_appearance_chars`](crate::AnnotMut::set_appearance_chars)
-    /// leaves `/I` as it is, whatever this says.
+    /// writes it in a `/MK` it makes, and leaves the `/I` of a direct one as it
+    /// is, whatever this says.
     pub icon: Option<ObjectId>,
 }
 

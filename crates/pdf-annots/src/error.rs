@@ -49,13 +49,18 @@ pub enum Error {
 impl Error {
     /// Whether it's of the one annotation it was met reading, which the rest
     /// of a page is read without: a constant passed, or an object that
-    /// doesn't read for any reason but the reading's own (a password, the
-    /// byte source), which any other object would meet too. The budget run
-    /// out is the call's.
+    /// doesn't read for one of the reasons named here, the reading's own
+    /// bounds among them, which cut one object off and leave the others. A
+    /// password and the byte source, which any other object would meet too,
+    /// are the call's, as is the budget run out, and so is any reason added
+    /// since, which nothing here says is an annotation's own.
     pub(crate) const fn is_one_annotation_s(&self) -> bool {
         match self {
             Self::Limit(_) => true,
-            Self::Unreadable(unreadable) => !matches!(unreadable.why, Why::Locked | Why::Source),
+            Self::Unreadable(unreadable) => matches!(
+                unreadable.why,
+                Why::Damaged | Why::Limit | Why::Bounds | Why::Capped | Why::Filter | Why::Detached
+            ),
             _ => false,
         }
     }
