@@ -478,6 +478,8 @@ mod tests {
             b"\x04/Pattern cs /P1 scn 0 0 32 32 re f /Sh1 sh1 0 0 rg 0 0 4 4 re f".to_vec(),
             b"\x05q /GS1 gs 16 0 0 16 4 4 cm /Im1 Do /Fm1 Do Q1 1 1 rg 0 0 32 32 re f".to_vec(),
             a_field_in_the_page_s_font(),
+            a_field_the_form_lacks(true),
+            a_field_the_form_lacks(false),
         ]
     }
 
@@ -486,24 +488,35 @@ mod tests {
     /// [`over`] makes the field's appearance in the font the page's text
     /// read, through one cache.
     fn a_field_in_the_page_s_font() -> Vec<u8> {
+        a_field(Some(vec![Object::reference(6)]))
+    }
+
+    /// The same file, its field in the page's `/Annots` alone, and `form`
+    /// whether it has a form.
+    fn a_field_the_form_lacks(form: bool) -> Vec<u8> {
+        a_field(form.then(Vec::new))
+    }
+
+    fn a_field(fields: Option<Vec<Object>>) -> Vec<u8> {
         use pdf_fixtures::fixture::Body;
 
         let font = dict! { "F1" => Object::reference(5) };
         let rect = [10, 30, 150, 60].map(Object::from).to_vec();
+        let mut catalog = dict! {
+            "Type" => Object::name("Catalog"),
+            "Pages" => Object::reference(2),
+        };
+        if let Some(fields) = fields {
+            let form = dict! {
+                "Fields" => fields,
+                "DR" => dict! { "Font" => font.clone() },
+            };
+            catalog.set("AcroForm", form);
+        }
         pdf_fixtures::fixture::file(
             "1.7",
             &[
-                (
-                    1,
-                    Body::Object(Object::from(dict! {
-                        "Type" => Object::name("Catalog"),
-                        "Pages" => Object::reference(2),
-                        "AcroForm" => dict! {
-                            "Fields" => vec![Object::reference(6)],
-                            "DR" => dict! { "Font" => font.clone() },
-                        },
-                    })),
-                ),
+                (1, Body::Object(Object::from(catalog))),
                 (
                     2,
                     Body::Object(Object::from(dict! {
@@ -622,10 +635,16 @@ mod tests {
         let reading =
             pdf_structure::Reading::open(&pdf_bytes, &pdf_structure::Options::default()).unwrap();
         over(&reading, reading.trailer().dict());
-        let pdf_bytes = a_field_in_the_page_s_font();
-        let reading =
-            pdf_structure::Reading::open(&pdf_bytes, &pdf_structure::Options::default()).unwrap();
-        over(&reading, reading.trailer().dict());
+        for pdf_bytes in [
+            a_field_in_the_page_s_font(),
+            a_field_the_form_lacks(true),
+            a_field_the_form_lacks(false),
+        ] {
+            let reading =
+                pdf_structure::Reading::open(&pdf_bytes, &pdf_structure::Options::default())
+                    .unwrap();
+            over(&reading, reading.trailer().dict());
+        }
     }
 
     #[test]

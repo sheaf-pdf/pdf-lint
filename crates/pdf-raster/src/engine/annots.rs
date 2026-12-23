@@ -146,12 +146,15 @@ where
             #[cfg(feature = "text-layout")]
             {
                 if lazy_form.is_none() {
+                    // With this page alone: a widget only another page lists
+                    // isn't drawn here.
                     let loaded = match catalog {
                         Some(cat) => {
                             let mut fsink = FormSinkAdapter(sink);
-                            pdf_forms::Form::read_with(
+                            pdf_forms::Form::read_on(
                                 objects,
                                 cat,
+                                [pdf_forms::FormPage::new(0, page_dict, page_id)],
                                 opts.rules,
                                 &mut state.budget,
                                 &mut fsink,
@@ -295,10 +298,11 @@ where
     Ok(true)
 }
 
-/// Draws the appearance made for `annot`'s widget, or nothing where its field
-/// isn't one of `form`'s, or `toggles_alone` and it's no check box or radio
-/// button, or, by PDFium's rules, the field itself is the widget and has
-/// `/Kids`, for which PDFium makes none (as of chromium/8152).
+/// Draws the appearance made for `annot`'s widget, `form` read with its page
+/// alone, or nothing where it's in none of the form's fields, or
+/// `toggles_alone` and its field is no check box or radio button, or, by
+/// PDFium's rules, the widget has `/Kids`, for which PDFium makes none (as of
+/// chromium/8152).
 #[cfg(feature = "text-layout")]
 #[allow(clippy::too_many_arguments)]
 fn draw_synthesized_widget<'o, 'a, O, S>(
@@ -322,22 +326,17 @@ where
 
     let objects = ctx.objects;
     let opts = ctx.opts;
-    let matched = form.fields().iter().find_map(|field| {
-        field
-            .widgets()
-            .iter()
-            .find(|w| {
-                if let (Some(wid), Some(aid)) = (w.id(), annot.id()) {
-                    wid == aid
-                } else {
-                    std::ptr::eq(w.dict(), annot.dict())
-                }
-            })
-            .map(|w| (field, w))
-    });
-    let Some((field, widget)) = matched else {
+    // The form was read with the annotation's page alone, whose slots its
+    // places are in the order of.
+    let placed = form.placed();
+    let place = annot
+        .index()
+        .and_then(|slot| placed.binary_search_by_key(&slot, |place| place.slot).ok());
+    let Some(place) = place.map(|at| placed[at]) else {
         return Ok(false);
     };
+    let field = &form.fields()[place.field];
+    let widget = &field.widgets()[place.widget];
     if opts.rules == Rules::Pdfium && widget.has_kids() {
         return Ok(false);
     }
