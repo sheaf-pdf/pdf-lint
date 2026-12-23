@@ -1,19 +1,20 @@
 //! What the fuzz target checks, which unit tests check too: the promises
 //! the walks and the writers of trees make, the page tree's, a lookup of
 //! what one page inherits', dates', XMP's
-//! and the document information dictionary's, and the writes into a
-//! store's, on any input. It's compiled only for tests and under cargo-fuzz's
+//! and the document information dictionary's, the scripts', and the writes
+//! into a store's, on any input. It's compiled only for tests and under cargo-fuzz's
 //! `--cfg fuzzing`.
 
 use std::collections::BTreeMap;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
-    Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, Why, WithStreams, dict, resolve_fn,
-    serialize,
+    Dict, Object, ObjectId, Resolve, Str, Streams, Unreadable, Value, Why, WithStreams, chain,
+    dict, resolve_fn, serialize,
 };
 
 use crate::action::{self, Action};
@@ -24,6 +25,7 @@ use crate::info::{self, Dated, Info};
 use crate::lim::{self, Lim, names, numbers, pages};
 use crate::ocg;
 use crate::pages::{Error, Inheritable, Origin, Page, Pages, PdfBox};
+use crate::script::{self, Script, Trigger};
 use crate::tree;
 use crate::viewer;
 use crate::xmp::{self, Claims, WriteError, XmpWhy, metadata_stream};
@@ -1148,6 +1150,157 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o
     }
 }
 
+/// How many scripts of a file have their text read, as each is a decode.
+const SCRIPTS: usize = 64;
+
+/// What [`scripts`] read: by each rules the document's scripts, each its
+/// name, its object and its text or the words of why not, or the words of why
+/// they don't read; and the same of the scripts each of its triggers runs.
+pub type Scripts = Vec<Result<Vec<Scripted>, String>>;
+
+/// A script as [`scripts`] read it: its name, or its trigger's key, the
+/// object it's in, and its text, none where it's gone without, or the words of
+/// why it isn't read.
+pub type Scripted = (Vec<u8>, Option<ObjectId>, Result<Option<String>, String>);
+
+/// The scripts of the catalog `trailer` leads to, by each rules: its document's
+/// ([`script::document`]), and those of its own `/A` and `/AA` and of its
+/// `/AcroForm`'s first fields ([`script::triggered`]), the same whatever hears
+/// their faults, in number the JavaScript actions
+/// [`action::read_chain`] and [`action::read_additional`] say have one; each
+/// one's text ([`Script::text`]) within `bounds`, its length charged and no
+/// more; and under a budget of less work, the error, or the same scripts.
+pub fn scripts<'o, R: Resolve<'o> + Streams + Copy>(
+    objects: R,
+    trailer: &'o Dict,
+    bounds: &Bounds,
+) -> Scripts {
+    let Ok(Some(catalog)) = catalog(objects, trailer) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        let mut kept = Kept::default();
+        let mut budget = bounds.budget();
+        let found = script::document(objects, catalog, rules, &mut budget, &mut kept);
+        for wants in [true, false] {
+            let mut budget = bounds.budget();
+            let again = match wants {
+                true => script::document(objects, catalog, rules, &mut budget, &mut ()),
+                false => script::document(objects, catalog, rules, &mut budget, &mut Unwanted),
+            };
+            assert_eq!(again, found);
+        }
+        for work in [0, 1, 3] {
+            let mut budget = bounds.with_work(work).budget();
+            let less = script::document(objects, catalog, rules, &mut budget, &mut ());
+            assert!(
+                less == found
+                    || matches!(
+                        less,
+                        Err(script::Error::Budget(_) | script::Error::Unreadable(_))
+                    ),
+                "a list cut short is never given for the whole"
+            );
+        }
+        out.push(match found {
+            Ok(found) => Ok((found.iter().take(SCRIPTS))
+                .map(|own| {
+                    let text = a_text(objects, own.script, rules, bounds);
+                    (own.name.to_vec(), own.script.id(), text)
+                })
+                .collect()),
+            Err(error) => Err(chain(&error).to_string()),
+        });
+
+        let form = access::dict_for_with(objects, catalog, None, b"AcroForm", rules, &mut ());
+        let fields = form.ok().flatten().and_then(|(form, within)| {
+            access::array_for_with(objects, form, within, b"Fields", rules, &mut ()).ok()?
+        });
+        let fields = fields.map(|(fields, ..)| fields);
+        let fields = (fields.into_iter().flatten().take(ROOTS))
+            .filter_map(|field| access::follow_non_null(objects, field).ok()?)
+            .filter_map(|field| Some((field.object.as_dict()?, field.owner)));
+        for (holder, within) in [(catalog, None)].into_iter().chain(fields) {
+            out.extend(TRIGGERS.map(|trigger| {
+                let mut kept = Kept::default();
+                let run = script::triggered(objects, holder, within, trigger, rules, &mut kept);
+                let again = script::triggered(objects, holder, within, trigger, rules, &mut ());
+                assert_eq!(again, run);
+                let again =
+                    script::triggered(objects, holder, within, trigger, rules, &mut Unwanted);
+                assert_eq!(again, run);
+                let actions = match trigger {
+                    Trigger::Activate => (holder.get(b"A"))
+                        .map(|a| action::read_chain(objects, a, within, rules, &mut ()))
+                        .transpose(),
+                    _ => action::read_additional(objects, holder, within, rules, &mut ())
+                        .map(|aa| aa.map(|aa| aa.calculate)),
+                };
+                if let (Ok(run), Ok(actions)) = (&run, actions) {
+                    let scripts =
+                        |action: &Action| matches!(action, Action::JavaScript { has_script: true });
+                    let said = actions.iter().flatten().filter(|a| scripts(a)).count();
+                    assert_eq!(run.len(), said, "{trigger:?}");
+                }
+                run.map_err(|error| chain(&error).to_string()).map(|run| {
+                    let key = trigger.key().as_bytes();
+                    (run.into_iter().take(SCRIPTS))
+                        .map(|script| {
+                            let text = a_text(objects, script, rules, bounds);
+                            (key.to_vec(), script.id(), text)
+                        })
+                        .collect()
+                })
+            }));
+        }
+    }
+    out
+}
+
+/// Whose a script is, its name or its trigger's key, and the object it's in.
+pub type Placed<'a> = (&'a [u8], Option<ObjectId>);
+
+/// Where `scripts` are, and whose, without their text: what a reading and the
+/// document it makes both give, as a document alone holds no stream's data.
+#[must_use]
+pub fn places(scripts: &Scripts) -> Vec<Result<Vec<Placed<'_>>, &str>> {
+    (scripts.iter())
+        .map(|read| match read {
+            Ok(read) => Ok(read
+                .iter()
+                .map(|(name, id, _)| (name.as_slice(), *id))
+                .collect()),
+            Err(words) => Err(words.as_str()),
+        })
+        .collect()
+}
+
+/// The triggers [`scripts`] asks each holder of: its own action, and one of its
+/// additional actions, a field's calculation.
+const TRIGGERS: [Trigger; 2] = [Trigger::Activate, Trigger::Calculate];
+
+/// The text of `script`, within `bounds`: the same whatever hears its fault,
+/// told where and only where it's gone without; its length charged and no more.
+fn a_text<R: Streams + Copy>(
+    objects: R,
+    script: Script<'_>,
+    rules: Rules,
+    bounds: &Bounds,
+) -> Result<Option<String>, String> {
+    let mut kept = Kept::default();
+    let mut budget = bounds.budget();
+    let text = script.text(objects, rules, &mut budget, &mut kept);
+    let length = text.iter().flatten().map(String::len).sum::<usize>();
+    assert_eq!(budget.memory_used(), length);
+    // Each byte of a script's gives at most three of text.
+    assert!(length <= bounds.stream_bytes.saturating_mul(3));
+    assert_eq!(kept.0.len(), usize::from(text == Ok(None)));
+    let again = script.text(objects, rules, &mut bounds.budget(), &mut Unwanted);
+    assert_eq!(again, text);
+    text.map_err(|error| chain(&error).to_string())
+}
+
 /// `data` as a series of values, the `n`th of them object `n`, read by
 /// pdf-objects' parser; a value that doesn't read is passed a byte at a time.
 fn values(data: &[u8]) -> BTreeMap<ObjectId, Object> {
@@ -1183,6 +1336,10 @@ pub fn walks(data: &[u8]) {
     let resolve = &objects;
     if let Some(trailer) = objects.get(&ObjectId::new(1, 0)).and_then(Object::as_dict) {
         over(resolve, trailer);
+        // Any stream's data is the input's first bytes.
+        let streams = |_: ObjectId, _: usize| Ok(data[..data.len().min(64)].to_vec());
+        let bounds = Bounds::DEFAULT.with_stream_bytes(32);
+        scripts(WithStreams::new(resolve, streams), trailer, &bounds);
     }
     for root in objects.values().take(ROOTS) {
         a_tree(resolve, root, Kind::Names);
@@ -1811,6 +1968,18 @@ pub fn fixtures() -> Vec<Vec<u8>> {
          [8 0 R] \
          << /Type /Pages /Kids [] /Count 0 >> \
          << /Type /Filespec /F (a) >>",
+        // The document's scripts, a name twice, one no action and one looped to
+        // itself, and a field's and the catalog's own chains.
+        "<< /Root 2 0 R >> \
+         << /Names << /JavaScript 3 0 R >> /A 6 0 R /AA << /C 7 0 R >> /AcroForm << /Fields [8 0 R] >> >> \
+         << /Kids [4 0 R 5 0 R 3 0 R] >> \
+         << /Limits [(!ADBE::0100) (a)] /Names [(!ADBE::0100) 6 0 R (a) 6 0 R (a) 7 0 R] >> \
+         << /Limits [(b) (d)] /Names [(b) (none) (c) << /S /JavaScript >> (d) << /S /JavaScript /JS 9 0 R >>] >> \
+         << /S /JavaScript /JS (app.alert\\(1\\)) /Next [7 0 R 6 0 R] >> \
+         << /S /JavaScript /JS <FEFF0061> /Next << /S /JavaScript /JS 5 /Next 10 0 R >> >> \
+         << /FT /Tx /T (f) /A 7 0 R /AA << /C << /S /JavaScript /JS 9 0 R >> /K 6 0 R >> >> \
+         <EFBBBF61> \
+         << /S /URI /URI (u) /Next << /S /JavaScript /JS (past a script asked for in vain of more than its bytes) >> >>",
         // A root whose `/Count` can't count a page more.
         "<< /Root 2 0 R >> << /Pages 3 0 R >> \
          << /Type /Pages /Kids [] /Count 9223372036854775807 >>",
@@ -1925,7 +2094,7 @@ pub fn fixtures() -> Vec<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use pdf_fixtures::fixture::{self, Xref};
+    use pdf_fixtures::fixture::{self, Body, Xref};
     use pdf_objects::dict;
     use pdf_structure::read::{Options, Reading};
 
@@ -1933,7 +2102,7 @@ mod tests {
 
     /// A mutation of `seed`, from `random`, as a fuzzer might make it.
     fn mutated(seed: &[u8], random: &mut impl FnMut() -> usize) -> Vec<u8> {
-        const PIECES: [&[u8]; 33] = [
+        const PIECES: [&[u8]; 36] = [
             b"[",
             b"]",
             b"<<",
@@ -1967,6 +2136,9 @@ mod tests {
             b"/Info",
             b"/Trapped",
             b"(D:2026)",
+            b"/JS",
+            b"/JavaScript",
+            b"/Next",
         ];
         let mut data = seed.to_vec();
         for _ in 0..1 + random() % 4 {
@@ -2064,6 +2236,52 @@ mod tests {
         fixture::file("1.7", &bodies, written, Xref::Table)
     }
 
+    /// A file whose scripts are streams: a document's, and a field's, one of
+    /// them of data that doesn't decode.
+    fn script_file() -> Vec<u8> {
+        let action =
+            |js: u32| dict! { "S" => Object::name("JavaScript"), "JS" => Object::reference(js) };
+        let names = vec![
+            Object::text("a"),
+            Object::from(action(4)),
+            Object::text("b"),
+            Object::from(action(5)),
+        ];
+        let field = dict! { "A" => action(4), "AA" => dict! { "C" => action(5) } };
+        let objects = [
+            (
+                1,
+                Body::from(dict! {
+                    "Names" => dict! { "JavaScript" => Object::reference(2) },
+                    "AcroForm" => dict! { "Fields" => vec![Object::reference(3)] },
+                }),
+            ),
+            (2, Body::from(dict! { "Names" => names })),
+            (3, Body::from(field)),
+            (4, Body::stream(dict! {}, b"\xFE\xFF\0a\0b")),
+            (
+                5,
+                Body::stream(
+                    dict! { "Filter" => Object::name("FlateDecode") },
+                    b"no zlib",
+                ),
+            ),
+        ];
+        fixture::file(
+            "1.7",
+            &objects,
+            dict! { "Root" => Object::reference(1) },
+            Xref::Table,
+        )
+    }
+
+    /// Every seed as a file.
+    fn seeds() -> Vec<Vec<u8>> {
+        let mut files: Vec<_> = fixtures().iter().map(|seed| file_of(seed)).collect();
+        files.push(script_file());
+        files
+    }
+
     /// What the target does with `data` as a file, under the default options
     /// where it has caps of its own: [`over`] through a reading and through the
     /// document it makes, the same; and how many entries and pages it gave, and
@@ -2077,6 +2295,10 @@ mod tests {
             .to_document()
             .expect("bytes in memory make a document");
         assert_eq!(over(&document, document.trailer().dict()), read);
+        let bounds = Bounds::DEFAULT;
+        let run = scripts(&reading, reading.trailer().dict(), &bounds);
+        let alone = scripts(&document, document.trailer().dict(), &bounds);
+        assert_eq!(places(&alone), places(&run));
         let entries: usize = read.trees.iter().map(|walk| walk.entries.len()).sum();
         let pages = read.pages.iter().flatten().flatten().map(Pages::len);
         let info = read
@@ -2090,8 +2312,7 @@ mod tests {
     fn files_read_alike_through_a_reading_and_its_document() {
         let (mut entries, mut infos) = (0, 0);
         let mut random = generator(0xF11E5);
-        for seed in fixtures() {
-            let file = file_of(&seed);
+        for file in seeds() {
             let (read, info) = a_file(&file);
             (entries, infos) = (entries + read, infos + info);
             for _ in 0..50 {
@@ -2103,6 +2324,27 @@ mod tests {
             "the seeds' files hold trees and pages: {entries}"
         );
         assert!(infos >= 2, "the seeds' files hold an /Info: {infos}");
+    }
+
+    /// The seeds' files reach a script's text in a string and in a stream, by
+    /// each way there is to one, and a stream gone without.
+    #[test]
+    fn the_seeds_reach_every_script() {
+        let (mut named, mut run, mut lost) = (0, 0, 0);
+        for file in seeds() {
+            let Ok(reading) = Reading::open(&file[..], &Options::DEFAULT) else {
+                continue;
+            };
+            let read = scripts(&reading, reading.trailer().dict(), &Bounds::DEFAULT);
+            for (key, _, text) in read.into_iter().flatten().flatten() {
+                match text.unwrap() {
+                    None => lost += 1,
+                    Some(_) if key == b"A" || key == b"C" => run += 1,
+                    Some(_) => named += 1,
+                }
+            }
+        }
+        assert!(named > 4 && run > 4 && lost > 0, "{named} {run} {lost}");
     }
 
     /// `PDF_SEMANTICS_FUZZ_SEEDS` names a folder: writes the seeds there, each
@@ -2118,5 +2360,6 @@ mod tests {
             std::fs::write(dir.join(format!("file-{i}")), file_of(&seed)).unwrap();
             std::fs::write(dir.join(format!("objects-{i}")), seed).unwrap();
         }
+        std::fs::write(dir.join("scripts"), script_file()).unwrap();
     }
 }

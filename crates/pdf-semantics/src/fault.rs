@@ -19,7 +19,10 @@ use pdf_objects::{ObjectId, Why};
 pub enum Fault {
     /// A reference to an object the file lists but whose bytes aren't that
     /// object, or that doesn't lead to it: read as no object, as 7.3.10 has
-    /// a reference to nothing, though the file meant one.
+    /// a reference to nothing, though the file meant one. A stream whose data
+    /// is gone without, as a script's is where the file broke it or its filter
+    /// isn't one the reader takes ([`Script::text`](crate::script::Script::text)),
+    /// is one too.
     #[error("{id} R doesn't read")]
     Damaged {
         /// The object.
@@ -271,7 +274,8 @@ pub enum Fault {
     DestCrossResolved,
     /// An action entry that isn't a dictionary with `/S` and its required
     /// entries, or whose `/Next` chain revisits an indirect action (12.6.2,
-    /// 12.6.4).
+    /// 12.6.4); or a value of the document's scripts (`/Names /JavaScript`)
+    /// that isn't a JavaScript action (12.6.4.17).
     #[error("an action isn't a dictionary with /S, or its /Next chain loops")]
     ActionInvalid,
     /// An entry inside an action or file specification dictionary that isn't

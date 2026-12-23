@@ -20,6 +20,7 @@ use crate::dest::{Dest, Walk, locked_string, parse_dest_value, parse_explicit_ar
 use crate::fault::Fault;
 use crate::info::{Len, len};
 use crate::limits::Caps;
+use crate::script::{self, Trigger};
 use crate::{ByRef, telling};
 
 /// Standard named actions defined in ISO 32000-2, 12.6.4.12, Table 215, plus
@@ -125,7 +126,8 @@ pub enum Action {
         /// `/NewWindow` preference, if specified.
         new_window: Option<bool>,
     },
-    /// `/JavaScript`: execute an ECMAScript script (12.6.4.17).
+    /// `/JavaScript`: execute an ECMAScript script (12.6.4.17), whose text
+    /// [`script::triggered`] finds.
     JavaScript {
         /// Whether `/JS` holds a string or stream script.
         has_script: bool,
@@ -422,32 +424,32 @@ pub fn read_additional<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some((aa, aa_id)) = w.dict_entry(dict, within, "AA")? else {
         return Ok(None);
     };
-    let mut slot = |key: &[u8]| -> Result<Vec<Action>, Error> {
-        match aa.get(key) {
+    let mut slot = |trigger: Trigger| -> Result<Vec<Action>, Error> {
+        match aa.get(trigger.key().as_bytes()) {
             Some(raw) => read_chain_inner(&mut w, raw, aa_id, caps),
             None => Ok(Vec::new()),
         }
     };
     Ok(Some(AdditionalActions {
-        enter: slot(b"E")?,
-        exit: slot(b"X")?,
-        mouse_down: slot(b"D")?,
-        mouse_up: slot(b"U")?,
-        focus: slot(b"Fo")?,
-        blur: slot(b"Bl")?,
-        page_open: slot(b"PO")?,
-        page_close: slot(b"PC")?,
-        page_visible: slot(b"PV")?,
-        page_invisible: slot(b"PI")?,
-        keystroke: slot(b"K")?,
-        format: slot(b"F")?,
-        validate: slot(b"V")?,
-        calculate: slot(b"C")?,
-        will_close: slot(b"WC")?,
-        will_save: slot(b"WS")?,
-        did_save: slot(b"DS")?,
-        will_print: slot(b"WP")?,
-        did_print: slot(b"DP")?,
+        enter: slot(Trigger::Enter)?,
+        exit: slot(Trigger::Exit)?,
+        mouse_down: slot(Trigger::MouseDown)?,
+        mouse_up: slot(Trigger::MouseUp)?,
+        focus: slot(Trigger::Focus)?,
+        blur: slot(Trigger::Blur)?,
+        page_open: slot(Trigger::PageOpen)?,
+        page_close: slot(Trigger::PageClose)?,
+        page_visible: slot(Trigger::PageVisible)?,
+        page_invisible: slot(Trigger::PageInvisible)?,
+        keystroke: slot(Trigger::Keystroke)?,
+        format: slot(Trigger::Format)?,
+        validate: slot(Trigger::Validate)?,
+        calculate: slot(Trigger::Calculate)?,
+        will_close: slot(Trigger::WillClose)?,
+        will_save: slot(Trigger::WillSave)?,
+        did_save: slot(Trigger::DidSave)?,
+        will_print: slot(Trigger::WillPrint)?,
+        did_print: slot(Trigger::DidPrint)?,
     }))
 }
 
@@ -509,8 +511,45 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     caps: &Caps,
 ) -> Result<Vec<Action>, Error> {
     let mut out = Vec::new();
+    walk_chain(w, root, within, caps, |w, d, id| {
+        let action = parse_single_action(w, d, id)?;
+        let read = action.is_some();
+        out.extend(action);
+        Ok(read)
+    })?;
+    Ok(out)
+}
+
+/// Walks the actions of the chain at `root`, written in object `within`,
+/// each action's dictionary and the object it's in given to `each`, in the
+/// order they run: an action, then what its `/Next` names (12.6.2). `each`
+/// says whether the action counts towards `caps`' length of a chain, past
+/// which it's the error; an object reached again isn't read again.
+pub(crate) fn walk_chain<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    w: &mut Walk<'s, R, S>,
+    root: &'o Object,
+    within: Option<ObjectId>,
+    caps: &Caps,
+    mut each: impl FnMut(&mut Walk<'s, R, S>, &'o Dict, Option<ObjectId>) -> Result<bool, Unreadable>,
+) -> Result<(), Error> {
+    let mut counted = 0;
     let mut visited: HashSet<ObjectId> = HashSet::new();
     let mut stack: Vec<(&'o Object, Option<ObjectId>)> = Vec::new();
+    // The action `d`, in object `id`, given, and its `/Next` put on the stack.
+    let mut action = |w: &mut Walk<'s, R, S>,
+                      d: &'o Dict,
+                      id: Option<ObjectId>,
+                      stack: &mut Vec<(&'o Object, Option<ObjectId>)>|
+     -> Result<(), Error> {
+        if counted >= caps.action_chain {
+            return Err(Error::TooLong);
+        }
+        counted += usize::from(each(w, d, id)?);
+        if let Some(next) = d.get(b"Next") {
+            stack.push((next, id));
+        }
+        Ok(())
+    };
     if w.rules == Rules::Pdfium {
         // By PDFium's rules the first action is read as `GetDictFor` reads
         // the key that holds it: a dictionary through two references, or a
@@ -518,7 +557,7 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         // `GetDirectObjectFor` and `GetDictAt` read them.
         if let Some((d, id)) = w.entries().dict_of(root, within, Fault::ActionInvalid)? {
             visited.extend(root.as_reference().and(id));
-            action_of(w, d, id, caps, &mut out, &mut stack)?;
+            action(w, d, id, &mut stack)?;
         }
     } else {
         stack.push((root, within));
@@ -537,7 +576,7 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             continue;
         }
         match obj.value() {
-            Value::Dict(d) => action_of(w, d, id, caps, &mut out, &mut stack)?,
+            Value::Dict(d) => action(w, d, id, &mut stack)?,
             Value::Array(arr) => {
                 for item in arr.iter().rev() {
                     stack.push((item, id));
@@ -547,28 +586,6 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 w.say(id, obj.at(), Fault::ActionInvalid);
             }
         }
-    }
-    Ok(out)
-}
-
-/// The action `d`, numbered `id`, read into `out`, and its `/Next` put on
-/// `stack`; past `caps`' length of a chain, the error.
-fn action_of<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    w: &mut Walk<'_, R, S>,
-    d: &'o Dict,
-    id: Option<ObjectId>,
-    caps: &Caps,
-    out: &mut Vec<Action>,
-    stack: &mut Vec<(&'o Object, Option<ObjectId>)>,
-) -> Result<(), Error> {
-    if out.len() >= caps.action_chain {
-        return Err(Error::TooLong);
-    }
-    if let Some(act) = parse_single_action(w, d, id)? {
-        out.push(act);
-    }
-    if let Some(next) = d.get(b"Next") {
-        stack.push((next, id));
     }
     Ok(())
 }
@@ -664,25 +681,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             Action::Launch { file, new_window }
         }
         b"JavaScript" => {
-            let has_script = match d.get(b"JS") {
-                Some(js_raw) => match w.reached(js_raw, id)? {
-                    Some((obj, js_id)) => match obj.value() {
-                        Value::String(Str::Bytes(_), _) | Value::Stream(_) => true,
-                        Value::String(Str::Encrypted(_), _) => {
-                            return Err(locked_string(js_id, "JS"));
-                        }
-                        _ => {
-                            w.say(js_id, obj.at(), Fault::ActionWrongType { key: "JS" });
-                            false
-                        }
-                    },
-                    None => false,
-                },
-                None => {
-                    w.say(id, None, Fault::ActionInvalid);
-                    false
-                }
-            };
+            let has_script = script::of_action(w, d, id)?.is_some();
             Action::JavaScript { has_script }
         }
         b"Hide" => {
@@ -707,7 +706,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 }
 
 /// `key` as a name (`GetNameFor`: in place by PDFium's rules).
-fn name_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+pub(crate) fn name_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
