@@ -121,7 +121,8 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 /// 5. `/Tx BMC`, then in a `q`..`Q` the box less the border's reach as a
 ///    clip (`re W n`), the text color (`da`'s, black where it gives none),
 ///    and the text in `BT`..`ET`, then `EMC`. With no text, `/Tx BMC EMC`
-///    with nothing between.
+///    with nothing between. Lines with no text in them, of line breaks
+///    alone, write no `BT`..`ET`.
 ///
 /// How the text is laid out, the box less the border's reach being the
 /// text box:

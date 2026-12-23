@@ -1340,6 +1340,18 @@ fn an_empty_text_is_an_empty_tx() {
     // A single line of line breaks alone shows nothing too.
     let ap = made(&TextField::new("\r\n")).unwrap();
     assert!(String::from_utf8_lossy(&ap.content).ends_with("/Tx BMC\nEMC\n"));
+    // Several lines of line breaks alone are laid out, and draw no text: no
+    // text object, and no font, in the clip.
+    let mut field = TextField::new("\r\n\n\r");
+    field.flags = FieldFlags::MULTILINE;
+    let ap = made(&field).unwrap();
+    let content = String::from_utf8_lossy(&ap.content);
+    assert!(content.contains("/Tx BMC\nq\n") && content.ends_with("Q\nEMC\n"));
+    assert!(
+        !content.contains("BT") && !content.contains("Tf"),
+        "{content}"
+    );
+    assert!(ap.needs.0.is_empty());
 }
 
 /// A box with no width or no height, or one that isn't finite, is no box;

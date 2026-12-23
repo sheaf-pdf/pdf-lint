@@ -782,7 +782,8 @@ impl Canvas {
     ///
     /// A resource is named only where a cell or a string is drawn in it, so
     /// a layout whose text is the first face's names the first face alone,
-    /// as [`draw_layout`](Self::draw_layout) writes it, byte for byte.
+    /// as [`draw_layout`](Self::draw_layout) writes it, byte for byte, and
+    /// one with nothing to draw (line breaks alone) writes no text object.
     ///
     /// Returns `false` and writes nothing where the layout can't be drawn
     /// whole: a face something is drawn in is past `fonts`, or a run names
@@ -805,9 +806,11 @@ impl Canvas {
         layout: &crate::wrap::LaidOutText,
         font_of: impl Fn(usize) -> Option<Res>,
     ) {
-        // Written where a line has codes or cells, as one font's layout is.
+        // Written where a string has codes: a layout of line breaks alone has
+        // lines, and nothing to draw.
         let first = (layout.lines.iter())
             .flat_map(strings)
+            .filter(|(_, _, codes)| !codes.is_empty())
             .find_map(|(face, _, _)| Some((face, font_of(face)?)));
         let Some((mut face_now, font)) = first else {
             return;

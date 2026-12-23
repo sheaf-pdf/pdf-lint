@@ -6345,6 +6345,59 @@ mod fallback {
         assert_eq!(drawn(|c| assert!(c.draw_layout_in(&[], &empty))).0, "");
     }
 
+    /// A layout no string of which has a code, one of line breaks alone or
+    /// one whose codes are cleared, in a line, in runs or in comb cells,
+    /// writes no text object and names no font; its clip opens and closes
+    /// what it opens. The first font named is the first a code is drawn in.
+    #[test]
+    fn a_layout_with_no_codes_writes_no_text_object() {
+        let helvetica = res(Std14::Helvetica);
+        let symbol = res(Std14::Symbol);
+        let both = [helvetica.clone(), symbol.clone()];
+        let fonts = WithFallback::new(&Std14::Helvetica, &Std14::Symbol, symbol.clone());
+        for text in ["\n", "\n\n\n"] {
+            let laid = layout_text(&fonts, text, BOX, &style()).unwrap();
+            assert!(!laid.lines.is_empty());
+            let nothing = (String::new(), Vec::new());
+            assert_eq!(
+                drawn(|c| assert!(c.draw_layout(helvetica.clone(), &laid))),
+                nothing
+            );
+            assert_eq!(drawn(|c| assert!(c.draw_layout_in(&both, &laid))), nothing);
+            let clipped = TextBoxStyle {
+                clip: true,
+                ..style()
+            };
+            let (content, named) = drawn(|c| {
+                (c.text_box_in(helvetica.clone(), &fonts, text, BOX, &clipped)).unwrap();
+            });
+            assert!(content.starts_with("q\n") && content.ends_with("W\nn\nQ\n"));
+            assert!(named.is_empty());
+        }
+
+        let comb = TextBoxStyle {
+            comb: Some(4),
+            ..style()
+        };
+        for style in [style(), comb] {
+            let mut laid = layout_text(&fonts, "a\u{3C0}", BOX, &style).unwrap();
+            let line = &mut laid.lines[0];
+            // The first face's codes cleared: the second's alone are drawn.
+            match line.cells.first_mut() {
+                Some(cell) => cell.codes.clear(),
+                None => line.runs[0].codes = 0..0,
+            }
+            let (content, named) = drawn(|c| assert!(c.draw_layout_in(&both, &laid)));
+            assert_eq!(named.as_slice(), std::slice::from_ref(&symbol));
+            assert_eq!(content.matches(" Tf\n").count(), 1, "{content}");
+            let line = &mut laid.lines[0];
+            line.cells.iter_mut().for_each(|cell| cell.codes.clear());
+            line.runs.iter_mut().for_each(|run| run.codes = 0..0);
+            let (content, named) = drawn(|c| assert!(c.draw_layout_in(&both, &laid)));
+            assert_eq!((content.as_str(), named.len()), ("", 0));
+        }
+    }
+
     /// A line all in one face is drawn as its codes whole, as they are when
     /// it's drawn; a line in several by its runs, and one whose run names
     /// bytes its codes don't have keeps the layout undrawn.

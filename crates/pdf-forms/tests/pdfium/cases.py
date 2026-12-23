@@ -1129,6 +1129,8 @@ def ap_cases():
                                      rect=b"[10 10 110 60]")])
     ap("ap-multiline-empty-line", [tx(MULTILINE, value=b"a\\r\\rb\\r", da=b"/Helv 8 Tf 0 g",
                                       rect=b"[10 10 110 60]")])
+    ap("ap-multiline-breaks-alone", [tx(MULTILINE, value=b"\\r\\r\\n\\n", da=b"/Helv 8 Tf 0 g",
+                                        rect=b"[10 10 110 60]")])
     ap("ap-multiline-long-word", [tx(MULTILINE, value=b"Supercalifragilistic expi-ali docious",
                                      da=b"/Helv 10 Tf 0 g", rect=b"[10 10 60 60]")])
     ap("ap-multiline-hyphens", [tx(MULTILINE, value=b"well-known state-of-the-art half-baked ideas",
