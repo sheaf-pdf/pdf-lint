@@ -516,7 +516,8 @@ impl fmt::Debug for WidgetPush {
 ///   there is a caption to draw, but where it's the widget's own, which
 ///   `pdf-annots` tells names no font.
 /// - **The captions** are `/MK`'s `/CA`, `/RC`, and `/AC`; with `/MK /TP 1`
-///   (the icon alone) and no icon, none is shown.
+///   (the icon alone) and no icon, none is shown. A `/TP` outside `0` to `6`
+///   is `0`, the caption alone (ISO 32000-2, Table 192, its default).
 /// - **The rollover and down appearances** are made where the highlighting
 ///   mode (`/H`) is `/P`, push, or `/T`, toggle (ISO 32000-2, Table 191).
 ///
@@ -524,7 +525,7 @@ impl fmt::Debug for WidgetPush {
 ///
 /// [`Unmade::NotButton`] for a field that isn't a push button field;
 /// [`Unmade::Icon`] for a widget whose `/MK` has an icon (`/I`, a stream)
-/// and whose caption isn't shown alone (`/TP` other than `0`), as no icon is
+/// and whose caption isn't shown alone (`/TP` from `1` to `6`), as no icon is
 /// drawn; [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
 /// [`Unmade::Budget`] where what's read is past what's left of `budget`;
 /// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures;
@@ -549,8 +550,13 @@ where
         TypedAnnot::Widget(typed) => (typed.appearance_chars.as_ref(), typed.highlight),
         _ => (None, HighlightMode::default()),
     };
-    let icon_only = mk.and_then(|mk| mk.text_position) == Some(1);
-    let caption_only = mk.and_then(|mk| mk.text_position).unwrap_or(0) == 0;
+    // A code that is none of the seven is the default, the caption alone, as
+    // PDFium's `CPDF_ApSettings::GetTextPosition` reads it.
+    let text_position = mk
+        .and_then(|mk| mk.text_position)
+        .filter(|tp| (0..=6).contains(tp))
+        .unwrap_or(0);
+    let (caption_only, icon_only) = (text_position == 0, text_position == 1);
     if !caption_only && has_icon(widget, objects, rules)? {
         return Err(Unmade::Icon);
     }

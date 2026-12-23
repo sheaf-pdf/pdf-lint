@@ -201,7 +201,7 @@ pub enum Unmade {
     #[error("the field isn't a button of the kind asked for")]
     NotButton,
     /// The push button shows an icon (`/MK /I`), which isn't drawn, and its
-    /// caption isn't shown alone (`/MK /TP` other than `0`): made without
+    /// caption isn't shown alone (`/MK /TP` from `1` to `6`): made without
     /// its icon, it would show nothing, or a caption where the icon's place
     /// was to be. From [`widget_push`](super::widget_push) and
     /// [`push_for_widget`](super::push_for_widget).

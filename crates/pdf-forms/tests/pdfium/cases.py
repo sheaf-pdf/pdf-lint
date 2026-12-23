@@ -863,6 +863,13 @@ def push_cases():
     ap("push-size-negative", [push(b"/DA (/Helv " + size + b" Tf 0 g) /MK << /CA (Neg) /BC [0] >>", i)
                               for i, size in enumerate((b"-10", b"0"))])
     as_kind("forms-ap-all")
+    # An icon beside a /TP that is none of its seven codes, by which the caption
+    # is shown alone, as at 0; 2^32 + 1 is past 32 bits, and reads as 0.
+    ap("push-text-position-odd",
+       [push(b"/DA (/Helv 10 Tf 0 g) /MK << /CA (Go) /I 50 0 R /TP " + tp + b" >>", i)
+        for i, tp in enumerate((b"0", b"7", b"-1", b"4294967297"))],
+       objs={50: stream(b"/Type /XObject /Subtype /Form /BBox [0 0 5 5] ", b"0 0 5 5 re f")})
+    as_kind("forms-ap-all")
     # A widget's own /DA held in each shape, over its field's and the form's,
     # as a text field's (ap-kid-da-held).
     held = [b"/DA null", b"/DA ()", b"/DA 99 0 R", b"/DA 60 0 R", b"/DA 61 0 R", b""]
