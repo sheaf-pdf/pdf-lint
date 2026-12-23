@@ -120,6 +120,7 @@ ap-comb-border-dash-array	forms-ap	ap-comb-border-dash-array.pdf
 ap-comb-multiline	forms-ap	ap-comb-multiline.pdf
 ap-comb-password	forms-ap	ap-comb-password.pdf
 ap-comb-no-maxlen	forms-ap	ap-comb-no-maxlen.pdf
+ap-comb-maxlen-zero	forms-ap	ap-comb-maxlen-zero.pdf
 ap-comb-described-auto	forms-ap	ap-comb-described-auto.pdf
 ap-comb-described-auto-cells	forms-ap	ap-comb-described-auto-cells.pdf
 ap-multiline-left	forms-ap	ap-multiline-left.pdf

@@ -1151,6 +1151,13 @@ def ap_cases():
     ap("ap-comb-multiline", [tx(b"/Ff 16781312 /MaxLen 5", value=b"123", da=b"/Helv 12 Tf 0 g")])
     ap("ap-comb-password", [tx(b"/Ff 16785408 /MaxLen 5", value=b"123", da=b"/Helv 12 Tf 0 g")])
     ap("ap-comb-no-maxlen", [tx(COMB, value=b"123", da=b"/Helv 12 Tf 0 g")])
+    # A /MaxLen that reads as 0, or below it, makes no cells either, at a size
+    # given in each alignment and at an automatic one.
+    ap("ap-comb-maxlen-zero",
+       [tx(COMB + b" /MaxLen " + n + b" /Q %d" % q, value=b"123", da=b"/Helv %d Tf 0 g" % size,
+           rect=b"[%d %d %d %d]" % (10 + 120 * j, 10 + 30 * i, 110 + 120 * j, 30 + 30 * i))
+        for i, n in enumerate((b"0", b"null", b"(5)", b"99 0 R", b"-3"))
+        for j, (q, size) in enumerate(((0, 12), (1, 12), (2, 12), (0, 0)))])
     ap("ap-comb-described-auto", [tx(COMB + b" /MaxLen 5", value=b"123", da=b"/Desc 0 Tf 0 g")])
     # Cells narrower than the box is tall, where the font's box and PDFium's
     # sizes give different sizes.
