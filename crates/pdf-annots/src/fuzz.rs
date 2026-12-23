@@ -115,6 +115,9 @@ pub const SEEDS: &[&[u8]] = &[
     // Replies by name, by a copy written in place, and in a loop of names; an
     // author and a state on a link and on a square.
     b"<< /Annots [1 0 R 2 0 R << /Subtype /Line /Rect [0 0 9 9] /L [0 0 9 9] /NM (c) /IRT (b) >> 3 0 R 4 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Square /Rect [0 0 9 9] /NM (a) /T (Ada) /StateModel (Marked) /State (Marked) >>\xff<< /Subtype /Text /Rect [0 0 9 9] /NM (b) /IRT << /Subtype /Square /NM (a) >> /State (Accepted) >>\xff<< /Subtype /Ink /Rect [0 0 9 9] /InkList [[0 0 9 9]] /NM (d) /IRT (d) >>\xff<< /Subtype /Link /Rect [0 0 9 9] /T (Ada) /State (None) >>",
+    // Two attachments: a file specification by reference, its file's stream
+    // with parameters, and a name alone.
+    b"<< /Annots [1 0 R 2 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /FileAttachment /Rect [0 0 20 20] /Name /Tag /FS 3 0 R >>\xff<< /Subtype /FileAttachment /Rect [30 0 50 20] /FS (a.txt) >>\xff<< /Type /Filespec /UF (a.txt) /F (A.TXT) /Desc (Notes) /AFRelationship /Odd /EF << /UF 4 0 R >> >>\xff<< /Subtype /text#2Fplain /Params << /Size 4 /ModDate (then) /CheckSum (0123456789abcdef) >> >>\nstream\ndata",
 ];
 
 /// Runs annotation, destination, action, and reply-thread checks over an

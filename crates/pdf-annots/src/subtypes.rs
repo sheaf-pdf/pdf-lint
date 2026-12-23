@@ -8,6 +8,7 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, ObjectId, Resolve, Value};
 use pdf_semantics::action::Action;
 use pdf_semantics::dest::Dest;
+use pdf_semantics::files::FileSpec;
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -895,29 +896,20 @@ impl AttachmentIcon {
 
 /// File-attachment annotation details (`/Subtype /FileAttachment`, ISO 32000-2
 /// §12.5.6.15).
-///
-/// Its `Debug` implementation reports `file_name`'s byte length rather than the
-/// filename string.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileAttachmentAnnot {
-    /// File name extracted from `/FS` (`/UF` or `/F`), if present.
-    pub file_name: Option<String>,
-    /// Indirect `ObjectId` of the `/FS` file specification dictionary, if
-    /// indirect.
-    pub fs_id: Option<ObjectId>,
+    /// `/FS`, read as pdf-semantics reads any file specification
+    /// ([`read_spec`](pdf_semantics::files::read_spec)): the file's name, its
+    /// description (`/Desc`), and the embedded stream that holds it, of which
+    /// nothing is decoded
+    /// ([`EmbeddedFile::bytes`](pdf_semantics::files::EmbeddedFile::bytes)
+    /// does that). Its `id` is none where the specification is written in the
+    /// annotation itself. `None` where there's no `/FS`, or none that's a file
+    /// specification.
+    pub spec: Option<FileSpec>,
     /// `/Name` icon (`PushPin` by default).
     pub icon: AttachmentIcon,
-}
-
-impl fmt::Debug for FileAttachmentAnnot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FileAttachmentAnnot")
-            .field("file_name_len", &self.file_name.as_ref().map(String::len))
-            .field("fs_id", &self.fs_id)
-            .field("icon", &self.icon)
-            .finish()
-    }
 }
 
 /// Redaction mark annotation details (`/Subtype /Redact`, ISO 32000-2
@@ -1297,15 +1289,11 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             Ok(TypedAnnot::Popup(PopupAnnot { parent, open }))
         }
         AnnotSubtype::FileAttachment => {
-            let (file_name, fs_id) = match dict.get(b"FS") {
-                Some(raw) => {
-                    let direct_ref = raw.as_reference();
-                    let name = reader.file_spec(raw, within, "FS")?;
-                    (name, direct_ref)
-                }
+            let spec = match dict.get(b"FS") {
+                Some(raw) => reader.file_spec(raw, within)?,
                 None => {
                     reader.say(within, None, Fault::WrongType { key: "FS" });
-                    (None, None)
+                    None
                 }
             };
             let icon = reader
@@ -1314,8 +1302,7 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     AttachmentIcon::from_name(&name)
                 });
             Ok(TypedAnnot::FileAttachment(FileAttachmentAnnot {
-                file_name,
-                fs_id,
+                spec,
                 icon,
             }))
         }

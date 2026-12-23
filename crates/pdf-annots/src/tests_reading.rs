@@ -1,15 +1,16 @@
 //! What's read of an annotation where files put it: an author and a state on
-//! any subtype, and a reply's target by reference, by name and in place.
+//! any subtype, and a reply's target by reference, by name and in place; and an
+//! attachment's file.
 
 use pdf_objects::fault::Place;
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, dict};
 
 use crate::tests::Store;
 use crate::{
-    Annot, AnnotState, Fault, MarkedState, ReplyTarget, ReviewState, page_annots, page_annots_with,
-    resolve_threads,
+    Annot, AnnotState, AttachmentIcon, Error, Fault, MarkedState, ReplyTarget, ReviewState,
+    TypedAnnot, page_annots, page_annots_with, resolve_threads,
 };
 
 const BOTH: [Rules; 2] = [Rules::Iso, Rules::Pdfium];
@@ -225,4 +226,94 @@ fn threads_follow_names_and_a_loop_of_them_ends() {
         assert!(threads.iter().all(|t| t.replies.is_empty()));
         assert_eq!(told.len(), 4);
     }
+}
+
+/// An attachment's `/FS` is read whole, its embedded stream by its number and
+/// not decoded: the specification's own object named, and none where it's
+/// written in the annotation. One that's a name alone, and none at all, are
+/// what they are; what isn't one is told.
+#[test]
+fn an_attachment_gives_its_file_specification() {
+    let mut store = Store::default();
+    // Data no filter reads: nothing is decoded.
+    let file = store.put_stream(
+        dict! { "Subtype" => Object::name("text/plain"), "Filter" => Object::name("Odd") },
+        b"data".to_vec(),
+    );
+    let spec = dict! {
+        "Type" => Object::name("Filespec"),
+        "UF" => Object::text("notes.txt"),
+        "F" => Object::text("NOTES.TXT"),
+        "Desc" => Object::text("Field notes"),
+        "EF" => dict! { "UF" => file },
+    };
+    let numbered = store.put(spec.clone());
+    let attached = |fs: Object| {
+        of(
+            "FileAttachment",
+            dict! { "FS" => fs, "Name" => Object::name("Tag") },
+        )
+    };
+    let own = store.put(attached(Object::from(spec)));
+    let page = dict! {
+        "Annots" => vec![
+            Object::from(attached(Object::from(numbered))),
+            Object::from(own),
+            Object::from(attached(Object::text("alone.txt"))),
+            Object::from(attached(Object::from(7))),
+            Object::from(of("FileAttachment", dict! {})),
+        ],
+    };
+    for rules in BOTH {
+        let mut told = Vec::new();
+        let mut budget = Budget::default();
+        let annots = page_annots_with(&store.objects, &page, None, rules, &mut budget, &mut told);
+        let annots = annots.unwrap();
+        let specs: Vec<_> = (annots.iter())
+            .map(|annot| match annot.typed() {
+                TypedAnnot::FileAttachment(attached) => attached,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        for (attached, id) in specs[..2].iter().zip([Some(numbered), None]) {
+            assert_eq!(attached.icon, AttachmentIcon::Tag);
+            let spec = attached.spec.as_ref().unwrap();
+            assert_eq!(spec.id, id);
+            assert_eq!(spec.name, "notes.txt");
+            assert_eq!(spec.file.as_deref(), Some("NOTES.TXT"));
+            assert_eq!(spec.description.as_deref(), Some("Field notes"));
+            let embedded = spec.embedded.as_ref().unwrap();
+            assert_eq!(embedded.stream_id, file);
+            assert_eq!(embedded.subtype.as_deref(), Some("text/plain"));
+        }
+        let alone = specs[2].spec.as_ref().unwrap();
+        assert_eq!((alone.id, &*alone.name), (None, "alone.txt"));
+        assert_eq!((&specs[3].spec, &specs[4].spec), (&None, &None));
+        told.retain(|(_, fault)| *fault != Fault::DirectAnnot);
+        let told: Vec<_> = told.into_iter().map(|(_, fault)| fault).collect();
+        let invalid = Fault::Semantics(pdf_semantics::Fault::FileSpecInvalid);
+        assert_eq!(told, [invalid, Fault::WrongType { key: "FS" }]);
+    }
+}
+
+/// The text a file specification keeps is charged to the call's memory: many
+/// attachments that share a long one run it out.
+#[test]
+fn an_attachment_s_text_is_charged() {
+    let mut store = Store::default();
+    let spec = store.put(dict! {
+        "UF" => Object::text(&"u".repeat(1_000)),
+        "F" => Object::text(&"f".repeat(1_000)),
+        "Desc" => Object::text(&"d".repeat(1_000)),
+    });
+    let page =
+        dict! { "Annots" => vec![Object::from(of("FileAttachment", dict! { "FS" => spec }))] };
+    let read = |memory: usize| {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        page_annots(&store.objects, &page, None, Rules::Iso, &mut budget).map(|annots| annots.len())
+    };
+    // The name is `/UF`'s again.
+    let least = 4_000 + size_of::<Annot<'_>>();
+    assert_eq!(read(least), Ok(1));
+    assert!(matches!(read(least - 1), Err(Error::Budget(_))));
 }
