@@ -23,7 +23,8 @@
 //!   PDFium's rules those no field of `/Fields` has
 //!   ([`Widget::is_adopted`]); [`Form::read`] reads no page.
 //! - [`Form::calculation_order`] gives the fields `/CO` lists, in the order
-//!   their scripts calculate them.
+//!   their scripts calculate them, and [`Form::alternate_name`] a field's
+//!   name for a person (`/TU`).
 //! - A choice field's options and selection, and a button field's export
 //!   values ([`Field::options`], [`Field::selected`], [`Field::selection`]),
 //!   are found with the field and decoded when they're asked for

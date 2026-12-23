@@ -1,12 +1,12 @@
-//! What of a form is read only when it's asked for, by a field's index: the
-//! order its fields are calculated in.
+//! What of a form is read only when it's asked for: the order its fields are
+//! calculated in, and, by a field's index, its alternate name.
 
 use std::collections::HashMap;
 
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{ObjectId, Resolve};
+use pdf_objects::{ObjectId, Resolve, access};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -86,5 +86,78 @@ impl<'o> Form<'o> {
             }
         }
         Ok(order)
+    }
+
+    /// The alternate name (`/TU`) of the field at `index` in
+    /// [`fields`](Self::fields), which names it to a person in place of its
+    /// partial name, in a message or to a screen reader (ISO 32000-2,
+    /// §12.7.4.1, Table 226). None where it has none, or no field is there.
+    ///
+    /// Under [`Rules::Iso`] it's the field's own. Under [`Rules::Pdfium`] a
+    /// field with none takes its nearest ancestor's, as PDFium's
+    /// `GetAlternateName` does (as of chromium/8152), and one that holds an
+    /// entry of no text, `null` among it, has none; but the text of a stream,
+    /// which PDFium reads, is none here and told. `rules` are those the form
+    /// was read under.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Budget`] where the fields gone through, a unit of
+    /// work each, or the name's text are past what's left of `budget`, or
+    /// [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
+    pub fn alternate_name<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        &self,
+        objects: R,
+        index: usize,
+        rules: Rules,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<String>, Error> {
+        let mut reader = Reader {
+            objects,
+            rules,
+            budget,
+            sink,
+        };
+        if rules == Rules::Iso {
+            let Some(field) = self.fields().get(index) else {
+                return Ok(None);
+            };
+            reader.budget.charge_work(1)?;
+            return reader.text_entry(field.dict(), field.id(), "TU");
+        }
+        let Some((_, held)) = self.held_up(&mut reader, index, "TU")? else {
+            return Ok(None);
+        };
+        // `GetUnicodeText` follows no reference that's held.
+        if held.object.as_reference().is_some() {
+            reader.say(held.owner, held.object.at(), Fault::WrongType { key: "TU" });
+            return Ok(None);
+        }
+        match reader.name_of(held, "TU")? {
+            Some(bytes) => Ok(Some(reader.decoded(bytes)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The attribute `key` of the field at `index`, its own or its nearest
+    /// ancestor's, held as the rules hold one
+    /// ([`Reader::attribute`]), with the index of the field that holds it; a
+    /// unit of work each field gone through.
+    fn held_up<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        &self,
+        reader: &mut Reader<'_, R, S>,
+        index: usize,
+        key: &'static str,
+    ) -> Result<Option<(usize, access::Reached<'o>)>, Error> {
+        let mut at = Some(index);
+        while let Some((index, field)) = at.and_then(|at| Some((at, self.fields().get(at)?))) {
+            reader.budget.charge_work(1)?;
+            if let Some(held) = reader.attribute(field.dict(), field.id(), key)? {
+                return Ok(Some((index, held)));
+            }
+            at = field.parent();
+        }
+        Ok(None)
     }
 }

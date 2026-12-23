@@ -117,7 +117,8 @@
 //! 9. What's read of the form when it's asked for (`asked_for`), alike
 //!    under `&mut ()` and a `Vec` sink, within the budget or refused for it:
 //!    `Form::calculation_order`, each index a field's, as many as `/CO` has
-//!    elements but for those told as naming none.
+//!    elements but for those told as naming none; and of each field
+//!    `Form::alternate_name`, none of the text past the budget's memory.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 
@@ -219,7 +220,9 @@ pub const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /Fields [2 0 R 5 0 R 4 0 R 7 0 R 9 0 R 10 0 R] >> >>\xff<< /T (a) /FT /Tx /V (up) /Kids [2 0 R 3 0 R] >>\xff<< /T (k) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (l) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (m) /Parent 1 0 R /Kids [5 0 R 6 0 R] >>\xff<< /T (n) /Parent 4 0 R >>\xff<< /Parent 4 0 R /Subtype /Widget >>\xff<< /Parent 8 0 R /FT /Ch /Ff 131072 /Subtype /Widget >>\xff<< /T (p) /V (v) >>\xff<< /T (x) /FT /Tx /Parent 10 0 R >>\xff<< /T (y) /FT /Tx /Parent 9 0 R >>\xff<< /Annots [3 0 R 2 0 R 6 0 R] >>",
     // An order fields are calculated in: a field, a widget of one, one listed
     // again, a reference to a reference, a dictionary in place, and a number.
+    // Then alternate names, a parent's and a kid's own.
     b"<< /AcroForm << /Fields [1 0 R 2 0 R] /CO [2 0 R 3 0 R 1 0 R 4 0 R << /T (a) >> 7 2 0 R] >> >>\xff<< /T (a) /FT /Tx >>\xff<< /T (b) /FT /Tx /Kids [3 0 R] >>\xff<< /Parent 2 0 R /Subtype /Widget >>\xff1 0 R",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /TU (Address) /Kids [2 0 R 3 0 R] >>\xff<< /T (b) /Parent 1 0 R /FT /Tx >>\xff<< /T (c) /Parent 1 0 R /FT /Tx /TU /Word >>",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
@@ -559,6 +562,17 @@ fn asked_for<'o, R: Resolve<'o> + Copy>(objects: R, form: &Form<'o>, rules: Rule
         // A unit of work each element.
         assert!((order.len() + left_out) as u64 <= within.bounds.work);
     }
+
+    // One past the fields is none.
+    for index in 0..=form.fields().len() {
+        let quiet = form.alternate_name(objects, index, rules, &mut within.budget(), &mut ());
+        let told = form.alternate_name(objects, index, rules, &mut within.budget(), &mut faults);
+        assert_eq!(quiet, told, "a sink changed an alternate name");
+        if let Ok(Some(name)) = &told {
+            assert!(index < form.fields().len() && name.len() <= within.bounds.memory);
+        }
+    }
+    let _ = format!("{faults:?}");
 }
 
 /// `haystack` before and after the first `needle` in it.

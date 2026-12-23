@@ -10,7 +10,8 @@
 //! decoded for it. A form read with its pages spends a unit of work each page
 //! and each element of its `/Annots`, and of memory what it keeps of each
 //! place, and its `/CO` a unit of work each element, and of memory what's
-//! kept of it. What's kept of a field, an item or a widget holds the text
+//! kept of it; a field's alternate name a unit of work each field it's
+//! looked for in, and of memory its text. What's kept of a field, an item or a widget holds the text
 //! decoded for it: a string many of them reach by reference is kept, and
 //! charged, once for each. A reference is followed as far as `pdf-objects`'
 //! `HOPS`.

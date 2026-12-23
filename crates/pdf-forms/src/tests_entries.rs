@@ -1,5 +1,5 @@
 //! What's read of a form when it's asked for: the order its fields are
-//! calculated in.
+//! calculated in, and a field's alternate name.
 
 use std::collections::BTreeMap;
 
@@ -7,7 +7,7 @@ use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Object, ObjectId};
+use pdf_objects::{Object, ObjectId, dict};
 
 use crate::{Error, Fault, Form, FormPage};
 
@@ -190,6 +190,124 @@ fn the_calculation_order_is_within_the_budget() {
     assert_eq!(within(Bounds::DEFAULT.with_memory(used)), Ok((len, used)));
     assert!(matches!(
         within(Bounds::DEFAULT.with_memory(used - 1)),
+        Err(Error::Budget(BudgetExhausted::Memory { .. }))
+    ));
+}
+
+/// The alternate name of the field `name`, and what's told of it.
+fn alternate(objects: &Objects, name: &str, rules: Rules) -> (Option<String>, Vec<Fault>) {
+    let form = read(objects, rules);
+    let index = form.find(name).unwrap();
+    let mut told: Vec<(Place, Fault)> = Vec::new();
+    let read = form.alternate_name(objects, index, rules, &mut Budget::default(), &mut told);
+    (
+        read.unwrap(),
+        told.into_iter().map(|(_, fault)| fault).collect(),
+    )
+}
+
+/// `/TU` is the field's own by ISO's rules, and its nearest ancestor's where
+/// it has none by PDFium's, a text string by both.
+#[test]
+fn an_alternate_name_is_inherited_by_pdfiums_rules_alone() {
+    let objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
+        (2, "<< /T (top) /TU (Your address) /Kids [3 0 R 6 0 R] >>"),
+        (3, "<< /T (mid) /Parent 2 0 R /Kids [4 0 R 5 0 R] >>"),
+        (4, "<< /T (own) /Parent 3 0 R /FT /Tx /TU 7 0 R >>"),
+        (5, "<< /T (none) /Parent 3 0 R /FT /Tx >>"),
+        (6, "<< /T (gone) /Parent 2 0 R /FT /Tx /TU 99 0 R >>"),
+        (7, "<FEFF00C9007400E90020>"),
+    ]);
+    let top = || Some("Your address".to_owned());
+    let own = || Some("\u{c9}t\u{e9} ".to_owned());
+    for (name, iso, pdfium) in [
+        ("top", top(), top()),
+        ("top.mid", None, top()),
+        ("top.mid.own", own(), own()),
+        ("top.mid.none", None, top()),
+        // A reference to no object isn't there to stop the inheritance.
+        ("top.gone", None, top()),
+    ] {
+        assert_eq!(alternate(&objects, name, Rules::Iso), (iso, vec![]));
+        assert_eq!(alternate(&objects, name, Rules::Pdfium), (pdfium, vec![]));
+    }
+
+    let form = read(&objects, Rules::Pdfium);
+    let mut budget = Budget::default();
+    let past = form.alternate_name(
+        &objects,
+        form.fields().len(),
+        Rules::Pdfium,
+        &mut budget,
+        &mut (),
+    );
+    assert_eq!(past, Ok(None));
+}
+
+/// By PDFium's rules an entry that's there stops the inheritance whatever it
+/// holds; a name's is text there, and a reference that leads to another none.
+#[test]
+fn an_alternate_name_of_no_text_is_none() {
+    let mut objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
+        (
+            2,
+            "<< /T (top) /TU (up) /Kids [3 0 R 4 0 R 5 0 R 6 0 R 10 0 R] >>",
+        ),
+        (3, "<< /T (null) /Parent 2 0 R /TU 7 0 R >>"),
+        (4, "<< /T (name) /Parent 2 0 R /TU /Word >>"),
+        (5, "<< /T (number) /Parent 2 0 R /TU 5 >>"),
+        (6, "<< /T (chained) /Parent 2 0 R /TU 8 0 R >>"),
+        (7, "null"),
+        (8, "9 0 R"),
+        (9, "(far)"),
+        (10, "<< /T (stream) /Parent 2 0 R /TU 11 0 R >>"),
+    ]);
+    objects.insert(id(11), Object::stream(dict! {}));
+    let wrong = || vec![Fault::WrongType { key: "TU" }];
+    let word = || Some("Word".to_owned());
+    for (name, iso, pdfium) in [
+        ("top.name", (None, wrong()), (word(), vec![])),
+        ("top.number", (None, wrong()), (None, wrong())),
+        ("top.stream", (None, wrong()), (None, wrong())),
+        (
+            "top.chained",
+            (Some("far".to_owned()), vec![]),
+            (None, wrong()),
+        ),
+    ] {
+        assert_eq!(alternate(&objects, name, Rules::Iso), iso, "{name}");
+        assert_eq!(alternate(&objects, name, Rules::Pdfium), pdfium, "{name}");
+    }
+    for rules in BOTH {
+        assert_eq!(alternate(&objects, "top.null", rules).0, None, "{rules:?}");
+    }
+}
+
+/// Each field gone through is a unit of work, and the name's text memory.
+#[test]
+fn an_alternate_name_is_within_the_budget() {
+    let objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
+        (2, "<< /T (a) /TU (ten bytes!) /Kids [3 0 R] >>"),
+        (3, "<< /T (b) /Parent 2 0 R /Kids [4 0 R] >>"),
+        (4, "<< /T (c) /Parent 3 0 R >>"),
+    ]);
+    let form = read(&objects, Rules::Pdfium);
+    let index = form.find("a.b.c").unwrap();
+    let within = |bounds: Bounds| {
+        let budget = &mut bounds.budget();
+        form.alternate_name(&objects, index, Rules::Pdfium, budget, &mut ())
+    };
+    let enough = Bounds::DEFAULT.with_work(3).with_memory(10);
+    assert_eq!(within(enough), Ok(Some("ten bytes!".into())));
+    assert!(matches!(
+        within(enough.with_work(2)),
+        Err(Error::Budget(BudgetExhausted::Work { .. }))
+    ));
+    assert!(matches!(
+        within(enough.with_memory(9)),
         Err(Error::Budget(BudgetExhausted::Memory { .. }))
     ));
 }
