@@ -68,10 +68,16 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
 
     /// What `read` reads over the same objects and rules, within the same
     /// budget, telling nothing.
-    pub(crate) fn quietly<T>(
-        &mut self,
-        read: impl FnOnce(&mut Reader<'_, &(dyn Resolve<'o> + '_), ()>) -> T,
-    ) -> T {
+    ///
+    /// The objects' lifetime is named, as Rust 1.92 otherwise takes `'o` to
+    /// outlive every choice of it, `'static` among them.
+    pub(crate) fn quietly<'q, T>(
+        &'q mut self,
+        read: impl FnOnce(&mut Reader<'_, &'q (dyn Resolve<'o> + 'q), ()>) -> T,
+    ) -> T
+    where
+        'o: 'q,
+    {
         read(&mut Reader {
             objects: &self.objects,
             rules: self.rules,
