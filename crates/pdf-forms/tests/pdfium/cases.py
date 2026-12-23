@@ -499,11 +499,124 @@ def cases():
         {"pdf": build_doc(None, b"[5 0 R]", {5: merged(b"lone", b"/FT /Tx /V (v)", 0)})},
     ))
 
+    adopted_cases()
+
     ap_cases()
     written()
     button_choice_cases()
     kind_cases()
     return list(ROWS)
+
+
+def adopted_cases():
+    """The widgets PDFium makes fields of from the page that lists them
+    (`FixPageFields`), as /Fields doesn't reach them."""
+    text = b"/FT /Tx "
+
+    def kid(parent, rest, row):
+        return b"<< " + rest + b" /Parent %d 0 R " % parent + WIDGET + b" " + rect(row) + b" >>"
+
+    def top(kids):
+        return b"<< /T (top) /FT /Tx /Ff 4096 /V (top) /Kids [" + kids + b"] >>"
+
+    # What makes one a field: a type, its own or its parent's (and not one
+    # two up, though a value and flags from there are inherited); a name,
+    # which one /T that's a reference to a reference doesn't give; a /Subtype
+    # and an element of /Annots each read where it's written, the element
+    # through one reference; a widget written in place among them.
+    add(
+        "forms-orphans",
+        b"[]",
+        b"[5 0 R 6 0 R 7 0 R 8 0 R 9 0 R << /T (direct) /FT /Tx /V (d) " + WIDGET + b" " + rect(5)
+        + b" >> 10 0 R 11 0 R 12 0 R]",
+        {
+            5: merged(b"untyped", b"/V (u)", 0),
+            6: kid(20, b"/T (k)", 1),
+            7: kid(21, b"/T (k)", 2),
+            8: kid(23, b"/T (k)", 3),
+            9: b"<< " + text + b"/V (nameless) " + WIDGET + b" " + rect(4) + b" >>",
+            10: b"14 0 R",
+            11: b"<< /T (subtype) /FT /Tx /Type /Annot /Subtype 25 0 R " + rect(7) + b" >>",
+            12: b"<< /T 26 0 R " + text + WIDGET + b" " + rect(8) + b" >>",
+            14: merged(b"chained", text, 6),
+            20: b"<< /T (one) /FT /Tx /Ff 4096 /V (up) >>",
+            21: b"<< /T (two) /Parent 22 0 R >>",
+            22: b"<< /T (type) /FT /Tx /V (up) >>",
+            23: b"<< /T (value) /FT /Tx /Parent 24 0 R >>",
+            24: b"<< /T (two) /Ff 4096 /V (up) >>",
+            25: b"/Widget",
+            26: b"27 0 R",
+            27: b"(chained)",
+        },
+    )
+    add(
+        "forms-orphan-parent-loop",
+        b"[]",
+        b"[5 0 R]",
+        {5: merged(b"a", text + b"/V (v) /Parent 6 0 R", 0), 6: b"<< /T (b) /Parent 5 0 R >>"},
+    )
+
+    # Under a field of the tree that doesn't list it: a nameless one is the
+    # field's widget, a named one a field under it.
+    add(
+        "forms-orphan-of-the-tree",
+        b"[5 0 R]",
+        b"[6 0 R 7 0 R 8 0 R]",
+        {5: top(b"6 0 R"), 6: widget(5, 0), 7: kid(5, b"/V (mine) /Ff 0", 1), 8: kid(5, b"/T (k) /V (own)", 2)},
+    )
+
+    # A field of its full name takes it, whatever the widget says: one with a
+    # widget and one with none. A field that has kids and no widget doesn't,
+    # nor does one with no type.
+    add(
+        "forms-orphan-joins",
+        b"[5 0 R 7 0 R]",
+        b"[5 0 R 6 0 R 8 0 R]",
+        {
+            5: merged(b"n", text + b"/V (five)", 0),
+            6: merged(b"n", b"/FT /Ch /V (six)", 1),
+            7: b"<< /T (none) /FT /Tx /V (seven) >>",
+            8: merged(b"none", text + b"/V (eight)", 2),
+        },
+    )
+    add(
+        "forms-orphan-joins-no-parent",
+        b"[5 0 R]",
+        b"[6 0 R 7 0 R]",
+        {5: top(b"6 0 R"), 6: kid(5, b"/T (a)", 0), 7: merged(b"top", text + b"/V (mine)", 1)},
+    )
+    add(
+        "forms-orphan-joins-no-untyped",
+        b"[5 0 R]",
+        b"[5 0 R 6 0 R]",
+        {5: merged(b"n", b"/V (five)", 0), 6: merged(b"n", text + b"/V (six)", 1)},
+    )
+
+    # Its own /Kids are read as an entry of /Fields has its own read: widgets
+    # its field has, fields with none of it in them though a page lists it,
+    # and none, which makes no field.
+    owner = merged(b"m", text + b"/V (v) /Kids [%s]", 0)
+    add(
+        "forms-orphan-with-kids",
+        b"[]",
+        b"[5 0 R 6 0 R]",
+        {5: owner % b"6 0 R", 6: widget(5, 1)},
+    )
+    add(
+        "forms-orphan-with-field-kids",
+        b"[]",
+        b"[5 0 R 6 0 R]",
+        {5: owner % b"6 0 R", 6: kid(5, b"/T (k)", 1)},
+    )
+    add("forms-orphan-with-no-kids", b"[]", b"[5 0 R]", {5: owner % b""})
+
+    # A form with no /Fields, an empty one, and one that is null.
+    for name, form in (("no-fields", b"<< /Fields null >>"), ("empty-form", b"<< >>"), ("null-form", b"null")):
+        ROWS.append((
+            "forms-orphan-" + name,
+            "forms",
+            {"pdf": build_doc(form, b"[5 0 R]", {5: merged(b"m", text + b"/V (v)", 0)})},
+        ))
 
 
 # `forms-ap`: a text field with a value and no /AP, whose appearance PDFium
@@ -1405,6 +1518,23 @@ def ap_cases():
          + b" /Rect [10 %d 110 %d] >>" % (10 + 30 * i, 30 + 30 * i))
         for i, entry in enumerate(kids)],
        fonts=[b"Helv"], fields=b"5 0 R 7 0 R 8 0 R")
+    # Widgets no field of /Fields has: of a name of their own, of a name a
+    # field of the tree has, which draws its value, and nameless under a
+    # field that doesn't list it; and those of a file with no form.
+    here = b"/DA (/Helv 12 Tf 0 g) " + WIDGET
+    ap("ap-orphans",
+       [b"<< /T (n) /FT /Tx /V (five) " + here + b" /Rect [10 10 110 30] >>",
+        b"<< /T (n) /FT /Tx /V (six) " + here + b" /Rect [10 40 110 60] >>",
+        b"<< /T (alone) /FT /Tx /V (seven) " + here + b" /Rect [10 70 110 90] >>",
+        b"<< /Parent 50 0 R /V (mine) " + WIDGET + b" /Rect [10 100 110 120] >>"],
+       fonts=[b"Helv"], fields=b"5 0 R 50 0 R",
+       objs={50: b"<< /T (top) /FT /Tx /V (top) /DA (/Helv 12 Tf 0 g) >>"})
+    ROWS.append((
+        "ap-no-form",
+        "forms-ap",
+        {"pdf": build_doc(None, b"[5 0 R << /T (direct) /FT /Tx /V (d) " + here + b" /Rect [10 40 110 60] >>]",
+                          {5: b"<< /T (lone) /FT /Tx /V (v) " + here + b" /Rect [10 10 110 30] >>"})},
+    ))
     # A comb field with no /MaxLen of its own takes its first widget's that
     # has one, for each of its widgets (PDFium's GetMaxLen): the second's
     # where the first has none, the first's before the second's, the

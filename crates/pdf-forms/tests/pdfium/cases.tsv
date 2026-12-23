@@ -36,6 +36,18 @@ forms-merged-with-no-kids	forms	forms-merged-with-no-kids.pdf
 forms-widget-outside-the-tree	forms	forms-widget-outside-the-tree.pdf
 forms-not-a-widget	forms	forms-not-a-widget.pdf
 forms-no-form	forms	forms-no-form.pdf
+forms-orphans	forms	forms-orphans.pdf
+forms-orphan-parent-loop	forms	forms-orphan-parent-loop.pdf
+forms-orphan-of-the-tree	forms	forms-orphan-of-the-tree.pdf
+forms-orphan-joins	forms	forms-orphan-joins.pdf
+forms-orphan-joins-no-parent	forms	forms-orphan-joins-no-parent.pdf
+forms-orphan-joins-no-untyped	forms	forms-orphan-joins-no-untyped.pdf
+forms-orphan-with-kids	forms	forms-orphan-with-kids.pdf
+forms-orphan-with-field-kids	forms	forms-orphan-with-field-kids.pdf
+forms-orphan-with-no-kids	forms	forms-orphan-with-no-kids.pdf
+forms-orphan-no-fields	forms	forms-orphan-no-fields.pdf
+forms-orphan-empty-form	forms	forms-orphan-empty-form.pdf
+forms-orphan-null-form	forms	forms-orphan-null-form.pdf
 ap-left-auto	forms-ap	ap-left-auto.pdf
 ap-left-12	forms-ap	ap-left-12.pdf
 ap-centre-auto	forms-ap	ap-centre-auto.pdf
@@ -172,6 +184,8 @@ ap-inherited-one-level	forms-ap	ap-inherited-one-level.pdf
 ap-inherited-two-levels	forms-ap	ap-inherited-two-levels.pdf
 ap-mixed-kids	forms-ap	ap-mixed-kids.pdf
 ap-merged-with-kids	forms-ap	ap-merged-with-kids.pdf
+ap-orphans	forms-ap	ap-orphans.pdf
+ap-no-form	forms-ap	ap-no-form.pdf
 ap-max-len-from-a-widget	forms-ap	ap-max-len-from-a-widget.pdf
 ap-max-len-held-by-null	forms-ap	ap-max-len-held-by-null.pdf
 ap-value-kinds	forms-ap	ap-value-kinds.pdf

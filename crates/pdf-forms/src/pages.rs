@@ -1,6 +1,7 @@
-//! The form read with its document's pages: where each widget is.
+//! The form read with its document's pages: where each widget is, and the
+//! ones only a page lists.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 
 use pdf_objects::access;
@@ -8,9 +9,10 @@ use pdf_objects::fault::Sink;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, ObjectId, Resolve};
 
+use crate::adopt::Widgets;
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::field::Field;
+use crate::form::Walk;
 use crate::phases::phase;
 use crate::read::Reader;
 
@@ -69,13 +71,13 @@ pub struct Placed {
 /// Which dictionary a widget is: its object, or, for one written in place,
 /// where it's held.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Key {
+pub(crate) enum Key {
     Object(ObjectId),
     Direct(usize),
 }
 
 impl Key {
-    fn of(dict: &Dict, id: Option<ObjectId>) -> Self {
+    pub(crate) fn of(dict: &Dict, id: Option<ObjectId>) -> Self {
         match id {
             Some(id) => Self::Object(id),
             None => Self::Direct(std::ptr::from_ref(dict) as usize),
@@ -83,11 +85,12 @@ impl Key {
     }
 }
 
-/// Finds where on `pages` each widget of `fields` is, telling each widget of
-/// theirs that's none of them.
+/// Finds where on `pages` each widget of `walk`'s fields is, telling each
+/// widget of theirs that's none of the tree's, and under [`Rules::Pdfium`]
+/// making it one of a field as PDFium does ([`Widgets::load`]).
 pub(crate) fn place<'o, R, S, P>(
     reader: &mut Reader<'_, R, S>,
-    fields: &mut [Field<'o>],
+    walk: &mut Walk<'o>,
     pages: P,
 ) -> Result<Vec<Placed>, Error>
 where
@@ -95,19 +98,10 @@ where
     S: Sink<Fault> + ?Sized,
     P: IntoIterator<Item = FormPage<'o>>,
 {
-    // Each widget's field and its index there; the first field of one that
-    // two share, whose `/Kids` arrays hold one direct dictionary.
-    let mut widgets: HashMap<Key, (usize, usize)> = HashMap::new();
-    for (index, field) in fields.iter().enumerate() {
-        let entry = size_of::<(Key, (usize, usize))>();
-        (reader.budget).charge_memory(field.widgets.len().saturating_mul(entry))?;
-        for widget in &field.widgets {
-            let key = Key::of(widget.dict, widget.id);
-            widgets.entry(key).or_insert((index, widget.index));
-        }
-    }
-
-    let mut placed = Vec::new();
+    let mut widgets = Widgets::of(walk, reader.budget)?;
+    // Each widget the pages list, and where: one that's in no field yet may
+    // be made one's by a later one, whose kid it is.
+    let mut listed = Vec::new();
     let mut told = HashSet::new();
     for page in pages {
         reader.budget.charge_work(1)?;
@@ -131,23 +125,38 @@ where
                 continue;
             };
             let key = Key::of(dict, id);
-            if let Some(&(field, widget)) = widgets.get(&key) {
-                reader.budget.charge_memory(size_of::<Placed>())?;
-                placed.push(Placed {
-                    page: page.index,
-                    slot,
-                    field,
-                    widget,
-                });
-                fields[field].widgets[widget].placed = true;
-            } else if is_widget(reader, dict, id.or(within))? {
-                reader.budget.charge_memory(size_of::<Key>())?;
-                if told.insert(key) {
-                    // Said of the widget's object, or of its place in the array's.
-                    let at = item.at().filter(|_| id.is_none());
-                    reader.say(id.or(within), at, Fault::WidgetInNoField);
-                }
+            let known = widgets.get(key);
+            if known.is_none() && !is_widget(reader, dict, id.or(within))? {
+                continue;
             }
+            let of_the_tree =
+                known.is_some_and(|(field, index)| !walk.fields[field].widgets[index].adopted);
+            reader
+                .budget
+                .charge_memory(size_of::<(usize, usize, Key)>() + size_of::<Key>())?;
+            if !of_the_tree && told.insert(key) {
+                // Said of the widget's object, or of its place in the array's.
+                let at = item.at().filter(|_| id.is_none());
+                reader.say(id.or(within), at, Fault::WidgetInNoField);
+            }
+            if known.is_none() && reader.rules == Rules::Pdfium {
+                widgets.load(reader, walk, (dict, id), within, 0)?;
+            }
+            listed.push((page.index, slot, key));
+        }
+    }
+
+    let mut placed = Vec::new();
+    for (page, slot, key) in listed {
+        if let Some((field, widget)) = widgets.get(key) {
+            reader.budget.charge_memory(size_of::<Placed>())?;
+            placed.push(Placed {
+                page,
+                slot,
+                field,
+                widget,
+            });
+            walk.fields[field].widgets[widget].placed = true;
         }
     }
     phase!(DEBUG, "form_pages", placed = placed.len());

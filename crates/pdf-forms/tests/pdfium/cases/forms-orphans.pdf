@@ -1,0 +1,96 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R << /T (direct) /FT /Tx /V (d) /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 160 110 180] >> 10 0 R 11 0 R 12 0 R] >>
+endobj
+5 0 obj
+<< /T (untyped) /V (u) /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 10 110 30] >>
+endobj
+6 0 obj
+<< /T (k) /Parent 20 0 R /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 40 110 60] >>
+endobj
+7 0 obj
+<< /T (k) /Parent 21 0 R /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 70 110 90] >>
+endobj
+8 0 obj
+<< /T (k) /Parent 23 0 R /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 100 110 120] >>
+endobj
+9 0 obj
+<< /FT /Tx /V (nameless) /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 130 110 150] >>
+endobj
+10 0 obj
+14 0 R
+endobj
+11 0 obj
+<< /T (subtype) /FT /Tx /Type /Annot /Subtype 25 0 R /Rect [10 220 110 240] >>
+endobj
+12 0 obj
+<< /T 26 0 R /FT /Tx /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 250 110 270] >>
+endobj
+14 0 obj
+<< /T (chained) /FT /Tx  /Type /Annot /Subtype /Widget /P 3 0 R /Rect [10 190 110 210] >>
+endobj
+20 0 obj
+<< /T (one) /FT /Tx /Ff 4096 /V (up) >>
+endobj
+21 0 obj
+<< /T (two) /Parent 22 0 R >>
+endobj
+22 0 obj
+<< /T (type) /FT /Tx /V (up) >>
+endobj
+23 0 obj
+<< /T (value) /FT /Tx /Parent 24 0 R >>
+endobj
+24 0 obj
+<< /T (two) /Ff 4096 /V (up) >>
+endobj
+25 0 obj
+/Widget
+endobj
+26 0 obj
+27 0 R
+endobj
+27 0 obj
+(chained)
+endobj
+xref
+0 28
+0000000000 65535 f 
+0000000009 00000 n 
+0000000085 00000 n 
+0000000142 00000 n 
+0000000000 65535 f 
+0000000369 00000 n 
+0000000470 00000 n 
+0000000573 00000 n 
+0000000676 00000 n 
+0000000781 00000 n 
+0000000886 00000 n 
+0000000909 00000 n 
+0000001004 00000 n 
+0000000000 65535 f 
+0000001106 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000001212 00000 n 
+0000001268 00000 n 
+0000001314 00000 n 
+0000001362 00000 n 
+0000001418 00000 n 
+0000001466 00000 n 
+0000001490 00000 n 
+0000001513 00000 n 
+trailer
+<< /Size 28 /Root 1 0 R >>
+startxref
+1539
+%%EOF

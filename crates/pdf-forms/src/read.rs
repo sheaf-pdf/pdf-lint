@@ -66,6 +66,20 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         }
     }
 
+    /// What `read` reads over the same objects and rules, within the same
+    /// budget, telling nothing.
+    pub(crate) fn quietly<T>(
+        &mut self,
+        read: impl FnOnce(&mut Reader<'_, &(dyn Resolve<'o> + '_), ()>) -> T,
+    ) -> T {
+        read(&mut Reader {
+            objects: &self.objects,
+            rules: self.rules,
+            budget: &mut *self.budget,
+            sink: &mut (),
+        })
+    }
+
     /// Follows `value` through its references to what it names: `None` for
     /// `null`, a dangling reference, a damaged object, or a loop of
     /// references; a chain past `pdf_objects::limits::HOPS` is

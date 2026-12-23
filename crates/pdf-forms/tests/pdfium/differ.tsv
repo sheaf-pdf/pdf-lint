@@ -1,8 +1,7 @@
 # Intentional differences from PDFium (chromium/8152): where PDFium reads fewer
-# fields than ISO 32000-2's inheritance gives, and the widgets it adopts from
-# pages; where an appearance made for a text, button, or choice field differs
-# from the one PDFium makes; and where a button group's states and value after
-# a press differ from PDFium's.
+# fields than ISO 32000-2's inheritance gives; where an appearance made for a
+# text, button, or choice field differs from the one PDFium makes; and where a
+# button group's states and value after a press differ from PDFium's.
 # A forms case: name	why
 # A forms-ap case: name	part	why, the part of its record that differs
 # (made, bbox, matrix, paint, clip, or text), in every annotation of the case
@@ -26,11 +25,7 @@ forms-direct-field	PDFium finds a widget's field through the widget's /Parent, w
 forms-type-on-widget-named-sibling	the type and flags a field takes from its nameless widget are its own alone, and its named kid inherits what its ancestors' dictionaries hold (flags 4096, and the type and value one up); PDFium copies the widget's /FT and /Ff into the field's dictionary as it loads the form, so the named kid inherits them
 forms-merged-with-field-kids	a field's own dictionary that is a widget too is one of its widgets though its kids are fields; PDFium makes no field of a parent whose kids are fields
 forms-merged-with-no-kids	a field whose /Kids is empty is a terminal field, and its own dictionary its widget; PDFium leaves out a field whose /Kids has no dictionary first
-forms-widget-outside-the-tree	PDFium adds a page's widget that has a /FT to the form though /Fields doesn't reach it; this reads the tree /Fields gives and sees no pages
-forms-kids-chained	PDFium reads /Kids by GetArrayFor, through one reference, so the /Kids written as a reference to a reference is no array to it or here and the walk down from /Fields reaches no widget; PDFium then adds the page's widget to the form as in forms-widget-outside-the-tree
-forms-kids-a-dictionary	a /Kids that is a dictionary is no array, to PDFium or here, so the walk down from /Fields reaches no widget; PDFium then adds the page's widget to the form as in forms-widget-outside-the-tree
-forms-fields-chained	PDFium reads /Fields by GetArrayFor, through one reference, so the /Fields written as a reference to a reference is no array to it or here and the walk reaches no field; PDFium then adds the page's widget to the form as in forms-widget-outside-the-tree
-forms-no-form	PDFium makes a form of a page's widgets where the catalog has no /AcroForm; here no /AcroForm is no form
+forms-orphan-joins-no-untyped	the answer for a widget is that of the field its full name finds, so the first widget, which PDFium gives no field for want of a type, is answered with the second's field, of the same name; here the first is the widget of the field of no type /Fields lists, as in forms-type-missing-or-unknown
 forms-value-stream-not-decoded	a text field's /V that is a text stream through a filter no reader takes, or an image's, is no text: its data isn't decoded as the filter has it (ISO 32000-2, 7.4), so the appearance draws no value and tells it, as a damaged one; PDFium takes a filter it doesn't decode for an image's and reads the data before it as the text, here the bytes as written
 forms-ap	clip	the text is always clipped to the box less the border's reach, as Acrobat writes it; PDFium writes the clip only where the text passes that box: wherever PDFium writes none, the clip here is that box
 forms-ap	tx	an empty text is an empty marked-content sequence, /Tx BMC EMC, as Acrobat writes it; PDFium writes none: wherever PDFium writes none, the sequence here is empty

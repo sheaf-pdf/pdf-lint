@@ -9,7 +9,7 @@ use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId};
 
-use crate::{Error, Fault, Form, FormPage};
+use crate::{Error, Fault, FieldFlags, FieldType, FieldValue, Form, FormPage, Quadding};
 
 const BOTH: [Rules; 2] = [Rules::Iso, Rules::Pdfium];
 
@@ -218,4 +218,267 @@ fn hostile_pages_run_the_budget_out() {
             Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ));
     }
+}
+
+type Shown = (String, Option<FieldType>, Option<String>, Vec<bool>);
+
+/// Every field as its full name, its type, its value where that's a string,
+/// and whether each of its widgets is adopted.
+fn fields(form: &Form<'_>) -> Vec<Shown> {
+    (form.fields().iter().enumerate())
+        .map(|(index, field)| {
+            let value = match field.value.as_deref() {
+                Some(FieldValue::Text(text)) => Some(text.clone()),
+                _ => None,
+            };
+            let widgets = field.widgets().iter();
+            (
+                form.full_name(index).unwrap(),
+                field.field_type,
+                value,
+                widgets.map(|widget| widget.is_adopted()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// By PDFium's rules a page's widget in no field `/Fields` reaches becomes
+/// one of the field its name names, else of one of its own; by ISO's it's in
+/// none. Either way it's told, once.
+#[test]
+fn a_pages_widget_is_adopted_under_pdfiums_rules_alone() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [3 0 R] /Q 2 >> >>"),
+        (2, "<< /Annots [3 0 R 4 0 R 5 0 R 6 0 R 6 0 R] >>"),
+        (3, "<< /T (a) /FT /Tx /V (tree) /Subtype /Widget >>"),
+        // Of the tree's name, whatever its own entries say; of its own name,
+        // one level down; and nameless under a field not in the tree.
+        (
+            4,
+            "<< /T (a) /FT /Ch /V (four) /MaxLen 7 /Subtype /Widget >>",
+        ),
+        (5, "<< /T (k) /Parent 7 0 R /Subtype /Widget >>"),
+        (6, "<< /Parent 8 0 R /FT /Tx /Ff 2 /Subtype /Widget >>"),
+        (7, "<< /T (up) /FT /Tx /V (seven) /Kids [9 0 R 5 0 R] >>"),
+        (8, "<< /T (bare) /V (eight) >>"),
+        (9, "<< /T (sibling) /Parent 7 0 R /Subtype /Widget >>"),
+    ]);
+    let text = Some(FieldType::Text);
+    let field = |name: &str, field_type, value: &str, adopted: &[bool]| {
+        (name.into(), field_type, Some(value.into()), adopted.into())
+    };
+
+    let (form, told) = file.form(&[2, 2], Rules::Pdfium);
+    assert_eq!(
+        fields(&form),
+        [
+            field("a", text, "tree", &[false, true]),
+            field("up", text, "seven", &[]),
+            field("up.k", text, "seven", &[true]),
+            field("bare", text, "eight", &[true]),
+        ]
+    );
+    let one = |page| {
+        [
+            at(page, 0, "a", 0),
+            at(page, 1, "a", 1),
+            at(page, 2, "up.k", 0),
+            at(page, 3, "bare", 0),
+            at(page, 4, "bare", 0),
+        ]
+    };
+    assert_eq!(places(&form), [one(0), one(1)].concat());
+    assert_eq!(form.roots(), [0, 1, 3]);
+    assert_eq!(
+        (form.fields()[1].kids(), form.fields()[2].parent()),
+        (&[2][..], Some(1))
+    );
+    // What a field of the tree inherits, one made here does; the second
+    // widget's `/MaxLen` is the field's, which has none; and a nameless
+    // widget's flags go with its type.
+    let all = form.fields();
+    assert!(
+        all.iter()
+            .all(|field| field.quadding == Some(Quadding::Right))
+    );
+    assert_eq!(
+        (all[0].max_len, all[3].flags),
+        (Some(7), FieldFlags::REQUIRED)
+    );
+    assert!(all[0].widgets()[0].is_merged() && !all[0].widgets()[1].is_merged());
+    assert!(all[2].widgets()[0].is_merged() && !all[3].widgets()[0].is_merged());
+    let loose = |told: &[(Place, Fault)]| -> Vec<_> {
+        let of = |(place, fault): &(Place, Fault)| (place.object.unwrap().number, fault.clone());
+        told.iter().map(of).collect()
+    };
+    let lost = [4, 5, 6].map(|number| (number, Fault::WidgetInNoField));
+    assert_eq!(loose(&told), lost);
+
+    let (form, told) = file.form(&[2, 2], Rules::Iso);
+    assert_eq!(fields(&form), [field("a", text, "tree", &[false])]);
+    assert_eq!(places(&form), [at(0, 0, "a", 0), at(1, 0, "a", 0)]);
+    assert_eq!(loose(&told), lost);
+
+    // Read alone, the form has the tree's by both.
+    for rules in BOTH {
+        let form = Form::read(&file.0, file.dict(1), rules, &mut Budget::default());
+        assert_eq!(form.unwrap().unwrap().fields().len(), 1);
+    }
+}
+
+/// An adopted widget's `/Kids` are read with it: widgets of its field, itself
+/// one more where it's a widget; fields where the first is one; and none
+/// where the first is no dictionary, though its kids are on the page. A
+/// widget a page lists before what makes it one has its place all the same.
+#[test]
+fn an_adopted_widgets_kids_are_read_with_it() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [] >> >>"),
+        (2, "<< /Annots [4 0 R 3 0 R 5 0 R 7 0 R 9 0 R] >>"),
+        (
+            3,
+            "<< /T (m) /FT /Tx /Subtype /Widget /Kids [4 0 R 4 0 R 12 0 R] >>",
+        ),
+        // No type, of its own or its parent's: only the kid of 3.
+        (4, "<< /Subtype /Widget >>"),
+        (
+            5,
+            "<< /T (g) /FT /Tx /Subtype /Widget /Kids [6 0 R 5 0 R] >>",
+        ),
+        (6, "<< /T (k) /Parent 5 0 R /Subtype /Widget >>"),
+        (
+            7,
+            "<< /T (n) /FT /Tx /Subtype /Widget /Kids [null 8 0 R] >>",
+        ),
+        (8, "<< /Parent 7 0 R /Subtype /Widget >>"),
+        (9, "<< /T (e) /FT /Tx /Subtype /Widget /Kids [] >>"),
+        (12, "<< /T (deep) /Parent 3 0 R /Subtype /Widget >>"),
+    ]);
+    let (form, _) = file.form(&[2], Rules::Pdfium);
+    let names: Vec<_> = (fields(&form).into_iter())
+        .map(|(name, _, _, widgets)| (name, widgets.len()))
+        .collect();
+    let named = |name: &str, widgets| (name.to_owned(), widgets);
+    assert_eq!(
+        names,
+        [
+            named("m", 2),
+            named("m.deep", 1),
+            named("g", 0),
+            named("g.k", 1)
+        ]
+    );
+    let own = &form.fields()[0].widgets()[1];
+    assert!(own.is_merged() && own.has_kids());
+    assert_eq!(places(&form), [at(0, 0, "m", 0), at(0, 1, "m", 1)]);
+
+    let (form, _) = file.form(&[2], Rules::Iso);
+    assert!(form.fields().is_empty());
+}
+
+/// With no `/AcroForm`, PDFium's rules make a form of the widgets adopted,
+/// with no dictionary; and none where none is, or by ISO's.
+#[test]
+fn a_file_with_no_form_has_one_of_its_pages_widgets() {
+    let file = File::of(&[
+        (1, "<< >>"),
+        (2, "<< /Annots [3 0 R 4 0 R] >>"),
+        (3, "<< /T (a) /FT /Tx /V (v) /Subtype /Widget >>"),
+        (4, "<< /T (untyped) /Subtype /Widget >>"),
+        (5, "<< /Annots [4 0 R] >>"),
+    ]);
+    let (form, told) = file.form(&[2], Rules::Pdfium);
+    assert_eq!((form.dict(), form.id()), (None, None));
+    assert_eq!(places(&form), [at(0, 0, "a", 0)]);
+    assert_eq!(told.len(), 2);
+    for (page, rules) in [(5, Rules::Pdfium), (2, Rules::Iso), (5, Rules::Iso)] {
+        let (form, told) = file.read(&[page], rules, Bounds::DEFAULT).unwrap();
+        assert!(form.is_none());
+        assert!(
+            told.iter()
+                .all(|(_, fault)| *fault == Fault::WidgetInNoField)
+        );
+        assert_eq!(told.len(), if page == 2 { 2 } else { 1 });
+    }
+}
+
+/// A loop of `/Parent`s ends the climb where it closes, a chain as deep as a
+/// field is read is read, and one deeper adopts nothing and is told.
+#[test]
+fn a_climb_ends_in_a_loop_and_at_its_depth() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [] >> >>"),
+        (2, "<< /Annots [3 0 R 5 0 R] >>"),
+        (3, "<< /T (a) /FT /Tx /Parent 4 0 R /Subtype /Widget >>"),
+        (4, "<< /T (b) /Parent 3 0 R >>"),
+        (5, "<< /T (c) /FT /Tx /Parent 5 0 R /Subtype /Widget >>"),
+    ]);
+    let (form, _) = file.form(&[2], Rules::Pdfium);
+    assert_eq!(places(&form), [at(0, 0, "b.a", 0), at(0, 1, "c", 0)]);
+
+    let chain = |above: usize| -> (usize, Vec<Fault>) {
+        let written: Vec<String> = (0..=above)
+            .map(|level| match level {
+                0 => "<< /T (w) /FT /Tx /Parent 4 0 R /Subtype /Widget >>".into(),
+                _ if level == above => "<< /T (top) >>".into(),
+                _ => format!("<< /T (n) /Parent {} 0 R >>", level + 4),
+            })
+            .collect();
+        let mut objects = vec![(1, "<< >>"), (2, "<< /Annots [3 0 R] >>")];
+        objects.extend((3..).zip(written.iter().map(String::as_str)));
+        let file = File::of(&objects);
+        let (form, told) = file.read(&[2], Rules::Pdfium, Bounds::DEFAULT).unwrap();
+        let read = form.map_or(0, |form| form.fields().len());
+        (read, told.into_iter().map(|(_, fault)| fault).collect())
+    };
+    let depth = crate::FIELD_DEPTH;
+    assert_eq!(chain(depth - 1), (depth, vec![Fault::WidgetInNoField]));
+    let refused = vec![Fault::WidgetInNoField, Fault::TooDeep];
+    assert_eq!(chain(depth), (0, refused.clone()));
+    assert_eq!(chain(depth + 1), (0, refused));
+}
+
+/// What adopting reads and keeps is the budget's: a unit of work for each
+/// ancestor of each widget, and the names it looks among by their bytes.
+#[test]
+fn hostile_adoptions_run_the_budget_out() {
+    // Fifty widgets, each under one long chain.
+    let chain: Vec<String> = (0..20)
+        .map(|level| format!("<< /T (n) /Parent {} 0 R >>", level + 101))
+        .collect();
+    let kid = "<< /FT /Tx /Parent 100 0 R /T (k) /Subtype /Widget >>";
+    let listed: String = (10..60).map(|number| format!("{number} 0 R ")).collect();
+    let annots = format!("<< /Annots [{listed}] >>");
+    let mut objects = vec![(1, "<< >>"), (2, annots.as_str())];
+    objects.extend((10..60).map(|number| (number, kid)));
+    objects.extend((100..).zip(chain.iter().map(String::as_str)));
+    let file = File::of(&objects);
+    let read = |bounds: Bounds| file.read(&[2], Rules::Pdfium, bounds).map(|_| ());
+    assert_eq!(read(Bounds::DEFAULT), Ok(()));
+    assert!(matches!(
+        read(Bounds::DEFAULT.with_work(50 * 20)),
+        Err(Error::Budget(BudgetExhausted::Work { .. }))
+    ));
+
+    // One widget, and a field of a long name with many kids of none.
+    let long = "n".repeat(1 << 16);
+    let root = format!(
+        "<< /T ({long}) /FT /Tx /Kids [{}] >>",
+        "<< /T (k) >>".repeat(64)
+    );
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [3 0 R] >> >>"),
+        (2, "<< /Annots [4 0 R] >>"),
+        (3, &root),
+        (4, "<< /T (a) /FT /Tx /Subtype /Widget >>"),
+    ]);
+    let read = |rules, memory| {
+        let read = file.read(&[2], rules, Bounds::DEFAULT.with_memory(memory));
+        read.map(|_| ())
+    };
+    assert_eq!(read(Rules::Iso, 1 << 20), Ok(()));
+    assert!(matches!(
+        read(Rules::Pdfium, 1 << 20),
+        Err(Error::Budget(BudgetExhausted::Memory { .. }))
+    ));
 }

@@ -13,7 +13,10 @@
 //!    parsed file or each object with an `/Annots`, the first listed twice:
 //!    each of its places (`Form::placed`), in the pages' order, names the
 //!    widget that page lists at that slot, and `Widget::is_placed` says
-//!    which have one.
+//!    which have one; with no `/AcroForm`, by PDFium's rules, it's a form
+//!    of no dictionary and at least one adopted widget
+//!    (`Widget::is_adopted`), of which there is none by ISO's rules or in a
+//!    form read alone.
 //! 4. `Debug` formatting never panics on a `Form`, `Field`, `Widget`, or
 //!    `Fault`.
 //! 5. Buttons and choices: for each field, `Field::options`, `selected`,
@@ -199,6 +202,13 @@ pub const SEEDS: &[&[u8]] = &[
     // one in no field; and one of a direct widget, its array a field's
     // `/Kids`.
     b"<< /AcroForm << /Fields [1 0 R 2 0 R] >> >>\xff<< /T (a) /FT /Tx /V (v) /Kids [3 0 R] >>\xff<< /T (b) /FT /Btn /Kids 8 0 R >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Type /Page /Annots 6 0 R >>\xff<< /Type /Page /Annots 6 0 R >>\xff[3 0 R 7 0 R 9 0 R null 3 0 R]\xff3 0 R\xff[<< /Parent 2 0 R /Subtype /Widget /Rect [0 30 20 50] >>]\xff<< /T (loose) /FT /Tx /V (o) /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /Type /Page /Annots 8 0 R >>",
+    // Pages' widgets no field of `/Fields` has: one of a name a field has,
+    // a nameless one of a field that doesn't list it, one two under a field
+    // that isn't listed, its sibling left out, one that is a widget with
+    // `/Kids`, and one whose kids are fields.
+    b"<< /AcroForm << /Fields [1 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (a) /FT /Tx /V (v) >>\xff<< /Annots [3 0 R 4 0 R 5 0 R 8 0 R 9 0 R 10 0 R << /T (d) /FT /Btn /Subtype /Widget >>] >>\xff<< /T (a) /FT /Ch /MaxLen 3 /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (k) /Parent 6 0 R /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /T (p) /FT /Tx /V (up) /Parent 7 0 R /Kids [5 0 R 1 0 R] >>\xff<< /T (q) /Q 1 /Parent 6 0 R >>\xff<< /T (m) /FT /Tx /Kids [9 0 R] /Subtype /Widget /Rect [0 90 90 110] >>\xff<< /Parent 8 0 R /Subtype /Widget /Rect [0 120 90 140] >>\xff<< /T (g) /FT /Tx /Kids [11 0 R 10 0 R] /Subtype /Widget >>\xff<< /T (h) /Parent 10 0 R /Subtype /Widget /Rect [0 150 90 170] >>",
+    // One nameless under a parent with no type, in a file with no form.
+    b"<< >>\xff<< /Annots [2 0 R 3 0 R] >>\xff<< /Parent 4 0 R /FT /Ch /Ff 131072 /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 4 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (p) /Opt [(a) (b)] /V (a) >>",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
@@ -372,7 +382,8 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(
             match (read, &kind) {
                 (Ok(None), kind) => assert!(matches!(kind, Ok(FormKind::None)), "{kind:?}"),
                 (Ok(Some(form)), Ok(kind)) => {
-                    assert_ne!(*kind, FormKind::None);
+                    // Adopted widgets alone make a form of no dictionary.
+                    assert_eq!(form.dict().is_none(), *kind == FormKind::None);
                     assert_eq!(form.has_xfa(), kind.has_xfa());
                 }
                 (Err(_), Ok(_)) | (_, Err(_)) => {}
@@ -380,7 +391,9 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(
         }
 
         if let Ok(Some(form)) = &alone {
-            assert!(form.placed().is_empty());
+            assert!(form.placed().is_empty() && form.dict().is_some());
+            let mut widgets = form.fields().iter().flat_map(|field| field.widgets());
+            assert!(widgets.all(|widget| !widget.is_adopted()));
             holds_as_a_tree(objects, form, rules, &within);
         }
         if let Ok(Some(form)) = &paged {
@@ -456,10 +469,10 @@ fn holds_as_a_tree<'o, R: Resolve<'o> + Streams + Copy>(
         let _ = field.kind();
         for widget in field.widgets() {
             // A merged widget is its field's own dictionary, and only one
-            // is, which alone may have `/Kids`.
+            // is, which alone may have `/Kids`, but for an adopted one.
             let own = std::ptr::eq(widget.dict(), field.dict());
             assert!(!widget.is_merged() || own, "a merged widget of another");
-            assert!(!widget.has_kids() || widget.is_merged());
+            assert!(!widget.has_kids() || widget.is_merged() || widget.is_adopted());
             let _ = format!("{widget:?}");
             let _ = widget.annot(objects, rules, &mut within.budget());
         }
@@ -468,6 +481,10 @@ fn holds_as_a_tree<'o, R: Resolve<'o> + Streams + Copy>(
         let merged = field.widgets().iter().filter(|widget| widget.is_merged());
         assert!(merged.count() <= 1, "a field merged with two widgets");
     }
+    let mut widgets = fields.iter().flat_map(|field| field.widgets());
+    let adopted = widgets.any(|widget| widget.is_adopted());
+    assert!(!adopted || rules == Rules::Pdfium);
+    assert!(adopted || form.dict().is_some());
     // Every widget is one of `terminals`' fields'.
     let shown: usize = form
         .terminals()

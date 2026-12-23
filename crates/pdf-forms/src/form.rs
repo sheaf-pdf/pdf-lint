@@ -30,7 +30,7 @@ use crate::read::{DictAt, EntryAt, Reader, locked_string};
 /// `Debug` prints counts and flags, never a field's name or value.
 #[derive(Clone)]
 pub struct Form<'o> {
-    dict: &'o Dict,
+    dict: Option<&'o Dict>,
     id: Option<ObjectId>,
     fields: Vec<Field<'o>>,
     roots: Vec<usize>,
@@ -100,7 +100,7 @@ impl<'o> Form<'o> {
             sink,
         };
         match reader.dict_entry(catalog, None, "AcroForm")? {
-            Some((dict, id)) => read_form(&mut reader, dict, id, caps).map(Some),
+            Some(form) => Ok(Some(read_form(&mut reader, Some(form), caps)?.whole())),
             None => Ok(None),
         }
     }
@@ -110,7 +110,22 @@ impl<'o> Form<'o> {
     /// [`read`](Self::read) reads, and where each of its widgets is on the
     /// pages ([`placed`](Self::placed)), each page's `/Annots` read once. A
     /// widget annotation of a page that is no widget of the tree is told as
-    /// [`Fault::WidgetInNoField`].
+    /// [`Fault::WidgetInNoField`], and by ISO 32000-2's rules is in no field,
+    /// as `/Fields` is what makes one (§12.7.3).
+    ///
+    /// By PDFium's rules such a widget is adopted
+    /// ([`Widget::is_adopted`](crate::Widget::is_adopted)) where PDFium as of
+    /// chromium/8152 makes it a field's: where it, or its `/Parent`, has an
+    /// `/FT`, and its full name, a nameless one's its parent's, isn't empty.
+    /// The first field of that name with a type, whether of the tree or
+    /// adopted, takes it, whatever the widget's own entries say, but for a
+    /// field whose kids are all fields; else it's a field of its own, under
+    /// its `/Parent`s, or a nameless one its parent's widget, a parent the
+    /// tree hasn't read with none of its other kids. The kids of one with
+    /// `/Kids` are read with it: widgets of its field, or, where the first is
+    /// a field, each a field and it itself none. With no `/AcroForm` they
+    /// make a form with no dictionary ([`dict`](Self::dict)); with none
+    /// adopted either, there's no form, as by ISO's rules.
     ///
     /// A page listed twice, or two that share an `/Annots` array, give their
     /// widgets' places at each; nothing else of a page is read. What's wrong
@@ -160,12 +175,12 @@ impl<'o> Form<'o> {
             budget,
             sink,
         };
-        let Some((dict, id)) = reader.dict_entry(catalog, None, "AcroForm")? else {
-            return Ok(None);
-        };
-        let mut form = read_form(&mut reader, dict, id, caps)?;
-        form.placed = pages::place(&mut reader, &mut form.fields, pages)?;
-        Ok(Some(form))
+        let written = reader.dict_entry(catalog, None, "AcroForm")?;
+        let mut read = read_form(&mut reader, written, caps)?;
+        read.form.placed = pages::place(&mut reader, &mut read.walk, pages)?;
+        // With no form dictionary, only a widget adopted makes a form.
+        let form = read.whole();
+        Ok(Some(form).filter(|form| written.is_some() || !form.fields.is_empty()))
     }
 
     /// Reads a form from its `/AcroForm` dictionary, `id` its object number
@@ -189,17 +204,19 @@ impl<'o> Form<'o> {
             budget,
             sink,
         };
-        read_form(&mut reader, dict, id, &Caps::DEFAULT)
+        Ok(read_form(&mut reader, Some((dict, id)), &Caps::DEFAULT)?.whole())
     }
 
-    /// The `/AcroForm` dictionary.
+    /// The `/AcroForm` dictionary, or `None` for a form made of its pages'
+    /// widgets alone, where the catalog names none
+    /// ([`read_on`](Self::read_on)).
     #[must_use]
-    pub const fn dict(&self) -> &'o Dict {
+    pub const fn dict(&self) -> Option<&'o Dict> {
         self.dict
     }
 
     /// The `/AcroForm` dictionary's object number, or `None` when the catalog
-    /// holds it directly.
+    /// holds it directly or names none.
     #[must_use]
     pub const fn id(&self) -> Option<ObjectId> {
         self.id
@@ -211,8 +228,9 @@ impl<'o> Form<'o> {
         &self.fields
     }
 
-    /// The indexes in [`fields`](Self::fields) of the fields `/Fields` lists,
-    /// in its order.
+    /// The indexes in [`fields`](Self::fields) of the tops of the tree: the
+    /// fields `/Fields` lists, in its order, then the top of each field made
+    /// of a page's widget ([`read_on`](Self::read_on)).
     #[must_use]
     pub fn roots(&self) -> &[usize] {
         &self.roots
@@ -430,7 +448,7 @@ impl fmt::Debug for Form<'_> {
 
 /// What a field hands down to its kids.
 #[derive(Clone, Default)]
-struct Inherited<'o> {
+pub(crate) struct Inherited<'o> {
     field_type: Option<FieldType>,
     flags: Option<FieldFlags>,
     value: Option<Arc<FieldValue<'o>>>,
@@ -450,7 +468,7 @@ struct Inherited<'o> {
     /// Whether a `/MaxLen` was held on the way down, a number or not, `null`
     /// included: a field below one takes none of its widgets' under PDFium's
     /// rules.
-    max_len_held: bool,
+    pub(crate) max_len_held: bool,
 }
 
 /// What an entry of `/Fields` or `/Kids` turned out to be.
@@ -460,16 +478,61 @@ enum Node<'o> {
     Skipped,
 }
 
-struct Walk<'o> {
-    fields: Vec<Field<'o>>,
-    handed: Vec<Inherited<'o>>,
-    depths: Vec<usize>,
-    by_id: HashMap<ObjectId, usize>,
+/// The walk over a form's fields, and what it has read.
+pub(crate) struct Walk<'o> {
+    pub(crate) fields: Vec<Field<'o>>,
+    pub(crate) roots: Vec<usize>,
+    /// What the form hands the fields at the top of the tree.
+    base: Inherited<'o>,
+    /// What each field hands its kids, and how deep it is.
+    pub(crate) handed: Vec<Inherited<'o>>,
+    pub(crate) depths: Vec<usize>,
+    pub(crate) by_id: HashMap<ObjectId, usize>,
     values: HashMap<(ObjectId, &'static str), Option<Arc<FieldValue<'o>>>>,
-    seen: HashSet<ObjectId>,
+    pub(crate) seen: HashSet<ObjectId>,
     count: usize,
     /// How deep a field is read ([`FIELD_DEPTH`](crate::FIELD_DEPTH)).
-    depth: usize,
+    pub(crate) depth: usize,
+}
+
+impl<'o> Walk<'o> {
+    /// Gives the field at `field` one more widget, found after its kids were
+    /// read, `within` the object it's in where it has no number. Under
+    /// PDFium's rules the field takes a `/MaxLen` from it as [`node`] has a
+    /// field take its first widget's that has one.
+    pub(crate) fn add_widget<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        &mut self,
+        reader: &mut Reader<'_, R, S>,
+        field: usize,
+        widget: Widget<'o>,
+        within: Option<ObjectId>,
+    ) -> Result<(), Error> {
+        let has = |widget: &Widget<'_>| !widget.merged && widget.dict.get("MaxLen").is_some();
+        let into = &mut self.fields[field];
+        let first = has(&widget) && !into.widgets.iter().any(has);
+        into.widgets.push(widget);
+        if reader.rules == Rules::Pdfium && first && !self.handed[field].max_len_held {
+            into.max_len = reader
+                .int_entry(widget.dict, widget.id.or(within), "MaxLen")?
+                .and_then(|n| u32::try_from(n).ok());
+        }
+        Ok(())
+    }
+}
+
+/// A form as it's read: its own entries, and the walk over its fields, which
+/// are the form's once the walk is done.
+struct Read<'o> {
+    form: Form<'o>,
+    walk: Walk<'o>,
+}
+
+impl<'o> Read<'o> {
+    fn whole(self) -> Form<'o> {
+        let mut form = self.form;
+        (form.fields, form.roots) = (self.walk.fields, self.walk.roots);
+        form
+    }
 }
 
 /// The default resources (`/DR`) of the form `dict`, object `id`, and their
@@ -531,27 +594,31 @@ pub(crate) fn catalog_fonts<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     }
 }
 
+/// Reads the form `written`, its dictionary and that's object number, and the
+/// tree its `/Fields` gives; a form of no entries and no fields for none.
 fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
-    dict: &'o Dict,
-    id: Option<ObjectId>,
+    written: Option<DictAt<'o>>,
     caps: &Caps,
-) -> Result<Form<'o>, Error> {
-    let da = reader.bytes_entry(dict, id, "DA")?;
-    #[cfg(feature = "text-layout")]
-    let form_da = font_map_da(reader, dict, id)?;
-    let quadding = (reader.int_entry(dict, id, "Q")?).map(|n| Quadding::from_pdf_int(i64::from(n)));
-    let need_appearances = reader
-        .bool_entry(dict, id, "NeedAppearances")?
-        .unwrap_or(false);
-    let sig_flags = reader
-        .int_entry(dict, id, "SigFlags")?
-        .map_or(0, |n| n as u32);
-    let has_xfa = crate::kind::has_xfa(reader, dict, id)?;
-    let (resources, fonts) = default_resources(reader, dict, id)?;
-
+) -> Result<Read<'o>, Error> {
+    let mut form = Form {
+        dict: written.map(|(dict, _)| dict),
+        id: written.and_then(|(_, id)| id),
+        fields: Vec::new(),
+        roots: Vec::new(),
+        placed: Vec::new(),
+        da: None,
+        quadding: None,
+        need_appearances: false,
+        sig_flags: 0,
+        has_xfa: false,
+        resources: None,
+        fonts: None,
+    };
     let mut walk = Walk {
         fields: Vec::new(),
+        roots: Vec::new(),
+        base: Inherited::default(),
         handed: Vec::new(),
         depths: Vec::new(),
         by_id: HashMap::new(),
@@ -560,15 +627,32 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         count: 0,
         depth: caps.depth,
     };
-    let mut roots = Vec::new();
+    let Some((dict, id)) = written else {
+        return Ok(Read { form, walk });
+    };
+    form.da = reader.bytes_entry(dict, id, "DA")?;
+    #[cfg(feature = "text-layout")]
+    let form_da = font_map_da(reader, dict, id)?;
+    form.quadding =
+        (reader.int_entry(dict, id, "Q")?).map(|n| Quadding::from_pdf_int(i64::from(n)));
+    form.need_appearances = reader
+        .bool_entry(dict, id, "NeedAppearances")?
+        .unwrap_or(false);
+    form.sig_flags = reader
+        .int_entry(dict, id, "SigFlags")?
+        .map_or(0, |n| n as u32);
+    form.has_xfa = crate::kind::has_xfa(reader, dict, id)?;
+    (form.resources, form.fonts) = default_resources(reader, dict, id)?;
+
+    walk.base = Inherited {
+        da: form.da.clone(),
+        #[cfg(feature = "text-layout")]
+        form_da,
+        quadding: form.quadding,
+        ..Inherited::default()
+    };
     if let Some((entries, within)) = reader.array_entry(dict, id, "Fields")? {
-        let inherited = Inherited {
-            da: da.clone(),
-            #[cfg(feature = "text-layout")]
-            form_da,
-            quadding,
-            ..Inherited::default()
-        };
+        let inherited = walk.base.clone();
         let mut deferred = Vec::new();
         for raw in entries {
             if has_parent_dict(reader, raw, within)? {
@@ -576,11 +660,11 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             } else if let Node::Field(index) = node(
                 reader, &mut walk, raw, within, None, &inherited, 0, false, false,
             )? {
-                roots.push(index);
+                walk.roots.push(index);
             }
         }
         if !deferred.is_empty() {
-            attach_deferred(reader, &mut walk, &mut roots, &deferred, within, &inherited)?;
+            attach_deferred(reader, &mut walk, &deferred, within, &inherited)?;
         }
     }
     phase!(
@@ -589,21 +673,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         fields = walk.fields.len(),
         entries = walk.count
     );
-
-    Ok(Form {
-        dict,
-        id,
-        fields: walk.fields,
-        roots,
-        placed: Vec::new(),
-        da,
-        quadding,
-        need_appearances,
-        sig_flags,
-        has_xfa,
-        resources,
-        fonts,
-    })
+    Ok(Read { form, walk })
 }
 
 /// Whether `raw` in `/Fields` resolves to a dictionary whose `/Parent` also
@@ -665,7 +735,6 @@ fn is_field_kid<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     walk: &mut Walk<'o>,
-    roots: &mut Vec<usize>,
     deferred: &[&'o Object],
     within: Option<ObjectId>,
     form_inherited: &Inherited<'o>,
@@ -786,7 +855,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     if let Some((p_idx, _)) = cur_parent {
                         walk.fields[p_idx].kids.push(idx);
                     } else {
-                        roots.push(idx);
+                        walk.roots.push(idx);
                     }
                     cur_parent = Some((idx, Some(p_id)));
                 }
@@ -826,22 +895,8 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 )? {
                     Node::Field(kid) => walk.fields[p_idx].kids.push(kid),
                     Node::Widget(mut widget) => {
-                        let was_unheld = reader.rules == Rules::Pdfium
-                            && !walk.handed[p_idx].max_len_held
-                            && walk.fields[p_idx].max_len.is_none()
-                            && !walk.fields[p_idx]
-                                .widgets
-                                .iter()
-                                .any(|w| !w.merged && w.dict.get("MaxLen").is_some());
-                        let w_dict = widget.dict;
-                        let w_at = widget.id.or(p_id);
                         widget.index = walk.fields[p_idx].widgets.len();
-                        walk.fields[p_idx].widgets.push(widget);
-                        if was_unheld && w_dict.get("MaxLen").is_some() {
-                            walk.fields[p_idx].max_len = reader
-                                .int_entry(w_dict, w_at, "MaxLen")?
-                                .and_then(|n| u32::try_from(n).ok());
-                        }
+                        walk.add_widget(reader, p_idx, widget, p_id)?;
                     }
                     Node::Skipped => {}
                 }
@@ -861,7 +916,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     false,
                     false,
                 )? {
-                    roots.push(idx);
+                    walk.roots.push(idx);
                 }
             }
         }
@@ -925,6 +980,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             merged: false,
             has_kids: false,
             placed: false,
+            adopted: false,
             // Its place among its field's widgets, known where it's kept.
             index: 0,
         }));
@@ -952,9 +1008,176 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let at = id.or(within);
     // A terminal field's `/T` written as a reference is read as PDFium's
     // form loader copies it in place, under its rules.
-    let copied = reader.rules == Rules::Pdfium
-        && !mixed
-        && dict.get("T").and_then(Object::as_reference).is_some();
+    let pdfium = reader.rules == Rules::Pdfium;
+    let above = parent.map(|(index, _)| index);
+    let index = own_field(
+        reader,
+        walk,
+        (dict, id),
+        within,
+        above,
+        inherited,
+        depth,
+        pdfium && !mixed,
+    )?;
+    let handed = walk.handed[index].clone();
+    let mut field_type = handed.field_type;
+
+    match kids {
+        Some((entries, kids_within)) => {
+            // Whether the first kid is a widget.
+            let mut leads = false;
+            for (place, raw) in entries.iter().enumerate() {
+                match node(
+                    reader,
+                    walk,
+                    raw,
+                    kids_within,
+                    Some((index, id)),
+                    &handed,
+                    depth + 1,
+                    mixed && !pdfium,
+                    false,
+                )? {
+                    Node::Field(kid) => walk.fields[index].kids.push(kid),
+                    Node::Widget(mut widget) => {
+                        leads |= place == 0;
+                        widget.index = walk.fields[index].widgets.len();
+                        walk.fields[index].widgets.push(widget);
+                    }
+                    Node::Skipped => {}
+                }
+            }
+            // By PDFium's rules a field with no `/FT` entry of its own takes
+            // the type of its first widget that has one: a field whose first
+            // kid is a widget is read as a terminal one at once, by the type
+            // it inherits where there is one, and any other only as its
+            // widget is, by its own entry alone.
+            if pdfium && dict.get("FT").is_none() && (!leads || field_type.is_none()) {
+                type_from_widget(reader, &mut walk.fields[index], at)?;
+                field_type = walk.fields[index].field_type;
+            }
+            // A field that is a widget too, though it has a `/Kids` array:
+            // one more of its widgets, after its kids', so none of theirs
+            // moves.
+            if dict.get("Subtype").and_then(Object::as_name) == Some(b"Widget") {
+                let field = &mut walk.fields[index];
+                field.widgets.push(Widget {
+                    dict,
+                    id,
+                    merged: true,
+                    has_kids: true,
+                    placed: false,
+                    adopted: false,
+                    index: field.widgets.len(),
+                });
+            }
+        }
+        None => {
+            if parent.is_none() && walk.fields[index].name.is_none() {
+                reader.say(at, None, Fault::MissingName);
+            }
+            // A field that is its own widget: one dictionary holds both (or a
+            // nameless widget kid promoted to a terminal field alongside field
+            // siblings).
+            if !pending_kid
+                && (as_field
+                    || dict.get("Subtype").and_then(Object::as_name) == Some(b"Widget")
+                    || dict.get("Rect").is_some())
+            {
+                walk.fields[index].widgets.push(Widget {
+                    dict,
+                    id,
+                    merged: true,
+                    has_kids: false,
+                    placed: false,
+                    adopted: false,
+                    index: 0,
+                });
+            }
+        }
+    }
+    // Under PDFium's rules a field with no `/MaxLen` of its own or an
+    // ancestor's takes the first of its widgets' own, as PDFium as of
+    // chromium/8152 reads a field's (`core/fpdfdoc/cpdf_formfield.cpp`,
+    // `GetMaxLen`): the first widget whose dictionary has the key, whatever
+    // it holds, and none where that's no number of 0 or more. An entry that
+    // holds `null` is one, as PDFium's dictionaries keep it, so the widgets
+    // aren't read below it; one that reaches no object isn't. ISO 32000-2
+    // gives the entry to fields alone (§12.7.5.3). A field that is its own
+    // widget has one dictionary, whose entry was read above: it isn't read
+    // again, which would tell what is wrong with it a second time.
+    if pdfium && !handed.max_len_held {
+        let first = (walk.fields[index].widgets.iter())
+            .find(|widget| !widget.merged && widget.dict.get("MaxLen").is_some())
+            .map(|widget| (widget.dict, widget.id.or(at)));
+        if let Some((widget, within)) = first {
+            walk.fields[index].max_len = reader
+                .int_entry(widget, within, "MaxLen")?
+                .and_then(|n| u32::try_from(n).ok());
+        }
+    }
+    let field = &walk.fields[index];
+    let shown = field.is_terminal() || field.widgets.iter().any(|widget| !widget.merged);
+    if !pending_kid && shown && field_type.is_none() {
+        reader.say(at, None, Fault::MissingFieldType);
+    }
+    Ok(Node::Field(index))
+}
+
+/// Loads the field `dict` under `parent`, or at the top of the tree, by what
+/// it itself holds alone: its `/Kids` aren't read, and it's no widget yet.
+/// `copied` is [`own_field`]'s. It costs what a field the walk reaches costs.
+pub(crate) fn enter<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    walk: &mut Walk<'o>,
+    (dict, id): DictAt<'o>,
+    within: Option<ObjectId>,
+    parent: Option<usize>,
+    copied: bool,
+) -> Result<usize, Error> {
+    walk.count += 1;
+    reader.budget.charge_work(1)?;
+    reader.budget.charge_memory(size_of::<Field<'_>>())?;
+    walk.seen.extend(id);
+    let (inherited, depth) = match parent {
+        Some(above) => (walk.handed[above].clone(), walk.depths[above] + 1),
+        None => (walk.base.clone(), 0),
+    };
+    let index = own_field(
+        reader,
+        walk,
+        (dict, id),
+        within,
+        parent,
+        &inherited,
+        depth,
+        copied,
+    )?;
+    match parent {
+        Some(above) => walk.fields[above].kids.push(index),
+        None => walk.roots.push(index),
+    }
+    Ok(index)
+}
+
+/// Reads what the field `dict` itself holds, over what it inherits, as one
+/// more of the walk's fields, with no kids and no widgets yet, and gives its
+/// index. `copied` says that a `/T` written as a reference is read as
+/// PDFium's form loader copies a terminal field's in place.
+#[expect(clippy::too_many_arguments)]
+fn own_field<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    walk: &mut Walk<'o>,
+    (dict, id): DictAt<'o>,
+    within: Option<ObjectId>,
+    parent: Option<usize>,
+    inherited: &Inherited<'o>,
+    depth: usize,
+    copied: bool,
+) -> Result<usize, Error> {
+    let at = id.or(within);
+    let copied = copied && dict.get("T").and_then(Object::as_reference).is_some();
     let name = if copied {
         reader.copied_text(dict, at, "T")?
     } else {
@@ -965,7 +1188,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     // inheritance whatever it holds; by ISO's, one of the wrong type is
     // told and the parent's taken.
     let pdfium = reader.rules == Rules::Pdfium;
-    let mut field_type = match reader.attribute(dict, at, "FT")? {
+    let field_type = match reader.attribute(dict, at, "FT")? {
         Some(held) => match reader.name_of(held, "FT")? {
             Some(ft) => known_type(reader, at, ft),
             None if pdfium => None,
@@ -1044,12 +1267,12 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         max_len,
         max_len_held,
     };
-    walk.handed.push(handed.clone());
+    walk.handed.push(handed);
     walk.depths.push(depth);
     walk.fields.push(Field {
         dict,
         id,
-        parent: parent.map(|(index, _)| index),
+        parent,
         kids: Vec::new(),
         widgets: Vec::new(),
         name,
@@ -1067,105 +1290,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         selected,
         top_index,
     });
-
-    match kids {
-        Some((entries, kids_within)) => {
-            // Whether the first kid is a widget.
-            let mut leads = false;
-            for (place, raw) in entries.iter().enumerate() {
-                match node(
-                    reader,
-                    walk,
-                    raw,
-                    kids_within,
-                    Some((index, id)),
-                    &handed,
-                    depth + 1,
-                    mixed && !pdfium,
-                    false,
-                )? {
-                    Node::Field(kid) => walk.fields[index].kids.push(kid),
-                    Node::Widget(mut widget) => {
-                        leads |= place == 0;
-                        widget.index = walk.fields[index].widgets.len();
-                        walk.fields[index].widgets.push(widget);
-                    }
-                    Node::Skipped => {}
-                }
-            }
-            // By PDFium's rules a field with no `/FT` entry of its own takes
-            // the type of its first widget that has one: a field whose first
-            // kid is a widget is read as a terminal one at once, by the type
-            // it inherits where there is one, and any other only as its
-            // widget is, by its own entry alone.
-            if pdfium && dict.get("FT").is_none() && (!leads || field_type.is_none()) {
-                type_from_widget(reader, &mut walk.fields[index], at)?;
-                field_type = walk.fields[index].field_type;
-            }
-            // A field that is a widget too, though it has a `/Kids` array:
-            // one more of its widgets, after its kids', so none of theirs
-            // moves.
-            if dict.get("Subtype").and_then(Object::as_name) == Some(b"Widget") {
-                let field = &mut walk.fields[index];
-                field.widgets.push(Widget {
-                    dict,
-                    id,
-                    merged: true,
-                    has_kids: true,
-                    placed: false,
-                    index: field.widgets.len(),
-                });
-            }
-        }
-        None => {
-            if parent.is_none() && walk.fields[index].name.is_none() {
-                reader.say(at, None, Fault::MissingName);
-            }
-            // A field that is its own widget: one dictionary holds both (or a
-            // nameless widget kid promoted to a terminal field alongside field
-            // siblings).
-            if !pending_kid
-                && (as_field
-                    || dict.get("Subtype").and_then(Object::as_name) == Some(b"Widget")
-                    || dict.get("Rect").is_some())
-            {
-                walk.fields[index].widgets.push(Widget {
-                    dict,
-                    id,
-                    merged: true,
-                    has_kids: false,
-                    placed: false,
-                    index: 0,
-                });
-            }
-        }
-    }
-    // Under PDFium's rules a field with no `/MaxLen` of its own or an
-    // ancestor's takes the first of its widgets' own, as PDFium as of
-    // chromium/8152 reads a field's (`core/fpdfdoc/cpdf_formfield.cpp`,
-    // `GetMaxLen`): the first widget whose dictionary has the key, whatever
-    // it holds, and none where that's no number of 0 or more. An entry that
-    // holds `null` is one, as PDFium's dictionaries keep it, so the widgets
-    // aren't read below it; one that reaches no object isn't. ISO 32000-2
-    // gives the entry to fields alone (§12.7.5.3). A field that is its own
-    // widget has one dictionary, whose entry was read above: it isn't read
-    // again, which would tell what is wrong with it a second time.
-    if reader.rules == Rules::Pdfium && !max_len_held {
-        let first = (walk.fields[index].widgets.iter())
-            .find(|widget| !widget.merged && widget.dict.get("MaxLen").is_some())
-            .map(|widget| (widget.dict, widget.id.or(at)));
-        if let Some((widget, within)) = first {
-            walk.fields[index].max_len = reader
-                .int_entry(widget, within, "MaxLen")?
-                .and_then(|n| u32::try_from(n).ok());
-        }
-    }
-    let field = &walk.fields[index];
-    let shown = field.is_terminal() || field.widgets.iter().any(|widget| !widget.merged);
-    if !pending_kid && shown && field_type.is_none() {
-        reader.say(at, None, Fault::MissingFieldType);
-    }
-    Ok(Node::Field(index))
+    Ok(index)
 }
 
 /// The type the `/FT` name `ft`, read within `at`, gives; one it gives none
@@ -1195,10 +1320,20 @@ fn type_from_widget<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     at: Option<ObjectId>,
 ) -> Result<(), Error> {
     let typed = (field.widgets.iter()).find(|widget| widget.dict.get("FT").is_some());
-    let Some(&Widget { dict, id, .. }) = typed else {
-        return Ok(());
-    };
-    let at = id.or(at);
+    match typed {
+        Some(&Widget { dict, id, .. }) => type_from(reader, field, dict, id.or(at)),
+        None => Ok(()),
+    }
+}
+
+/// Gives `field` the type the widget `dict`, read within `at`, has, and its
+/// `/Ff` where it has one ([`type_from_widget`]).
+pub(crate) fn type_from<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    field: &mut Field<'o>,
+    dict: &'o Dict,
+    at: Option<ObjectId>,
+) -> Result<(), Error> {
     if let Some(held) = reader.attribute(dict, at, "FT")? {
         let named = reader.name_of(held, "FT")?;
         field.field_type = named.and_then(|ft| known_type(reader, at, ft));

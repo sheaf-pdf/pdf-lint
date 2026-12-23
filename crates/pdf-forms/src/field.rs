@@ -681,6 +681,7 @@ pub struct Widget<'o> {
     pub(crate) merged: bool,
     pub(crate) has_kids: bool,
     pub(crate) placed: bool,
+    pub(crate) adopted: bool,
     pub(crate) index: usize,
 }
 
@@ -705,12 +706,13 @@ impl<'o> Widget<'o> {
         self.merged
     }
 
-    /// Whether the widget is its field's own dictionary
-    /// ([`is_merged`](Self::is_merged)) and has a `/Kids` array too, an empty
-    /// one among them. Such a field is a widget by its `/Subtype` alone, last
-    /// of [`Field::widgets`]. PDFium as of chromium/8152 takes the field's
-    /// kids alone for its widgets: it makes no appearance for this one, and a
-    /// caller that draws as it does makes none either.
+    /// Whether the widget has a `/Kids` array too, an empty one among them:
+    /// its field's own dictionary ([`is_merged`](Self::is_merged)), or one
+    /// adopted into a field of its name ([`is_adopted`](Self::is_adopted)).
+    /// It's a widget by its `/Subtype` alone, after its kids in
+    /// [`Field::widgets`]. PDFium as of chromium/8152 takes the kids alone
+    /// for widgets: it makes no appearance for this one, and a caller that
+    /// draws as it does makes none either.
     #[must_use]
     pub const fn has_kids(&self) -> bool {
         self.has_kids
@@ -724,6 +726,17 @@ impl<'o> Widget<'o> {
     #[must_use]
     pub const fn is_placed(&self) -> bool {
         self.placed
+    }
+
+    /// Whether `/Fields` doesn't reach the widget, and a page's `/Annots`
+    /// made it its field's, as PDFium as of chromium/8152 has it: by
+    /// [`Rules::Pdfium`], in a form read with its pages
+    /// ([`Form::read_on`](crate::Form::read_on), which says how). A writer
+    /// that keeps to ISO 32000-2 has to list its field in `/Fields`. False of
+    /// every widget of a form read with no pages.
+    #[must_use]
+    pub const fn is_adopted(&self) -> bool {
+        self.adopted
     }
 
     /// The widget's index among its field's widgets
@@ -816,6 +829,7 @@ impl fmt::Debug for Widget<'_> {
             .field("merged", &self.merged)
             .field("has_kids", &self.has_kids)
             .field("placed", &self.placed)
+            .field("adopted", &self.adopted)
             .field("index", &self.index)
             .finish_non_exhaustive()
     }

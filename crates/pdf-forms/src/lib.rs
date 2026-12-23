@@ -19,8 +19,9 @@
 //!   dictionary; [`Form::terminals`] reaches each one, and [`Widget::annot`] reads it as a
 //!   [`pdf_annots::Annot`].
 //! - [`Form::read_on`] reads the form with its document's pages, and says
-//!   where each widget is on them ([`Form::placed`]); [`Form::read`] reads
-//!   no page.
+//!   where each widget is on them ([`Form::placed`]), adopting under
+//!   PDFium's rules those no field of `/Fields` has
+//!   ([`Widget::is_adopted`]); [`Form::read`] reads no page.
 //! - A choice field's options and selection, and a button field's export
 //!   values ([`Field::options`], [`Field::selected`], [`Field::selection`]),
 //!   are found with the field and decoded when they're asked for
@@ -147,6 +148,7 @@ pub use pdf_gfx;
 pub use pdf_objects;
 pub use pdf_semantics;
 
+mod adopt;
 #[cfg(feature = "text-layout")]
 pub mod appearance;
 pub mod default_resources;

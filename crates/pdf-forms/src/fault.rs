@@ -47,7 +47,9 @@ pub enum Fault {
     MissingName,
     /// A widget annotation of a page the form was read with
     /// ([`Form::read_on`](crate::Form::read_on)) is no widget of a field
-    /// `/Fields` reaches, told once for a widget that's listed more than once.
+    /// `/Fields` reaches, told once for a widget that's listed more than once,
+    /// and also of one [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules)
+    /// adopts ([`Widget::is_adopted`](crate::Widget::is_adopted)).
     WidgetInNoField,
     /// Underlying departure reported by `pdf-annots` while a widget was read.
     Annot(pdf_annots::Fault),
