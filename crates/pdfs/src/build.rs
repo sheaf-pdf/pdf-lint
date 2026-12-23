@@ -574,10 +574,10 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// isolated from what it leaves set whatever it saves and restores. A stream
 /// the file broke counts as one of no data, as a render goes without it, and
 /// content that stops lexing counts as far as it's read. `doc` alone decodes
-/// only the streams it holds as bytes: a page whose content is still in the
-/// file `doc` was read from is flattened by
-/// [`Document::flatten_page`](crate::Document::flatten_page), which has that
-/// file, or by pdf-annots' calls, its content counted by whoever has it.
+/// only the streams it holds as bytes, and `streams` those whose data is
+/// still in the file `doc` was read from: its reading, which
+/// [`Document::flatten_page`](crate::Document::flatten_page) gives for a
+/// document edited from a file, or none for a document read from none.
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -601,7 +601,7 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// never read as none.
 /// And where the plan draws an overlay, [`Error::Content`] if the page's
 /// `/Contents`, or a stream of it, doesn't read for the caller's reason (a
-/// stream whose data `doc` doesn't hold,
+/// stream whose data `doc` doesn't hold, with no `streams` given,
 /// [`Why::Detached`](pdf_objects::Why::Detached), among them), or its streams
 /// joined are past `budget`'s `stream_bytes`; [`Error::Budget`] if they're
 /// past what's left of its memory, where that's no more;
@@ -611,18 +611,6 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// [`Error::Write`] if deflating the overlay content stream fails, what was
 /// put before it left in `doc`, named by nothing.
 pub fn flatten_page(
-    doc: &mut Document,
-    page_id: ObjectId,
-    opts: pdf_annots::FlattenOpts,
-    deflate: Deflate,
-    budget: &mut Budget,
-) -> Result<pdf_annots::FlattenPlan, Error> {
-    flatten_page_with_streams(doc, None, page_id, opts, deflate, budget)
-}
-
-/// [`flatten_page`], the page's content that `doc` holds no bytes of decoded
-/// by `streams`.
-pub(crate) fn flatten_page_with_streams(
     doc: &mut Document,
     streams: Option<&dyn Streams>,
     page_id: ObjectId,
@@ -1800,7 +1788,8 @@ mod tests {
                 let label = format!("{shape} {opts:?} {given}");
                 let (mut ours, mut theirs) = (doc.clone(), doc.clone());
                 let budget = &mut Budget::default();
-                let plan = flatten_page(&mut ours, given, opts, Deflate::DEFAULT, budget).unwrap();
+                let plan =
+                    flatten_page(&mut ours, None, given, opts, Deflate::DEFAULT, budget).unwrap();
                 let rules = theirs.rules();
                 let made = {
                     let page_dict = theirs.get_dict(page).unwrap();

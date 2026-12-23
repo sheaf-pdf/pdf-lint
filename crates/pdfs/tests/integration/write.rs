@@ -1297,15 +1297,26 @@ fn a_flattening_counts_its_content_within_the_files_bounds() {
         (1, 1)
     );
 
-    // The document alone, without the file it's edited from.
+    // The document alone, without the file it's edited from; and with it,
+    // which writes what the document edited does.
     for drawn in [true, false] {
-        let file = file(b"0 g", drawn);
+        let file = file(b"Q 0 g", drawn);
         let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        let mut edited = pdf.edit().unwrap();
+        edited.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
         let mut doc = pdf.edit().unwrap().into_structure();
         let held = doc.clone();
+        let mut whole = doc.clone();
+        let read = Some(pdf.reading() as &dyn pdfs::pdf_objects::Streams);
         let budget = &mut Budget::default();
         let opts = FlattenOpts::DEFAULT;
-        let flattened = pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget);
+        // As the document edited deflates.
+        let mut deflate = Deflate::DEFAULT;
+        deflate.backend = pdfs::pdf_filters::Backend::ZlibRs;
+        pdfs::build::flatten_page(&mut whole, read, page, opts, deflate, budget).unwrap();
+        assert!(whole == *edited.structure() && whole != held);
+        let flattened =
+            pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget);
         if drawn {
             let refused = flattened.unwrap_err();
             assert_eq!(
@@ -1340,7 +1351,7 @@ fn a_flattening_gives_back_the_memory_its_content_took() {
         doc.get_dict_mut(page).unwrap().set("Contents", content);
         let opts = FlattenOpts::DEFAULT;
         let budget = &mut Budget::default();
-        pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget).unwrap();
+        pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget).unwrap();
         budget.memory_used()
     };
     assert_eq!(used(1), used(1000));
@@ -1659,7 +1670,8 @@ fn an_edit_finds_its_page_and_its_catalog_first() {
             pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget);
         assert!(matches!(added, Err(Error::NoPageTree)), "{page}: {added:?}");
         let opts = FlattenOpts::DEFAULT;
-        let flattened = pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget);
+        let flattened =
+            pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget);
         assert!(matches!(flattened, Err(Error::NoPageTree)), "{page}");
         assert!(doc == held, "{page}");
     }
@@ -1769,8 +1781,8 @@ fn an_edit_fails_on_what_doesnt_read_for_the_callers_reason() {
     doc.get_dict_mut(page).unwrap().set("Contents", contents);
     let held = doc.clone();
     let opts = pdfs::annots::FlattenOpts::DEFAULT;
-    let refused =
-        pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget).unwrap_err();
+    let refused = pdfs::build::flatten_page(&mut doc, None, page, opts, Deflate::DEFAULT, budget)
+        .unwrap_err();
     assert!(matches!(refused, Error::Content(_)), "{refused:?}");
     assert_eq!(unreadable(&refused), Some((contents, Why::Locked)));
     assert!(doc == held);
@@ -1821,6 +1833,7 @@ fn an_edit_fails_on_a_page_or_a_catalog_that_doesnt_read_for_the_callers_reason(
                 pdfs::build::add_annot(&mut doc, page, square(), Deflate::DEFAULT, budget),
                 (pdfs::build::flatten_page(
                     &mut doc,
+                    None,
                     page,
                     FlattenOpts::DEFAULT,
                     Deflate::DEFAULT,

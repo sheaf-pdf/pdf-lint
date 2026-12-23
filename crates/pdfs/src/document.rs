@@ -523,7 +523,7 @@ impl<'p> Document<'p> {
             self.place_pages(deflate())?;
         }
         let streams = self.read.as_ref().map(|r| r.streams as &dyn Streams);
-        build::flatten_page_with_streams(
+        build::flatten_page(
             &mut self.doc,
             streams,
             page_id,
