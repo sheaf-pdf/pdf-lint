@@ -35,8 +35,15 @@ pub enum FlattenTarget {
 pub struct FlattenOpts {
     /// Whether to flatten for screen display or print (`Display` by default).
     pub target: FlattenTarget,
-    /// When `true` (`true` by default), stateful `/AP /N` subdictionaries
-    /// require an explicit `/AS` match rather than picking an arbitrary state.
+    /// When `true` (`true` by default), a stateful `/AP /N` subdictionary
+    /// with no `/AS` draws nothing, rather than the only state it has.
+    ///
+    /// It governs the guess where nothing says the state: under
+    /// [`Rules::Iso`]. Under [`Rules::Pdfium`] the state drawn is the one
+    /// PDFium shows ([`Appearances::stream`](crate::Appearances::stream)),
+    /// whatever this says, so what's flattened is what was seen. PDFium's
+    /// own `FPDFPage_Flatten` (as of chromium/8152) draws the first state by
+    /// name instead, which can turn a checked box off.
     pub strict_state: bool,
     /// Whether `/Subtype /Widget` form annotations are included (`true` by
     /// default; set `false` to flatten markup/non-form annotations while

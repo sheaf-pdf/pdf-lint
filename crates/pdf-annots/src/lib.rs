@@ -31,7 +31,8 @@
 //!     and `Widget` ([`WidgetAnnot`]).
 //! - **Appearances & §12.5.5 placement ([`Appearances`], [`placement_matrix`], [`stream_placement_matrix`]):**
 //!   - Resolves single-stream and state-subdictionary `/AP` (`/N`, `/R`, `/D`) entries against
-//!     `/AS`, and computes the exact `BBox * FormMatrix -> Rect` placement [`Matrix`](pdf_gfx::Matrix).
+//!     `/AS` (where there's none, under `Rules::Pdfium`, against `/V` and then `Off`, as PDFium
+//!     does), and computes the exact `BBox * FormMatrix -> Rect` placement [`Matrix`](pdf_gfx::Matrix).
 //! - **Destinations, actions & reply threads ([`Dest`], [`DestTable`], [`Action`], [`resolve_threads`]):**
 //!   - Re-exports [`pdf_semantics::dest`] and [`pdf_semantics::action`] for explicit/named
 //!     destinations and bounded `/A`, `/Next`, `/AA`, and `/OpenAction` chains, and resolves

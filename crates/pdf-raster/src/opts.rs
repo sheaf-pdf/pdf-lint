@@ -323,8 +323,9 @@ pub enum Appearances {
     /// `pdf-forms` without mutating the document (viewer default).
     #[default]
     Synthesize,
-    /// Draw only written `/AP /N` streams (and require explicit `/AS` on
-    /// multi-state widgets).
+    /// Draw only written `/AP /N` streams. Of a widget's states with no
+    /// `/AS`, none is drawn under `Rules::Iso`, and under `Rules::Pdfium` the
+    /// one PDFium's reading gives (`pdf_annots::Appearances::stream`).
     WrittenOnly,
 }
 

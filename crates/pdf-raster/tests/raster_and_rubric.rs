@@ -5408,3 +5408,130 @@ fn a_meshs_decode_of_another_length_draws_nothing() {
         assert!(white_at(&pix, 8), "{rules:?}");
     }
 }
+
+/// The appearance drawn of an annotation whose `/AP /N` is a state
+/// dictionary and that has no `/AS`: by PDFium's rules the state `/V` names,
+/// or `Off`, whether or not appearances are made, and none, with none made
+/// in its place, where that's no stream; by ISO's one made, or the only
+/// state there is.
+#[test]
+fn states_with_no_as_are_drawn_by_the_rules() {
+    let ints = |v: &[i64]| v.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
+    let render = |more: Dict, states: Dict, rules: Rules, appearances: Appearances| {
+        let form = |content: &[u8]| {
+            let dict = dict! { "Subtype" => Object::name("Form"), "BBox" => ints(&[0, 0, 10, 10]) };
+            Object::from(Stream::new(dict, content.to_vec()))
+        };
+        let mut annot = dict! {
+            "Subtype" => Object::name("Square"),
+            "Rect" => ints(&[0, 0, 100, 100]),
+            "C" => ints(&[0, 1, 0]),
+            "BS" => dict! { "W" => 80 },
+            "AP" => dict! { "N" => states },
+        };
+        for (key, value) in more.iter() {
+            annot.set(key, value.clone());
+        }
+        let pdf = build_pdf_bytes(vec![
+            (
+                1,
+                Object::from(
+                    dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+                ),
+            ),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "MediaBox" => ints(&[0, 0, 100, 100]),
+                    "Annots" => vec![Object::from(annot)],
+                }),
+            ),
+            (4, form(b"1 0 0 rg 0 0 10 10 re f")),
+            (5, form(b"0 0 1 rg 0 0 10 10 re f")),
+        ]);
+        let mut opts = RenderOpts::page_width(50);
+        opts.rules = rules;
+        opts.appearances = appearances;
+        let (pix, summary, _) = render_pdf_bytes(&pdf, &opts);
+        assert!(!summary.approximated);
+        pix.pixel_rgba8(10, 10).unwrap()
+    };
+    const YES: [u8; 4] = [255, 0, 0, 255];
+    const OFF: [u8; 4] = [0, 0, 255, 255];
+    const MADE: [u8; 4] = [0, 255, 0, 255];
+    const NOTHING: [u8; 4] = [255; 4];
+    let v = || dict! { "V" => Object::name("Yes") };
+    let (yes, off) = (|| Object::reference(4), || Object::reference(5));
+    // Each shape, and what's drawn of it by PDFium's rules and by ISO's,
+    // these with appearances made and without.
+    for (more, states, pdfium, iso, iso_written) in [
+        (
+            v(),
+            dict! { "Yes" => yes(), "Off" => off() },
+            YES,
+            MADE,
+            NOTHING,
+        ),
+        (
+            dict! {},
+            dict! { "Yes" => yes(), "Off" => off() },
+            OFF,
+            MADE,
+            NOTHING,
+        ),
+        (
+            dict! { "AS" => Object::text("") },
+            dict! { "Yes" => yes(), "Off" => off() },
+            OFF,
+            MADE,
+            NOTHING,
+        ),
+        (
+            v(),
+            dict! { "Yes" => Object::null(), "Off" => off() },
+            NOTHING,
+            OFF,
+            OFF,
+        ),
+        (dict! {}, dict! { "Yes" => yes() }, NOTHING, YES, YES),
+        (dict! {}, dict! {}, NOTHING, MADE, NOTHING),
+        // An `/AS` that names no state is as it was: one is made.
+        (
+            dict! { "AS" => Object::name("Nope") },
+            dict! { "Yes" => yes(), "Off" => off() },
+            MADE,
+            MADE,
+            NOTHING,
+        ),
+    ] {
+        let drawn = |rules, appearances| render(more.clone(), states.clone(), rules, appearances);
+        let at = format!("{more:?} {states:?}");
+        assert_eq!(
+            drawn(Rules::Pdfium, Appearances::Synthesize),
+            pdfium,
+            "{at}"
+        );
+        let written = if pdfium == MADE { NOTHING } else { pdfium };
+        assert_eq!(
+            drawn(Rules::Pdfium, Appearances::WrittenOnly),
+            written,
+            "{at}"
+        );
+        assert_eq!(drawn(Rules::Iso, Appearances::Synthesize), iso, "{at}");
+        assert_eq!(
+            drawn(Rules::Iso, Appearances::WrittenOnly),
+            iso_written,
+            "{at}"
+        );
+    }
+}

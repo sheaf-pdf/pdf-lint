@@ -22,7 +22,9 @@
 //!    in their order, or the one state set beside the others; the other slots
 //!    and `/AS` are as they were; an `/AP` that isn't a direct dictionary is
 //!    left as it is for `/R` and `/D`; a widget's `/MK` reads back as set,
-//!    and a direct `/MK`'s other entries are kept.
+//!    and a direct `/MK`'s other entries are kept. With no `/AS`, a slot's
+//!    state is the same with `strict_state` and without by PDFium's rules,
+//!    and none with it by ISO's.
 //! 8. A widget's, a free text annotation's, or a redaction's own `/DA`, a
 //!    string, is parsed once as the annotation is read: what's kept is what
 //!    `pdf_gfx::DefaultAppearance::parse_with` gives of it, and what's told
@@ -749,6 +751,28 @@ fn da_told_once(map: &BTreeMap<ObjectId, Object>, annot: &Annot<'_>, rules: Rule
 /// The keys of `/MK` that `AnnotMut::set_appearance_chars` writes.
 const MK_KEYS: [&[u8]; 7] = [b"R", b"BC", b"BG", b"CA", b"RC", b"AC", b"TP"];
 
+/// The state drawn of a state dictionary with no `/AS`: by PDFium's rules one
+/// answer whatever `strict_state` is, a stream of the dictionary's or none;
+/// by ISO's, none where the state may not be guessed.
+fn state_with_no_as(ap: &Appearances, rules: Rules) {
+    for mode in [
+        AppearanceMode::Normal,
+        AppearanceMode::Rollover,
+        AppearanceMode::Down,
+    ] {
+        let Some(AppearanceEntry::States(states)) = ap.entry(mode) else {
+            continue;
+        };
+        let strict = ap.stream(mode, true, false);
+        if rules == Rules::Pdfium && ap.state.as_deref().is_none_or(<[u8]>::is_empty) {
+            assert_eq!(strict, ap.stream(mode, false, false));
+            assert!(strict.is_none_or(|id| states.iter().any(|(_, state)| *state == id)));
+        } else if ap.state.is_none() {
+            assert_eq!(strict, None);
+        }
+    }
+}
+
 /// Each `AnnotMut` setter of `/MK`, `/AP /D`, and a state dictionary, on a
 /// copy of `annot`'s dictionary, writes what it's given and keeps what it
 /// says it keeps, as `Appearances::read` and `Annot::from_dict` read the copy
@@ -788,6 +812,9 @@ fn setters_read_back(
     };
 
     let before = appearances(dict);
+    if let Some(ap) = &before {
+        state_with_no_as(ap, rules);
+    }
     let direct = AnnotMut::new(&mut dict.clone()).has_direct_appearance();
     let had_ap = dict.get(b"AP").is_some();
     // The states set: the annotation's own normal states' names but `Off`, a

@@ -4,13 +4,14 @@
 #[cfg(feature = "text-layout")]
 use pdf_annots::Annot;
 use pdf_annots::{
-    AppearanceMode, Appearances as AnnotAppearances, TypedAnnot, page_annots_with,
+    AppearanceEntry, AppearanceMode, Appearances as AnnotAppearances, TypedAnnot, page_annots_with,
     placement_matrix, synth_annot,
 };
 use pdf_content_streams::{Concat, FillRule, ResourceNeeds};
 use pdf_gfx::{BlendState, FormHeader, Matrix, Rect, TransparencyGroup};
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::Stored;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
 
@@ -90,14 +91,16 @@ where
         }
 
         let strict_state = opts.appearances == Appearances::WrittenOnly && is_widget;
-        let written_ap = AnnotAppearances::read_with(
+        let written = AnnotAppearances::read_with(
             objects,
             annot.dict(),
             annot.id(),
             opts.rules,
             &mut AnnotSinkAdapter(sink),
-        )?
-        .and_then(|ap| ap.stream(AppearanceMode::Normal, strict_state, false));
+        )?;
+        let written_ap = written
+            .as_ref()
+            .and_then(|ap| ap.stream(AppearanceMode::Normal, strict_state, false));
 
         if let Some(stream_id) = written_ap {
             if draw_written_appearance_stream(
@@ -126,6 +129,19 @@ where
             continue;
         }
 
+        // The states of an annotation with no `/AS`, none of them drawn: PDFium
+        // draws nothing there (as of chromium/8152), but for a check box or a
+        // radio button, for which it shows a placeholder, and an appearance is
+        // made here.
+        let undrawn_states = opts.rules == Rules::Pdfium
+            && written.is_some_and(|ap| {
+                ap.state.as_deref().is_none_or(<[u8]>::is_empty)
+                    && matches!(ap.normal, Some(AppearanceEntry::States(_)))
+            });
+        if undrawn_states && !is_widget {
+            continue;
+        }
+
         if is_widget {
             #[cfg(feature = "text-layout")]
             {
@@ -150,6 +166,7 @@ where
                         ctx,
                         form,
                         annot,
+                        undrawn_states,
                         page_to_device,
                         canvas,
                         state,
@@ -278,11 +295,16 @@ where
     Ok(true)
 }
 
+/// Draws the appearance made for `annot`'s widget, or nothing where its field
+/// isn't one of `form`'s, or `toggles_alone` and it's no check box or radio
+/// button.
 #[cfg(feature = "text-layout")]
+#[allow(clippy::too_many_arguments)]
 fn draw_synthesized_widget<'o, 'a, O, S>(
     ctx: &RenderCtx<'o, 'a, O>,
     form: &pdf_forms::Form<'o>,
     annot: &Annot<'o>,
+    toggles_alone: bool,
     page_to_device: Matrix,
     canvas: &mut Canvas2d,
     state: &mut RenderState,
@@ -315,6 +337,10 @@ where
     let Some((field, widget)) = matched else {
         return Ok(false);
     };
+    let is_toggle = matches!(field.kind(), Some(FieldKind::CheckBox | FieldKind::Radio));
+    if toggles_alone && !is_toggle {
+        return Ok(false);
+    }
 
     let chosen_ap: Option<pdf_forms::appearance::Appearance> = match field.kind() {
         Some(FieldKind::Text) => {

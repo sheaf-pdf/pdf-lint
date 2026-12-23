@@ -1663,22 +1663,23 @@ fn flat_annot(store: &mut Store, subtype: &str, x: i64) -> ObjectId {
     })
 }
 
+/// A store's objects, but `.1` doesn't read, for the reason `.2`.
+struct Failing<'s>(&'s BTreeMap<ObjectId, Object>, ObjectId, Why);
+impl<'s> pdf_objects::Resolve<'s> for &Failing<'s> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, pdf_objects::Unreadable> {
+        if id == self.1 {
+            return Err(pdf_objects::Unreadable::new(id, self.2, "an object"));
+        }
+        Ok(self.0.get(&id))
+    }
+}
+
 /// An appearance whose form's `/Resources` doesn't read, for any reason, is
 /// flattened as one whose do: its placement reads its box and matrix alone,
 /// and the flattening draws it by reference, reading nothing more of it.
 /// One whose box has no area isn't drawn, and the annotation still goes.
 #[test]
 fn an_appearance_whose_resources_dont_read_is_flattened() {
-    struct Failing<'s>(&'s BTreeMap<ObjectId, Object>, ObjectId, Why);
-    impl<'s> pdf_objects::Resolve<'s> for &Failing<'s> {
-        fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, pdf_objects::Unreadable> {
-            if id == self.1 {
-                return Err(pdf_objects::Unreadable::new(id, self.2, "the resources"));
-            }
-            Ok(self.0.get(&id))
-        }
-    }
-
     let mut store = Store::default();
     let resources = store.put(dict! {});
     let annot = |store: &mut Store, bbox: [i64; 4]| {
@@ -4832,5 +4833,165 @@ fn a_square_or_circle_with_no_color_is_stroked_in_black() {
             shape("Polygon", dict! { "Vertices" => vertices }, rules),
             ""
         );
+    }
+}
+
+/// The state drawn of a state dictionary with no `/AS`, or an empty one: by
+/// PDFium's rules the one PDFium shows (`GetAnnotAPInternal`, as of
+/// chromium/8152), whatever `strict_state` is, flattening among its readers;
+/// by ISO's none, or the only one there is where the caller lets it guess.
+#[test]
+fn a_state_dictionary_with_no_as_draws_the_state_pdfium_shows() {
+    let mut store = Store::default();
+    let mut form = || {
+        let ten = vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(10),
+            Object::from(10),
+        ];
+        let form = dict! { "Subtype" => Object::name("Form"), "BBox" => ten };
+        store.put_stream(form, b"0 0 10 10 re f".to_vec())
+    };
+    let (yes, off) = (form(), form());
+    let parent = store.put(dict! { "V" => Object::name("Yes") });
+    let both = || dict! { "Yes" => yes, "Off" => off };
+    let holding = |held: Object| dict! { "Yes" => held, "Off" => off };
+    let named = |v: &str| dict! { "V" => Object::name(v) };
+    let with = |key: &str, value: Object, mut dict: Dict| {
+        dict.set(key.as_bytes().to_vec(), value);
+        dict
+    };
+    let gone = Object::reference(99);
+    // Each annotation's entries beside its `/AP`, its normal states, what
+    // PDFium shows, and what ISO's rules guess when they may.
+    let shapes = [
+        (named("Yes"), holding(Object::null()), None, Some(off)),
+        (named("Yes"), both(), Some(yes), None),
+        (named("Yes"), holding(gone), None, Some(off)),
+        (named("Yes"), holding(Object::from(4)), None, Some(off)),
+        (named("Nope"), both(), Some(off), None),
+        (dict! {}, both(), Some(off), None),
+        (dict! {}, dict! { "Yes" => yes }, None, Some(yes)),
+        (dict! { "Parent" => parent }, both(), Some(yes), None),
+        (
+            with("AS", Object::text(""), named("Yes")),
+            both(),
+            Some(yes),
+            None,
+        ),
+        // An annotation's own `/V` before its parent's, but an empty one.
+        (
+            with("Parent", Object::from(parent), named("Off")),
+            both(),
+            Some(off),
+            None,
+        ),
+        (
+            with("Parent", Object::from(parent), named("")),
+            both(),
+            Some(yes),
+            None,
+        ),
+        // A string and a number name a state as a name does.
+        (
+            dict! { "V" => Object::text("Yes") },
+            both(),
+            Some(yes),
+            None,
+        ),
+        (
+            dict! { "V" => 1 },
+            dict! { "1" => yes, "Off" => off },
+            Some(yes),
+            None,
+        ),
+    ];
+    for (i, (entries, states, shown, guessed)) in shapes.into_iter().enumerate() {
+        let rect = vec![
+            Object::from(100),
+            Object::from(100),
+            Object::from(180),
+            Object::from(140),
+        ];
+        let annot = with("Subtype", Object::name("Widget"), entries);
+        let annot = with("Rect", Object::from(rect), annot);
+        let annot = with("AP", Object::from(dict! { "N" => states }), annot);
+        for (rules, strict, drawn) in [
+            (Rules::Pdfium, true, shown),
+            (Rules::Pdfium, false, shown),
+            (Rules::Iso, true, None),
+            (Rules::Iso, false, guessed),
+        ] {
+            let read = Appearances::read(&store.objects, &annot, None, rules)
+                .unwrap()
+                .unwrap();
+            let stream = read.stream(AppearanceMode::Normal, strict, false);
+            assert_eq!(stream, drawn, "shape {i}, {rules:?}, strict {strict}");
+            // With no slot of its own, a mode falls back to it.
+            assert_eq!(read.stream(AppearanceMode::Down, strict, true), drawn);
+            assert_eq!(read.stream(AppearanceMode::Down, strict, false), None);
+
+            let page = dict! { "Annots" => vec![Object::from(annot.clone())] };
+            let plan = plan_flatten(
+                &store.objects,
+                &page,
+                None,
+                None,
+                rules,
+                FlattenOpts::DEFAULT.with_strict_state(strict),
+                &mut Budget::default(),
+            )
+            .unwrap();
+            assert_eq!(plan.removed_count, 1);
+            let bound = plan.xobject_bindings.first().map(|(_, id)| *id);
+            assert_eq!(bound, drawn, "shape {i} flattened, {rules:?}");
+        }
+    }
+}
+
+/// Each slot's state is its own, `/AS` or a caller's state goes before it,
+/// and what `/V` is isn't judged on the way.
+#[test]
+fn the_state_with_no_as_is_each_slots_own() {
+    let mut store = Store::default();
+    let mut form = || store.put_stream(dict! { "Subtype" => Object::name("Form") }, Vec::new());
+    let (yes, off, down) = (form(), form(), form());
+    let annot = |value: Object| {
+        dict! {
+            "V" => value,
+            "AP" => dict! {
+                "N" => dict! { "Yes" => yes, "Off" => off },
+                "D" => dict! { "Off" => down },
+            },
+        }
+    };
+    let checked = annot(Object::name("Yes"));
+    let read = Appearances::read(&store.objects, &checked, None, Rules::Pdfium);
+    let mut read = read.unwrap().unwrap();
+    assert_eq!(read.stream(AppearanceMode::Normal, true, false), Some(yes));
+    assert_eq!(read.stream(AppearanceMode::Down, true, false), Some(down));
+    assert_eq!(read.stream(AppearanceMode::Rollover, true, true), Some(yes));
+    read.state = Some(Box::from(&b"Off"[..]));
+    assert_eq!(read.stream(AppearanceMode::Normal, true, false), Some(off));
+    read.state = Some(Box::from(&b"Nope"[..]));
+    assert_eq!(read.stream(AppearanceMode::Normal, true, false), None);
+
+    // An array of values names no state, and isn't told; an object the file
+    // damaged is.
+    let gone = ObjectId::new(50, 0);
+    let objects = Failing(&store.objects, gone, Why::Damaged);
+    for (value, told) in [
+        (Object::from(vec![Object::name("Yes")]), vec![]),
+        (Object::from(gone), vec![Fault::DamagedObject(gone)]),
+    ] {
+        let mut faults = Vec::new();
+        let annot = annot(value);
+        let read =
+            Appearances::read_with(&objects, &annot, None, Rules::Pdfium, &mut faults).unwrap();
+        let drawn = read.unwrap().stream(AppearanceMode::Normal, true, false);
+        assert_eq!(drawn, Some(off));
+        let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+        assert_eq!(faults, told);
     }
 }

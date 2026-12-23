@@ -97,4 +97,13 @@ entry-annots-null	none
 flatten-display-ap-references	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h ; path fill 2 stroke 0 m 100 160 l 180 160 l 180 200 l 100 200 l 100 160 h
 flatten-display-ap-states	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 140 100 l 140 120 l 100 120 l 100 100 h ; path fill 2 stroke 0 m 100 160 l 140 160 l 140 180 l 100 180 l 100 160 h ; path fill 2 stroke 0 m 100 220 l 140 220 l 140 240 l 100 240 l 100 220 h ; path fill 2 stroke 0 m 100 400 l 140 400 l 140 420 l 100 420 l 100 400 h
 flatten-display-ap-types	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 160 l 180 160 l 180 200 l 100 200 l 100 160 h ; path fill 2 stroke 0 m 100 220 l 180 220 l 180 260 l 100 260 l 100 220 h
+flatten-display-ap-no-as-v-null	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-v-stream	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-v-dangling	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-v-number	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-v-no-state	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-no-v	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-no-off	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 140 100 l 140 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-parent-v	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
+flatten-display-ap-no-as-empty	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 100 l 180 100 l 180 140 l 100 140 l 100 100 h
 flatten-display-subtype-popup	status 1 rem 0 ; path fill 2 stroke 0 m 0 0 l 1 0 l 1 1 l 0 1 l 0 0 h ; path fill 2 stroke 0 m 100 280 l 180 280 l 180 320 l 100 320 l 100 280 h ; path fill 2 stroke 0 m 100 340 l 180 340 l 180 380 l 100 380 l 100 340 h
