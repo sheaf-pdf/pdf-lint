@@ -55,9 +55,20 @@ default:
     @just --list --unsorted
 
 # Everything CI runs, but `semver` and `api`, which need cargo-semver-checks
-# and cargo-public-api installed, and pdf-structure's tests on Windows, which
-# CI's `structure-windows` job runs.
+# and cargo-public-api installed; `audit`, which asks the advisory database
+# as it is that day, so its result is that day's and not the tree's; and
+# pdf-structure's tests on Windows, which CI's `structure-windows` job runs.
 ci: fmt clippy zero-io test test-qpdf test-pdfium doc fuzzing targets package msrv
+
+# Check both lockfiles against the RustSec advisory database (needs
+# cargo-audit; CI runs it weekly and by hand, never on a pull request, as an
+# advisory published today is no pull request's doing). A warning (an
+# unsound, unmaintained or yanked crate) fails it as a vulnerability does,
+# but for those named here:
+# - RUSTSEC-2026-0543: chrono is unmaintained, with no version to move to.
+audit:
+    cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --file Cargo.lock
+    cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --file fuzz/Cargo.lock
 
 # Check formatting; `cargo fmt --all` fixes it.
 fmt:

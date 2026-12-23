@@ -164,6 +164,7 @@ Run development checks via [`just`](justfile):
 | `just pdfium-answers` | Write each PDFium set's cases anew from its `cases.py`, and its answers at the locked build (`chromium-N.txt`), for `git diff` to show what moved: when cases are added, and at a bump. |
 | `just test-qpdf` | Run ignored cross-checks against pinned `qpdf` 12.4.2. |
 | `just api` | Hold `pdf-lint`'s public API, its types' derived impls among it, to `crates/pdf-lint/api.txt`, and to naming no other crate's items (requires `cargo-public-api` 0.52.0 and `nightly-2026-10-16`; not part of `just ci`). |
+| `just audit` | Check both lockfiles against the RustSec advisory database, warnings failing too but for those the recipe names (requires `cargo-audit` 0.23.0; CI runs it weekly and by hand, not on pull requests; not part of `just ci`). |
 | `just fuzz <target>` | Run libFuzzer target on nightly (`ci/fuzz-targets.tsv`, `fuzz/Cargo.toml`); `just fuzz-pr <seconds> <specs...>` runs batched seed generation, parallel ASan corpus replay, and bounded live mutation. |
 | `just ci` | Full local CI suite (requires `cargo-nextest`, Rust 1.92, nightly `rust-src`, cross targets, and `pdfium-oracle` at the version `pdfium-oracle.lock` names, with Python 3). |
 
