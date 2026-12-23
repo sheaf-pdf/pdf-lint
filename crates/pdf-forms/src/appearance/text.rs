@@ -151,7 +151,9 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 ///   [`overflowed`](Appearance::overflowed).
 /// - **Password** ([`FieldFlags::PASSWORD`]): each character is drawn as
 ///   `*`, one a Unicode scalar value of the text as given. No character of
-///   the text reaches the font, the content, or an error.
+///   the text reaches the font, the content, or an error, and a multiline
+///   one's lines break by its stars alone, where PDFium breaks them at the
+///   text's own words: the lines show its length, never where a word ends.
 /// - **Composed:** the text is cut into extended grapheme clusters (a
 ///   character and the marks that go with it, Unicode Standard Annex #29),
 ///   and each is drawn composed (Normalization Form C, Annex #15) where a

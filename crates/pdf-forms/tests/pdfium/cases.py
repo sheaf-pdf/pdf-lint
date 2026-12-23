@@ -1155,6 +1155,10 @@ def ap_cases():
            rect=b"[%d %d %d %d]" % (x, 10 + 70 * i, x + 2 + 6 * size, 70 + 70 * i))
         for x, value in ((10, b"AAAAAAAAAAAA"), (300, b"AAAAA AAAA AAAA")) for i, size in enumerate(sizes)]
        + [tx(b"/Ff 12288", value=b"passwords", da=b"/Cour 10 Tf 0 g", rect=b"[150 10 194 70]")])
+    # A password of two words, in that box: PDFium breaks the stars where the
+    # value's own words break.
+    ap("ap-multiline-password-words", [tx(b"/Ff 12288", value=b"pass word", da=b"/Cour 10 Tf 0 g",
+                                          rect=b"[10 10 54 70]")])
 
     # A single line: line ends in the value, past the box at a fixed size in
     # each alignment, DoNotScroll, a password, /MaxLen without comb, no
