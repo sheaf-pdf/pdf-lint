@@ -517,7 +517,7 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         // stream's; `/Next` and its elements through one, as
         // `GetDirectObjectFor` and `GetDictAt` read them.
         if let Some((d, id)) = w.entries().dict_of(root, within, Fault::ActionInvalid)? {
-            visited.extend(id);
+            visited.extend(root.as_reference().and(id));
             action_of(w, d, id, caps, &mut out, &mut stack)?;
         }
     } else {
@@ -528,7 +528,9 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         let Some((obj, id)) = w.reached(raw, parent_id)? else {
             continue;
         };
-        if let Some(oid) = id
+        // One written in place is in an object read already, and is no
+        // object of its own to reach again.
+        if let Some(oid) = raw.as_reference().and(id)
             && !visited.insert(oid)
         {
             w.say(parent_id, raw.at(), Fault::ActionInvalid);
@@ -922,6 +924,41 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(aa.will_close.len(), 2);
+    }
+
+    /// A `/Next` written in place, a dictionary, an array, or one in the
+    /// other, is read though it's in the object of the action that names it;
+    /// one back to that object is still a loop.
+    #[test]
+    fn a_next_written_in_place_in_a_numbered_action_is_read() {
+        let named = |name: &str| dict! { "S" => Object::name("Named"), "N" => Object::name(name) };
+        let mut inner = named("FirstPage");
+        inner.set("Next", ObjectId::new(1, 0));
+        let mut third = named("LastPage");
+        third.set("Next", vec![Object::from(inner)]);
+        let mut second = named("NextPage");
+        second.set("Next", ObjectId::new(2, 0));
+        let mut first = named("PrevPage");
+        first.set("Next", vec![Object::from(second), Object::reference(2)]);
+        let objects = BTreeMap::from([
+            (ObjectId::new(1, 0), Object::from(first)),
+            (ObjectId::new(2, 0), Object::from(third)),
+        ]);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut told = Vec::new();
+            let root = Object::reference(1);
+            let read = read_chain(&objects, &root, None, rules, &mut told).unwrap();
+            let names = [
+                NamedAction::PrevPage,
+                NamedAction::NextPage,
+                NamedAction::LastPage,
+                NamedAction::FirstPage,
+            ];
+            assert_eq!(read, names.map(Action::Named), "{rules:?}");
+            // Object 1 again, and 2 again.
+            let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
+            assert_eq!(told, [Fault::ActionInvalid; 2], "{rules:?}");
+        }
     }
 
     /// By PDFium's rules an action's dictionary is read as `GetDictFor`
