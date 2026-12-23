@@ -354,7 +354,8 @@ impl<'a> AnnotMut<'a> {
     /// `/AC`, and `/TP`, each written as `chars` has it and removed where it
     /// hasn't (`/R` where it's 0, its default), keeping the other entries
     /// of a `/MK` that is a direct dictionary: an icon (`/I`, `/RI`, `/IX`)
-    /// and its fit (`/IF`) among them.
+    /// and its fit (`/IF`) among them. [`AppearanceChars::icon`] is what's read
+    /// of `/I`, and isn't written: what's there stays, whatever it says.
     ///
     /// A `/MK` that is anything else, an indirect reference among them, is
     /// replaced by a new dictionary of what `chars` has: nothing here can

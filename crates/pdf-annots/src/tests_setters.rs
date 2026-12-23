@@ -97,6 +97,7 @@ fn appearance_chars_keep_a_direct_mk_s_icon() {
         rollover_caption: None,
         down_caption: Some("\u{2714}".into()),
         text_position: Some(1),
+        icon: Some(ids[1]),
     };
     AnnotMut::new(&mut dict).set_appearance_chars(&chars);
 
@@ -114,7 +115,12 @@ fn appearance_chars_keep_a_direct_mk_s_icon() {
         mk.get(b"IF"),
         Some(&Object::from(dict! { "SW" => Object::name("A") }))
     );
-    assert_eq!(chars_read(&objects, &dict), Some(chars));
+    // The icon there is read back, and not what's given for it.
+    let icon = Some(ids[0]);
+    assert_eq!(
+        chars_read(&objects, &dict),
+        Some(AppearanceChars { icon, ..chars })
+    );
 
     // Every entry, a transparent color among them.
     let full = AppearanceChars {
@@ -125,16 +131,23 @@ fn appearance_chars_keep_a_direct_mk_s_icon() {
         rollover_caption: Some("Over".into()),
         down_caption: Some("Down".into()),
         text_position: Some(0),
+        icon: None,
     };
     AnnotMut::new(&mut dict).set_appearance_chars(&full);
-    assert_eq!(chars_read(&objects, &dict), Some(full));
+    assert_eq!(
+        chars_read(&objects, &dict),
+        Some(AppearanceChars { icon, ..full })
+    );
     assert!(dict.get(b"MK").and_then(Object::as_dict).unwrap().has(b"I"));
 
     // Nothing at all: an empty `/MK`, its icon still there.
     AnnotMut::new(&mut dict).set_appearance_chars(&AppearanceChars::default());
     assert_eq!(
         chars_read(&objects, &dict),
-        Some(AppearanceChars::default())
+        Some(AppearanceChars {
+            icon,
+            ..AppearanceChars::default()
+        })
     );
     let mk = dict.get(b"MK").and_then(Object::as_dict).unwrap();
     assert_eq!(mk.len(), 3);

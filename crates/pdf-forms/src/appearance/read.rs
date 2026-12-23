@@ -11,7 +11,7 @@ use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Value, access};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, access};
 
 use super::button::{
     PushAppearances, PushButton, ToggleAppearances, ToggleButton, check_box, push_button,
@@ -31,7 +31,6 @@ use crate::fault::Fault;
 use crate::field::{Field, FieldKind, FieldOption, FieldValue, Widget, WidgetStates};
 use crate::form::Form;
 use crate::group;
-use crate::read::Reader;
 
 /// What every button's reader reads of a widget: its box, colors, rotation,
 /// and border, its `/MK`, its appearances, and its default appearance
@@ -591,7 +590,7 @@ where
         .filter(|tp| (0..=6).contains(tp))
         .unwrap_or(0);
     let (caption_only, icon_only) = (text_position == 0, text_position == 1);
-    if !caption_only && has_icon(widget, objects, rules)? {
+    if !caption_only && mk.is_some_and(|mk| mk.icon.is_some()) {
         return Err(Unmade::Icon);
     }
     let caption = |text: Option<&String>| text.filter(|_| !icon_only).cloned();
@@ -618,28 +617,6 @@ where
         sink.fault(Place::new(at, None), Fault::MissingDefaultAppearance);
     }
     Ok(made)
-}
-
-/// Whether `widget`'s `/MK` has a normal icon (`/I`): a stream, reached as
-/// the rules reach an entry (under PDFium's, as `GetStreamFor` reads it,
-/// through one reference).
-fn has_icon<'o, R: Resolve<'o> + Copy>(
-    widget: &Widget<'o>,
-    objects: R,
-    rules: Rules,
-) -> Result<bool, Unmade> {
-    let mut reader = Reader {
-        objects,
-        rules,
-        budget: &mut Budget::unlimited(),
-        sink: &mut (),
-    };
-    let Some((mk, within)) = reader.dict_entry(widget.dict(), widget.id(), "MK")? else {
-        return Ok(false);
-    };
-    Ok(reader
-        .entry(mk, within, "I")?
-        .is_some_and(|(icon, _)| matches!(icon.value(), Value::Stream(_))))
 }
 
 /// A push button's appearances made from what the read layer gives

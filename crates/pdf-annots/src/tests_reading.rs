@@ -1,6 +1,6 @@
 //! What's read of an annotation where files put it: an author and a state on
 //! any subtype, and a reply's target by reference, by name and in place; and an
-//! attachment's file.
+//! attachment's file and a widget's icon.
 
 use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget};
@@ -316,4 +316,37 @@ fn an_attachment_s_text_is_charged() {
     let least = 4_000 + size_of::<Annot<'_>>();
     assert_eq!(read(least), Ok(1));
     assert!(matches!(read(least - 1), Err(Error::Budget(_))));
+}
+
+/// A widget's `/MK /I` is the number of the stream it names, through as many
+/// references as the rules follow, and none, told, where it's no stream.
+#[test]
+fn a_widget_s_icon_is_the_stream_it_names() {
+    let mut store = Store::default();
+    let stream = store.put_stream(dict! {}, b"q Q".to_vec());
+    let through = store.put(Object::from(stream));
+    let number = store.put(Object::from(7));
+    for (icon, iso, pdfium) in [
+        (stream, Some(stream), Some(stream)),
+        (through, Some(stream), None),
+        (number, None, None),
+    ] {
+        let mk = dict! { "MK" => dict! { "I" => icon } };
+        let page = dict! { "Annots" => vec![Object::from(of("Widget", mk))] };
+        for (rules, expected) in [(Rules::Iso, iso), (Rules::Pdfium, pdfium)] {
+            let mut told = Vec::new();
+            let mut budget = Budget::default();
+            let annots =
+                page_annots_with(&store.objects, &page, None, rules, &mut budget, &mut told);
+            let annots = annots.unwrap();
+            let TypedAnnot::Widget(widget) = annots[0].typed() else {
+                panic!("a widget");
+            };
+            assert_eq!(widget.appearance_chars.as_ref().unwrap().icon, expected);
+            let wrong = told
+                .iter()
+                .any(|(_, fault)| *fault == Fault::WrongType { key: "I" });
+            assert_eq!(wrong, expected.is_none(), "{rules:?}");
+        }
+    }
 }

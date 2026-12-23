@@ -1055,7 +1055,21 @@ fn setters_read_back(
         rollover_caption: annot.name().map(String::from),
         down_caption: None,
         text_position: Some(7),
+        // Given, and never written.
+        icon: Some(forms[0]),
     };
+    // The icon the annotation's own `/MK` has, which is left where that's a
+    // direct dictionary: read with the forms among the objects, as the copy
+    // is.
+    let kept = dict
+        .get(b"MK")
+        .is_some_and(|mk| matches!(mk.value(), Value::Dict(_)));
+    let icon = Annot::from_dict(objects, dict, id, rules, &mut bounds.budget())
+        .ok()
+        .and_then(|read| match read.typed() {
+            TypedAnnot::Widget(widget) if kept => widget.appearance_chars.as_ref()?.icon,
+            _ => None,
+        });
     let mk_others = |dict: &Dict| -> Option<Vec<(Vec<u8>, Object)>> {
         let mk = dict.get(b"MK")?;
         let Value::Dict(mk) = mk.value() else {
@@ -1107,6 +1121,7 @@ fn setters_read_back(
                 normal_caption: as_written(&chars.normal_caption),
                 rollover_caption: as_written(&chars.rollover_caption),
                 down_caption: as_written(&chars.down_caption),
+                icon,
                 ..chars.clone()
             };
             assert_eq!(widget.appearance_chars.as_ref(), Some(&expected));
