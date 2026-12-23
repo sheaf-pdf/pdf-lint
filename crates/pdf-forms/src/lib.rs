@@ -18,6 +18,9 @@
 //!   a kid that is a field, under PDFium's rules alone), or the field's own
 //!   dictionary; [`Form::terminals`] reaches each one, and [`Widget::annot`] reads it as a
 //!   [`pdf_annots::Annot`].
+//! - [`Form::read_on`] reads the form with its document's pages, and says
+//!   where each widget is on them ([`Form::placed`]); [`Form::read`] reads
+//!   no page.
 //! - A choice field's options and selection, and a button field's export
 //!   values ([`Field::options`], [`Field::selected`], [`Field::selection`]),
 //!   are found with the field and decoded when they're asked for
@@ -159,6 +162,7 @@ pub mod group;
 mod hygiene;
 mod kind;
 mod limits;
+mod pages;
 mod phases;
 mod read;
 #[cfg(test)]
@@ -167,6 +171,8 @@ mod tests;
 mod tests_buttons;
 #[cfg(test)]
 mod tests_group;
+#[cfg(test)]
+mod tests_pages;
 #[cfg(test)]
 mod tests_register;
 
@@ -179,4 +185,5 @@ pub use field::{
 pub use form::Form;
 pub use kind::FormKind;
 pub use limits::{COMB_CELLS, Cap, FIELD_DEPTH};
+pub use pages::{FormPage, Placed};
 pub use pdf_annots::Quadding;

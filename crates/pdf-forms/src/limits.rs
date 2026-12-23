@@ -7,7 +7,9 @@
 //! group what it keeps of each widget's states and export value; a field's
 //! font what its streams decompress to (`text-layout`); and making an
 //! appearance the bytes of the text it's made of, and those of a text stream
-//! decoded for it. What's kept of a field, an item or a widget holds the text
+//! decoded for it. A form read with its pages spends a unit of work each page
+//! and each element of its `/Annots`, and of memory what it keeps of each
+//! place. What's kept of a field, an item or a widget holds the text
 //! decoded for it: a string many of them reach by reference is kept, and
 //! charged, once for each. A reference is followed as far as `pdf-objects`'
 //! `HOPS`.

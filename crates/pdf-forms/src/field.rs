@@ -680,6 +680,7 @@ pub struct Widget<'o> {
     pub(crate) id: Option<ObjectId>,
     pub(crate) merged: bool,
     pub(crate) has_kids: bool,
+    pub(crate) placed: bool,
     pub(crate) index: usize,
 }
 
@@ -713,6 +714,16 @@ impl<'o> Widget<'o> {
     #[must_use]
     pub const fn has_kids(&self) -> bool {
         self.has_kids
+    }
+
+    /// Whether one of the pages the form was read with
+    /// ([`Form::read_on`](crate::Form::read_on)) lists the widget
+    /// ([`Form::placed`](crate::Form::placed) says where). False of every
+    /// widget of a form read with no pages, which says nothing of whether a
+    /// page lists it.
+    #[must_use]
+    pub const fn is_placed(&self) -> bool {
+        self.placed
     }
 
     /// The widget's index among its field's widgets
@@ -804,6 +815,7 @@ impl fmt::Debug for Widget<'_> {
             .field("id", &self.id)
             .field("merged", &self.merged)
             .field("has_kids", &self.has_kids)
+            .field("placed", &self.placed)
             .field("index", &self.index)
             .finish_non_exhaustive()
     }

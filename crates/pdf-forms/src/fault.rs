@@ -45,6 +45,10 @@ pub enum Fault {
     /// A field without `/Kids` at the top of the tree has no partial name
     /// (`/T`).
     MissingName,
+    /// A widget annotation of a page the form was read with
+    /// ([`Form::read_on`](crate::Form::read_on)) is no widget of a field
+    /// `/Fields` reaches, told once for a widget that's listed more than once.
+    WidgetInNoField,
     /// Underlying departure reported by `pdf-annots` while a widget was read.
     Annot(pdf_annots::Fault),
     /// Underlying departure reported by `pdf-gfx` while a field's default
@@ -94,6 +98,9 @@ impl fmt::Display for Fault {
             Self::MissingFieldType => f.write_str("a terminal field has no field type"),
             Self::ParentMismatch => f.write_str("a field's /Parent doesn't name its parent"),
             Self::MissingName => f.write_str("a top-level field has no partial name"),
+            Self::WidgetInNoField => {
+                f.write_str("a page's widget is in no field the form's /Fields reaches")
+            }
             Self::Annot(inner) => write!(f, "{inner}"),
             // Its `/DA` departures in `pdf_gfx::Fault`'s own words, as
             // `pdf-annots` words them in a widget's own.

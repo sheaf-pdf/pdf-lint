@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::fault::Fault;
 use crate::field::{Field, FieldFlags, FieldType, FieldValue, Found, Widget, kind_of};
 use crate::limits::Caps;
+use crate::pages::{self, FormPage, Placed};
 use crate::phases::phase;
 use crate::read::{DictAt, EntryAt, Reader, locked_string};
 
@@ -33,6 +34,7 @@ pub struct Form<'o> {
     id: Option<ObjectId>,
     fields: Vec<Field<'o>>,
     roots: Vec<usize>,
+    placed: Vec<Placed>,
     da: Option<Cow<'o, [u8]>>,
     quadding: Option<Quadding>,
     need_appearances: bool,
@@ -103,6 +105,69 @@ impl<'o> Form<'o> {
         }
     }
 
+    /// Reads the form a document's catalog names with its `pages`, reporting
+    /// recoverable departures to `sink` (`&mut ()` for none): the tree
+    /// [`read`](Self::read) reads, and where each of its widgets is on the
+    /// pages ([`placed`](Self::placed)), each page's `/Annots` read once. A
+    /// widget annotation of a page that is no widget of the tree is told as
+    /// [`Fault::WidgetInNoField`].
+    ///
+    /// A page listed twice, or two that share an `/Annots` array, give their
+    /// widgets' places at each; nothing else of a page is read. What's wrong
+    /// in `/Annots` itself, and in its other annotations, is
+    /// [`pdf_annots::page_annots_with`]'s to tell.
+    ///
+    /// # Errors
+    ///
+    /// Same error conditions as [`Self::read`], a page's `/Annots` and what
+    /// it lists among what's read; and [`Error::Budget`] where the pages and
+    /// the elements of each one's `/Annots`, a unit of work each, or what's
+    /// kept of them, are past what's left of `budget`.
+    pub fn read_on<R, P, S>(
+        objects: R,
+        catalog: &'o Dict,
+        pages: P,
+        rules: Rules,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<Self>, Error>
+    where
+        R: Resolve<'o>,
+        P: IntoIterator<Item = FormPage<'o>>,
+        S: Sink<Fault> + ?Sized,
+    {
+        Self::read_on_under(objects, catalog, pages, rules, &Caps::DEFAULT, budget, sink)
+    }
+
+    /// [`read_on`](Self::read_on), held to `caps`.
+    pub(crate) fn read_on_under<R, P, S>(
+        objects: R,
+        catalog: &'o Dict,
+        pages: P,
+        rules: Rules,
+        caps: &Caps,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<Self>, Error>
+    where
+        R: Resolve<'o>,
+        P: IntoIterator<Item = FormPage<'o>>,
+        S: Sink<Fault> + ?Sized,
+    {
+        let mut reader = Reader {
+            objects,
+            rules,
+            budget,
+            sink,
+        };
+        let Some((dict, id)) = reader.dict_entry(catalog, None, "AcroForm")? else {
+            return Ok(None);
+        };
+        let mut form = read_form(&mut reader, dict, id, caps)?;
+        form.placed = pages::place(&mut reader, &mut form.fields, pages)?;
+        Ok(Some(form))
+    }
+
     /// Reads a form from its `/AcroForm` dictionary, `id` its object number
     /// when it is indirect, reporting recoverable departures to `sink` (`&mut
     /// ()` for none).
@@ -151,6 +216,15 @@ impl<'o> Form<'o> {
     #[must_use]
     pub fn roots(&self) -> &[usize] {
         &self.roots
+    }
+
+    /// Where the form's widgets are on the pages it was read with
+    /// ([`read_on`](Self::read_on)), page by page in the order they were
+    /// given, and by slot in each; none for a form read with no pages. A
+    /// widget a page lists twice, or two pages list, is here for each.
+    #[must_use]
+    pub fn placed(&self) -> &[Placed] {
+        &self.placed
     }
 
     /// The fields a user sees, with their indexes in
@@ -347,6 +421,7 @@ impl fmt::Debug for Form<'_> {
             .field("id", &self.id)
             .field("fields", &self.fields.len())
             .field("roots", &self.roots.len())
+            .field("placed", &self.placed.len())
             .field("need_appearances", &self.need_appearances)
             .field("sig_flags", &self.sig_flags)
             .finish_non_exhaustive()
@@ -520,6 +595,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         id,
         fields: walk.fields,
         roots,
+        placed: Vec::new(),
         da,
         quadding,
         need_appearances,
@@ -848,6 +924,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             id,
             merged: false,
             has_kids: false,
+            placed: false,
             // Its place among its field's widgets, known where it's kept.
             index: 0,
         }));
@@ -1035,6 +1112,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     id,
                     merged: true,
                     has_kids: true,
+                    placed: false,
                     index: field.widgets.len(),
                 });
             }
@@ -1056,6 +1134,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     id,
                     merged: true,
                     has_kids: false,
+                    placed: false,
                     index: 0,
                 });
             }

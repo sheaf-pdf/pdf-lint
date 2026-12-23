@@ -54,6 +54,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::MissingFieldType,
         Fault::ParentMismatch,
         Fault::MissingName,
+        Fault::WidgetInNoField,
         Fault::Annot(pdf_annots::Fault::InvalidRect),
         Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceUnreadable(lexed)),
         Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceOperand {
@@ -254,6 +255,8 @@ fn each_debug_and_message_is_bounded() {
     .unwrap()
     .unwrap();
     bounded("Form", &format!("{form:?}"));
+    let page = crate::FormPage::new(0, objects[&id(1)].as_dict().unwrap(), Some(id(1)));
+    bounded("FormPage", &format!("{page:?}"));
     assert_eq!(form.fields().len(), 2);
     for field in form.fields() {
         bounded("Field", &format!("{field:?}"));

@@ -111,6 +111,28 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         Ok(access::follow_with(objects, value, within, &mut sink)?)
     }
 
+    /// The dictionary `value`, an element of an array in the object `within`,
+    /// is or names, with its own number where a reference reached it: under
+    /// [`Rules::Iso`] through its chain of references, under
+    /// [`Rules::Pdfium`] through one, as `GetDictAt` reads an element (`as of
+    /// chromium/8152`), though a stream is none here. Nothing is told of an
+    /// element that's no dictionary.
+    pub(crate) fn dict_element(
+        &self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+    ) -> Result<Option<DictAt<'o>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let reached = match self.rules {
+            Rules::Iso => access::follow_with(objects, value, within, &mut ())?,
+            _ => access::direct_with(objects, value, within, &mut ())?,
+        };
+        Ok(reached.and_then(|reached| {
+            let dict = reached.object.as_dict()?;
+            Some((dict, reached.owner.filter(|_| reached.hops > 0)))
+        }))
+    }
+
     /// `key`'s entry as the rules reach it (`access::entry_for_with`): under
     /// [`Rules::Iso`] through its chain of references, under
     /// [`Rules::Pdfium`] as `GetDirectObjectFor` holds it, one reference

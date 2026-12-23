@@ -9,6 +9,11 @@
 //! 3. The tree is a tree: every field but a root has a parent before it that
 //!    lists it once, and fields and widgets together stay within the
 //!    budget's work.
+//!    So is the form read with its pages (`Form::read_on`), those of a
+//!    parsed file or each object with an `/Annots`, the first listed twice:
+//!    each of its places (`Form::placed`), in the pages' order, names the
+//!    widget that page lists at that slot, and `Widget::is_placed` says
+//!    which have one.
 //! 4. `Debug` formatting never panics on a `Form`, `Field`, `Widget`, or
 //!    `Fault`.
 //! 5. Buttons and choices: for each field, `Field::options`, `selected`,
@@ -111,6 +116,7 @@
 
 use std::collections::BTreeMap;
 
+use pdf_objects::access;
 use pdf_objects::fault::Place;
 #[cfg(feature = "text-layout")]
 use pdf_objects::limits::BudgetExhausted;
@@ -122,7 +128,7 @@ use pdf_objects::{
 };
 
 use crate::limits::Caps;
-use crate::{Fault, Form, FormKind};
+use crate::{Error, Fault, Form, FormKind, FormPage, Placed};
 
 /// What the fuzz body reads and makes within: the bounds each call spends a
 /// budget of, and this crate's constants, each set small.
@@ -188,6 +194,11 @@ pub const SEEDS: &[&[u8]] = &[
     // Fields that are widgets too and have `/Kids`: a widget, none, and a
     // field, the last a radio button.
     b"<< /AcroForm << /Fields [1 0 R 3 0 R 4 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (m) /FT /Tx /V (v) /Kids [2 0 R] /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (none) /FT /Ch /Opt [(a) (b)] /V (a) /Kids [] /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /T (g) /FT /Btn /Ff 32768 /Opt [(a) (b)] /Kids [5 0 R 6 0 R] /Subtype /Widget /Rect [0 90 20 110] >>\xff<< /T (k) /Parent 4 0 R /Subtype /Widget /Rect [30 90 50 110] >>\xff<< /Parent 4 0 R /Subtype /Widget /Rect [60 90 80 110] >>",
+    // Pages that list a form's widgets: two that share an `/Annots` array,
+    // which lists one widget twice, one by a reference to its reference, and
+    // one in no field; and one of a direct widget, its array a field's
+    // `/Kids`.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R] >> >>\xff<< /T (a) /FT /Tx /V (v) /Kids [3 0 R] >>\xff<< /T (b) /FT /Btn /Kids 8 0 R >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Type /Page /Annots 6 0 R >>\xff<< /Type /Page /Annots 6 0 R >>\xff[3 0 R 7 0 R 9 0 R null 3 0 R]\xff3 0 R\xff[<< /Parent 2 0 R /Subtype /Widget /Rect [0 30 20 50] >>]\xff<< /T (loose) /FT /Tx /V (o) /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /Type /Page /Annots 8 0 R >>",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
@@ -222,7 +233,12 @@ pub fn check(data: &[u8]) {
     check_appearance(data);
 
     let parsed = Parsed::of(data);
-    read(parsed.objects(), &parsed.catalog);
+    // Each object that lists annotations is a page.
+    let pages: Vec<_> = (parsed.objects.iter())
+        .filter_map(|(&id, object)| Some((Some(id), object.as_dict()?)))
+        .filter(|(_, dict)| dict.has(b"Annots"))
+        .collect();
+    read(parsed.objects(), &parsed.catalog, &pages);
     check_group(data);
     #[cfg(feature = "text-layout")]
     check_buttons(data);
@@ -300,15 +316,27 @@ impl Parsed {
     }
 }
 
-/// Reads the form the catalog of a parsed PDF file names, and checks what the
-/// module's docs list.
+/// Reads the form the catalog of a parsed PDF file names, alone and with its
+/// first pages, and checks what the module's docs list.
 pub fn over<'o, R: Resolve<'o> + Streams + Copy>(objects: R, trailer: &'o Dict) {
     if let Ok(Some(catalog)) = pdf_semantics::catalog(objects, trailer) {
-        read(objects, catalog);
+        let tree = pdf_semantics::pages::pages(objects, catalog, Rules::Pdfium, &mut ());
+        let pages: Vec<_> = (tree.iter().flat_map(|tree| tree.iter()))
+            .take(PAGES)
+            .filter_map(|page| Some((page.id, page.dict?)))
+            .collect();
+        read(objects, catalog, &pages);
     }
 }
 
-fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
+/// The most pages of a parsed file its form is read with.
+const PAGES: usize = 16;
+
+fn read<'o, R: Resolve<'o> + Streams + Copy>(
+    objects: R,
+    catalog: &'o Dict,
+    pages: &[(Option<ObjectId>, &'o Dict)],
+) {
     let within = Room {
         bounds: Bounds::DEFAULT.with_work(1 << 6).with_memory(1 << 18),
         caps: Caps {
@@ -316,20 +344,22 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
             comb_cells: 1 << 6,
         },
     };
+    // Each page once, then the first again.
+    let on = |at: usize| {
+        let (id, dict) = pages[at % pages.len()];
+        FormPage::new(at, dict, id)
+    };
+    let listed = if pages.is_empty() { 0 } else { pages.len() + 1 };
 
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let read = |sink: &mut dyn pdf_objects::fault::Sink<Fault>| {
-            let caps = &within.caps;
+        let caps = &within.caps;
+        let alone = both(|sink| {
             Form::read_under(objects, catalog, rules, caps, &mut within.budget(), sink)
-        };
-        let quiet = read(&mut ());
-        let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = read(&mut faults);
-        assert_eq!(format!("{quiet:?}"), format!("{told:?}"));
-        let _ = format!("{faults:?}");
-        for (_, fault) in &faults {
-            let _ = fault.to_string();
-        }
+        });
+        let paged = both(|sink| {
+            let (pages, budget) = ((0..listed).map(on), &mut within.budget());
+            Form::read_on_under(objects, catalog, pages, rules, caps, budget, sink)
+        });
 
         // The document's kind of form: read or refused, never a panic, the
         // same with a sink as without; none exactly where no form is read,
@@ -338,66 +368,31 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
         let mut kind_faults: Vec<(Place, Fault)> = Vec::new();
         let kind_told = FormKind::read_with(objects, catalog, rules, &mut kind_faults);
         assert_eq!(format!("{kind:?}"), format!("{kind_told:?}"));
-        match (&quiet, &kind) {
-            (Ok(None), kind) => assert!(matches!(kind, Ok(FormKind::None)), "{kind:?}"),
-            (Ok(Some(form)), Ok(kind)) => {
-                assert_ne!(*kind, FormKind::None);
-                assert_eq!(form.has_xfa(), kind.has_xfa());
+        for read in [&alone, &paged] {
+            match (read, &kind) {
+                (Ok(None), kind) => assert!(matches!(kind, Ok(FormKind::None)), "{kind:?}"),
+                (Ok(Some(form)), Ok(kind)) => {
+                    assert_ne!(*kind, FormKind::None);
+                    assert_eq!(form.has_xfa(), kind.has_xfa());
+                }
+                (Err(_), Ok(_)) | (_, Err(_)) => {}
             }
-            (Err(_), Ok(_)) | (_, Err(_)) => {}
         }
 
-        let Ok(Some(form)) = quiet else { continue };
-        let Ok(Some(told)) = told else {
-            panic!("a sink changed whether the form was read")
+        if let Ok(Some(form)) = &alone {
+            assert!(form.placed().is_empty());
+            holds_as_a_tree(objects, form, rules, &within);
+        }
+        if let Ok(Some(form)) = &paged {
+            holds_as_a_tree(objects, form, rules, &within);
+            let pages: Vec<_> = (0..listed).map(on).collect();
+            holds_its_places(objects, form, &pages, rules);
+        }
+
+        let form = match (paged, alone) {
+            (Ok(Some(form)), _) | (_, Ok(Some(form))) => form,
+            _ => continue,
         };
-        let fields = form.fields();
-        assert_eq!(fields.len(), told.fields().len());
-        let widgets: usize = fields
-            .iter()
-            .flat_map(|field| field.widgets())
-            .filter(|widget| !widget.is_merged())
-            .count();
-        // A unit of work each field and widget.
-        assert!(fields.len() + widgets <= within.bounds.work as usize);
-        for (index, field) in fields.iter().enumerate() {
-            assert_eq!(format!("{field:?}"), format!("{:?}", told.fields()[index]));
-            match field.parent() {
-                Some(parent) => {
-                    assert!(parent < index);
-                    let listed = fields[parent].kids().iter().filter(|&&k| k == index);
-                    assert_eq!(listed.count(), 1);
-                }
-                None => assert!(form.roots().contains(&index)),
-            }
-            assert!(form.full_name(index).is_some());
-            let _ = field.kind();
-            for widget in field.widgets() {
-                // A merged widget is its field's own dictionary, and only one
-                // is, which alone may have `/Kids`.
-                let own = std::ptr::eq(widget.dict(), field.dict());
-                assert!(!widget.is_merged() || own, "a merged widget of another");
-                assert!(!widget.has_kids() || widget.is_merged());
-                let _ = format!("{widget:?}");
-                let _ = widget.annot(objects, rules, &mut within.budget());
-            }
-        }
-        for field in fields {
-            let merged = field.widgets().iter().filter(|widget| widget.is_merged());
-            assert!(merged.count() <= 1, "a field merged with two widgets");
-        }
-        // Every widget is one of `terminals`' fields'.
-        let shown: usize = form
-            .terminals()
-            .map(|(_, field)| field.widgets().len())
-            .sum();
-        let all: usize = fields.iter().map(|field| field.widgets().len()).sum();
-        assert_eq!(shown, all, "a widget of no field that's shown");
-        assert!(form.full_name(fields.len()).is_none());
-        for name in form.font_names() {
-            let _ = form.font(objects, name, rules);
-        }
-        let _ = (form.has_xfa(), form.quadding(), form.sig_flags());
         buttons_and_choices(objects, &form, rules, &within);
         #[cfg(feature = "text-layout")]
         widget_buttons(objects, &form, rules, &within);
@@ -406,6 +401,113 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
 
         #[cfg(feature = "text-layout")]
         widget_appearances(objects, &form, rules, &within);
+    }
+}
+
+/// What `read` reads, the same whatever the sink: the form and its fields,
+/// or the error, alike under `&mut ()` and a `Vec`, whose faults print.
+fn both<'o>(
+    read: impl Fn(&mut dyn pdf_objects::fault::Sink<Fault>) -> Result<Option<Form<'o>>, Error>,
+) -> Result<Option<Form<'o>>, Error> {
+    let quiet = read(&mut ());
+    let mut faults: Vec<(Place, Fault)> = Vec::new();
+    let told = read(&mut faults);
+    assert_eq!(format!("{quiet:?}"), format!("{told:?}"));
+    let _ = format!("{faults:?}");
+    for (_, fault) in &faults {
+        let _ = fault.to_string();
+    }
+    if let (Ok(Some(form)), Ok(Some(told))) = (&quiet, &told) {
+        assert_eq!(
+            format!("{:?}", form.fields()),
+            format!("{:?}", told.fields())
+        );
+        assert_eq!(form.placed(), told.placed());
+    }
+    quiet
+}
+
+/// Holds `form`'s fields to a tree within the budget's work, each widget one
+/// of `terminals`' fields', and reads what's read of each.
+fn holds_as_a_tree<'o, R: Resolve<'o> + Streams + Copy>(
+    objects: R,
+    form: &Form<'o>,
+    rules: Rules,
+    within: &Room,
+) {
+    let fields = form.fields();
+    let widgets: usize = fields
+        .iter()
+        .flat_map(|field| field.widgets())
+        .filter(|widget| !widget.is_merged())
+        .count();
+    // A unit of work each field and widget.
+    assert!(fields.len() + widgets <= within.bounds.work as usize);
+    for (index, field) in fields.iter().enumerate() {
+        match field.parent() {
+            Some(parent) => {
+                assert!(parent < index);
+                let listed = fields[parent].kids().iter().filter(|&&k| k == index);
+                assert_eq!(listed.count(), 1);
+            }
+            None => assert!(form.roots().contains(&index)),
+        }
+        assert!(form.full_name(index).is_some());
+        let _ = field.kind();
+        for widget in field.widgets() {
+            // A merged widget is its field's own dictionary, and only one
+            // is, which alone may have `/Kids`.
+            let own = std::ptr::eq(widget.dict(), field.dict());
+            assert!(!widget.is_merged() || own, "a merged widget of another");
+            assert!(!widget.has_kids() || widget.is_merged());
+            let _ = format!("{widget:?}");
+            let _ = widget.annot(objects, rules, &mut within.budget());
+        }
+    }
+    for field in fields {
+        let merged = field.widgets().iter().filter(|widget| widget.is_merged());
+        assert!(merged.count() <= 1, "a field merged with two widgets");
+    }
+    // Every widget is one of `terminals`' fields'.
+    let shown: usize = form
+        .terminals()
+        .map(|(_, field)| field.widgets().len())
+        .sum();
+    let all: usize = fields.iter().map(|field| field.widgets().len()).sum();
+    assert_eq!(shown, all, "a widget of no field that's shown");
+    assert!(form.full_name(fields.len()).is_none());
+    for name in form.font_names() {
+        let _ = form.font(objects, name, rules);
+    }
+    let _ = (form.has_xfa(), form.quadding(), form.sig_flags());
+}
+
+/// Holds each place of `form`'s, read with `pages`, to the widget that page
+/// lists there, in their order, and `is_placed` to the places.
+fn holds_its_places<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    form: &Form<'o>,
+    pages: &[FormPage<'o>],
+    rules: Rules,
+) {
+    let order = |at: &Placed| (at.page, at.slot);
+    assert!((form.placed().windows(2)).all(|two| order(&two[0]) < order(&two[1])));
+    let mut placed = std::collections::HashSet::new();
+    for at in form.placed() {
+        let widget = &form.fields()[at.field].widgets()[at.widget];
+        let page = &pages[at.page];
+        let annots = access::array_for_with(objects, page.dict, None, b"Annots", rules, &mut ());
+        let (items, _, _) = annots.unwrap().expect("a place on a page with no /Annots");
+        let named = access::follow(objects, &items[at.slot]).unwrap().unwrap();
+        assert!(std::ptr::eq(named.object.as_dict().unwrap(), widget.dict()));
+        placed.insert((at.field, at.widget));
+    }
+    for (index, field) in form.fields().iter().enumerate() {
+        for widget in field.widgets() {
+            // A direct dictionary two fields' `/Kids` share is the first's.
+            let here = placed.contains(&(index, widget.index()));
+            assert_eq!(here, widget.is_placed());
+        }
     }
 }
 

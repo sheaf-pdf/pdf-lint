@@ -25,11 +25,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use pdf_forms::group::FieldGroup;
+use pdf_forms::pdf_objects::Dict;
 use pdf_forms::pdf_objects::limits::Budget;
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::pdf_objects::{Object, ObjectId, Resolve, Str, Streams, Value};
 use pdf_forms::pdf_semantics::pages;
-use pdf_forms::{Field, FieldKind, FieldValue, Form, FormKind};
+use pdf_forms::{Field, FieldKind, FieldValue, Form, FormKind, FormPage};
 use pdf_structure::{Reading, read};
 
 fn set() -> PathBuf {
@@ -87,6 +88,25 @@ fn type_number(field: &Field<'_>) -> u32 {
     }
 }
 
+/// The form of `catalog` read with its document's first page, `page`, alone,
+/// as PDFium has it once that page is loaded.
+fn page_form<'o>(
+    objects: &'o Reading<&[u8]>,
+    catalog: &'o Dict,
+    page: &pages::Page<'o>,
+) -> Option<Form<'o>> {
+    let on = FormPage::new(0, page.dict.unwrap(), page.id);
+    let (rules, budget) = (Rules::Pdfium, &mut Budget::default());
+    Form::read_on(objects, catalog, [on], rules, budget, &mut ()).unwrap()
+}
+
+/// The field, and the index among its widgets, of the annotation at `slot`
+/// of the page `form` was read with.
+fn widget_at(form: &Form<'_>, slot: usize) -> Option<(usize, usize)> {
+    let placed = form.placed().iter().find(|placed| placed.slot == slot)?;
+    Some((placed.field, placed.widget))
+}
+
 fn forms_answer(bytes: &[u8]) -> String {
     let mut opts = read::Options::DEFAULT;
     opts.rules = Rules::Pdfium;
@@ -101,10 +121,10 @@ fn forms_answer(bytes: &[u8]) -> String {
     let Ok(table) = pages::pages(objects, catalog, Rules::Pdfium, &mut ()) else {
         return "no-page".to_string();
     };
-    let Some(page) = table.iter().next().and_then(|page| page.dict) else {
+    let Some((on, page)) = table.iter().next().and_then(|on| Some((on, on.dict?))) else {
         return "no-page".to_string();
     };
-    let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default()).unwrap();
+    let form = page_form(objects, catalog, on);
 
     let follow = |object: &Object| match object.as_reference() {
         Some(id) => objects.resolve(id).ok().flatten().cloned(),
@@ -118,18 +138,13 @@ fn forms_answer(bytes: &[u8]) -> String {
         if follow(entry).is_none_or(|annot| annot.as_dict().is_none()) {
             continue;
         }
-        // The field whose widget this annotation is, by its object number.
-        let found = form.as_ref().and_then(|form| {
-            let id = entry.as_reference()?;
-            form.fields()
-                .iter()
-                .enumerate()
-                .find(|(_, field)| field.widgets().iter().any(|widget| widget.id() == Some(id)))
-        });
-        let Some((at, field)) = found else {
+        // The field whose widget this annotation is.
+        let found = form.as_ref().and_then(|form| widget_at(form, index));
+        let Some((at, widget)) = found else {
             out.push(format!("idx {index} none"));
             continue;
         };
+        let field = &form.as_ref().unwrap().fields()[at];
         let name = form.as_ref().unwrap().full_name(at).unwrap();
         let mut words = format!(
             "idx {index} type {} flags {} name {}",
@@ -141,7 +156,7 @@ fn forms_answer(bytes: &[u8]) -> String {
             let value = match field.value() {
                 Some(FieldValue::Text(text)) => text.clone(),
                 Some(FieldValue::Stream(Some(stream))) => {
-                    stream_value(objects, field, entry.as_reference(), *stream)
+                    stream_value(objects, field, widget, *stream)
                 }
                 _ => String::new(),
             };
@@ -156,30 +171,19 @@ fn forms_answer(bytes: &[u8]) -> String {
     }
 }
 
-/// A text field's value that is a text stream, read as the appearance of its widget `widget`
+/// A text field's value that is a text stream, read as the appearance of its widget at `widget`
 /// reads it (`widget_text`): its text, or none where it isn't read.
 #[cfg(feature = "text-layout")]
 fn stream_value<'o>(
     objects: impl Resolve<'o> + Streams + Copy,
     field: &Field<'o>,
-    widget: Option<ObjectId>,
+    widget: usize,
     _: ObjectId,
 ) -> String {
-    let widget = (field.widgets().iter()).find(|found| found.id() == widget);
-    let text = widget.and_then(|widget| {
-        let (rules, budget) = (Rules::Pdfium, &mut Budget::default());
-        let read = pdf_forms::appearance::widget_text(
-            objects,
-            field,
-            widget,
-            rules,
-            None,
-            budget,
-            &mut (),
-        );
-        read.ok()
-    });
-    text.map(|text| text.field().text.to_owned())
+    let (widget, rules) = (&field.widgets()[widget], Rules::Pdfium);
+    let budget = &mut Budget::default();
+    pdf_forms::appearance::widget_text(objects, field, widget, rules, None, budget, &mut ())
+        .map(|text| text.field().text.to_owned())
         .unwrap_or_default()
 }
 
@@ -190,7 +194,7 @@ fn stream_value<'o>(
 fn stream_value<'o>(
     objects: impl Resolve<'o> + Streams + Copy,
     _: &Field<'o>,
-    _: Option<ObjectId>,
+    _: usize,
     stream: ObjectId,
 ) -> String {
     use pdf_forms::pdf_objects::text;
@@ -1845,7 +1849,8 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
         .unwrap()
         .unwrap();
     let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
-    let page = table.iter().next().and_then(|page| page.dict).unwrap();
+    let on = table.iter().next().unwrap();
+    let page = on.dict.unwrap();
     let annots = page
         .get("Annots")
         .and_then(|object| match object.as_reference() {
@@ -1854,21 +1859,11 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
         })
         .and_then(Object::as_array)
         .unwrap();
-    let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
-        .unwrap()
-        .unwrap();
-    // The field and the index among its widgets of a page's annotation.
-    let widget_of = |entry: &Object| {
-        let id = entry.as_reference()?;
-        form.fields().iter().enumerate().find_map(|(index, field)| {
-            let at = field.widgets().iter().position(|w| w.id() == Some(id))?;
-            Some((index, at))
-        })
-    };
+    let form = page_form(objects, catalog, on).unwrap();
 
     let mut groups: HashMap<usize, (FieldGroup, Vec<bool>)> = HashMap::new();
     for press in presses {
-        let (field, at) = widget_of(&annots[press]).unwrap();
+        let (field, at) = widget_at(&form, press).unwrap();
         let (group, states) = groups.entry(field).or_insert_with(|| {
             let group = form.fields()[field]
                 .group(objects, Rules::Pdfium, &mut Budget::default())
@@ -1881,7 +1876,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
     }
 
     let mut states = Vec::new();
-    for entry in annots {
+    for (slot, entry) in annots.iter().enumerate() {
         let annot = match entry.as_reference() {
             Some(id) => objects.resolve(id).ok().flatten(),
             None => Some(entry),
@@ -1890,7 +1885,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
             objects,
             annot.and_then(Object::as_dict).and_then(|d| d.get("AS")),
         );
-        if let Some((field, at)) = widget_of(entry)
+        if let Some((field, at)) = widget_at(&form, slot)
             && let Some((group, after)) = groups.get(&field)
         {
             word = format!("/{}", esc(&group.group().state_name(at, after[at])));
@@ -2014,6 +2009,7 @@ mod buttons_here {
     use std::fs;
     use std::ops::ControlFlow;
 
+    use pdf_forms::FieldKind;
     use pdf_forms::appearance::{self, Appearance as Made};
     use pdf_forms::pdf_annots::{AppearanceEntry, Appearances};
     use pdf_forms::pdf_content_streams::{Concat, ResBody};
@@ -2023,7 +2019,6 @@ mod buttons_here {
     use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
     use pdf_forms::pdf_objects::{Dict, Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
-    use pdf_forms::{FieldKind, Form};
     use pdf_structure::{Reading, read};
 
     use super::made_here::{
@@ -2031,8 +2026,8 @@ mod buttons_here {
         same_color, same_paint, segments,
     };
     use super::{
-        Color, Drawn, Item, Painted, Segment, Shown, WidgetRecord, differ_lines, esc, read_tsv,
-        set, value_word, widget_records,
+        Color, Drawn, Item, Painted, Segment, Shown, WidgetRecord, differ_lines, esc, page_form,
+        read_tsv, set, value_word, widget_at, widget_records,
     };
 
     /// A record's parts a `differ.tsv` line for a button case may name:
@@ -2205,10 +2200,9 @@ mod buttons_here {
             .unwrap()
             .unwrap();
         let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
-        let page = table.iter().next().and_then(|page| page.dict).unwrap();
-        let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
-            .unwrap()
-            .unwrap();
+        let on = table.iter().next().unwrap();
+        let page = on.dict.unwrap();
+        let form = page_form(objects, catalog, on).unwrap();
         let fonts = form
             .font_names()
             .map(|n| String::from_utf8_lossy(n).into_owned())
@@ -2221,19 +2215,12 @@ mod buttons_here {
             });
         let bounds = Bounds::DEFAULT;
         let mut made = Vec::new();
-        for entry in annots.and_then(Object::as_array).unwrap_or(&[]) {
-            let id = entry.as_reference();
-            let found = form.fields().iter().find_map(|field| {
-                let index = field
-                    .widgets()
-                    .iter()
-                    .position(|w| w.id().is_some() && w.id() == id)?;
-                Some((field, index))
-            });
-            let Some((field, index)) = found else {
+        for slot in 0..annots.and_then(Object::as_array).map_or(0, <[_]>::len) {
+            let Some((field, index)) = widget_at(&form, slot) else {
                 made.push(None);
                 continue;
             };
+            let field = &form.fields()[field];
             let widget = &field.widgets()[index];
             let annot = widget
                 .annot(objects, Rules::Pdfium, &mut Budget::default())
@@ -2783,6 +2770,7 @@ mod choices_here {
     use std::collections::{BTreeSet, HashMap, HashSet};
     use std::fs;
 
+    use pdf_forms::FieldKind;
     use pdf_forms::appearance;
     use pdf_forms::pdf_fonts::Fonts;
     use pdf_forms::pdf_gfx::LayoutFont;
@@ -2790,14 +2778,16 @@ mod choices_here {
     use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
     use pdf_forms::pdf_objects::{Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
-    use pdf_forms::{FieldKind, Form};
     use pdf_structure::{Reading, read};
 
     use super::buttons_here::drawn;
     use super::made_here::{
         ADDED, EXACT, PLACE, client_box, near, placed, rectangle, regions, same_color, same_paint,
     };
-    use super::{Drawn, Item, Painted, Segment, WidgetRecord, differ_lines, read_tsv, set};
+    use super::{
+        Drawn, Item, Painted, Segment, WidgetRecord, differ_lines, page_form, read_tsv, set,
+        widget_at,
+    };
 
     /// A record's parts a `differ.tsv` line for a choice case may name:
     /// `made`, made on one side and not the other; the appearance's `bbox`
@@ -2840,10 +2830,9 @@ mod choices_here {
             .unwrap()
             .unwrap();
         let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
-        let page = table.iter().next().and_then(|page| page.dict).unwrap();
-        let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
-            .unwrap()
-            .unwrap();
+        let on = table.iter().next().unwrap();
+        let page = on.dict.unwrap();
+        let form = page_form(objects, catalog, on).unwrap();
         let fonts = form
             .font_names()
             .map(|n| String::from_utf8_lossy(n).into_owned())
@@ -2856,14 +2845,10 @@ mod choices_here {
             });
         let bounds = Bounds::DEFAULT;
         let mut made = Vec::new();
-        for entry in annots.and_then(Object::as_array).unwrap_or(&[]) {
-            let id = entry.as_reference();
-            let found = form.fields().iter().find_map(|field| {
-                let widget = field
-                    .widgets()
-                    .iter()
-                    .find(|w| w.id().is_some() && w.id() == id)?;
-                Some((field, *widget))
+        for slot in 0..annots.and_then(Object::as_array).map_or(0, <[_]>::len) {
+            let found = widget_at(&form, slot).map(|(field, widget)| {
+                let field = &form.fields()[field];
+                (field, field.widgets()[widget])
             });
             let Some((field, widget)) = found else {
                 made.push(None);
@@ -3216,7 +3201,7 @@ mod made_here {
 
     use super::{
         Color, Made, Paint, Painted, Segment, Shown, Tx, differ_lines, esc, made_appearances,
-        read_tsv, set,
+        page_form, read_tsv, set, widget_at,
     };
 
     /// A record's parts a `differ.tsv` line may name: `made`, an appearance
@@ -3568,10 +3553,9 @@ mod made_here {
             .unwrap()
             .unwrap();
         let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
-        let page = table.iter().next().and_then(|page| page.dict).unwrap();
-        let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
-            .unwrap()
-            .unwrap();
+        let on = table.iter().next().unwrap();
+        let page = on.dict.unwrap();
+        let form = page_form(objects, catalog, on).unwrap();
         let fonts = form
             .font_names()
             .map(|n| String::from_utf8_lossy(n).into_owned())
@@ -3583,14 +3567,10 @@ mod made_here {
                 None => Some(object),
             });
         let mut made = Vec::new();
-        for entry in annots.and_then(Object::as_array).unwrap_or(&[]) {
-            let id = entry.as_reference();
-            let found = form.fields().iter().find_map(|field| {
-                let widget = field
-                    .widgets()
-                    .iter()
-                    .find(|w| w.id().is_some() && w.id() == id)?;
-                Some((field, *widget))
+        for slot in 0..annots.and_then(Object::as_array).map_or(0, <[_]>::len) {
+            let found = widget_at(&form, slot).map(|(field, widget)| {
+                let field = &form.fields()[field];
+                (field, field.widgets()[widget])
             });
             made.push(match found {
                 None => Annotation {
