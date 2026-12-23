@@ -482,3 +482,121 @@ fn hostile_adoptions_run_the_budget_out() {
         Err(Error::Budget(BudgetExhausted::Memory { .. }))
     ));
 }
+
+/// A field `/Fields` lists whose parent it doesn't is read under its parent:
+/// by PDFium's rules with none of the parent's other kids, which it has once
+/// a page lists one, and by ISO's with them all, as they're its fields.
+#[test]
+fn a_listed_kids_parent_is_read_without_its_other_kids_under_pdfiums_rules() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [4 0 R] >> >>"),
+        (2, "<< /Annots [5 0 R 4 0 R] >>"),
+        (
+            3,
+            "<< /T (p) /FT /Tx /V (up) /Parent 6 0 R /Kids [4 0 R 5 0 R] >>",
+        ),
+        (4, "<< /T (a) /Parent 3 0 R /Subtype /Widget >>"),
+        (5, "<< /T (b) /Parent 3 0 R /Subtype /Widget >>"),
+        (6, "<< /T (top) /Kids [3 0 R 7 0 R] >>"),
+        (7, "<< /T (c) /FT /Tx /Parent 6 0 R >>"),
+    ]);
+    let named = |pages: &[u32], rules| -> Vec<String> {
+        let (form, _) = file.form(pages, rules);
+        assert_eq!(form.roots(), [0]);
+        assert!(
+            form.fields()
+                .iter()
+                .skip(3)
+                .all(|field| field.parent().is_some())
+        );
+        fields(&form).into_iter().map(|(name, ..)| name).collect()
+    };
+    let climbed = ["top", "top.p", "top.p.a"];
+    assert_eq!(named(&[], Rules::Pdfium), climbed);
+    assert_eq!(
+        named(&[2], Rules::Pdfium),
+        [&climbed[..], &["top.p.b"]].concat()
+    );
+    let all = [&climbed[..], &["top.p.b", "top.c"]].concat();
+    assert_eq!(named(&[], Rules::Iso), all);
+    assert_eq!(named(&[2], Rules::Iso), all);
+}
+
+/// An ancestor listed too, after its kid or before, is read with its kids; a
+/// loop of listed `/Parent`s ends; an entry through a chain of references is
+/// read; and one deeper than a field is read is read under what's nearest.
+#[test]
+fn listed_kids_are_each_read_once() {
+    let read = |objects: &[(u32, &str)]| {
+        let file = File::of(objects);
+        let (form, told) = file.form(&[], Rules::Pdfium);
+        let names: Vec<_> = fields(&form).into_iter().map(|(name, ..)| name).collect();
+        (
+            names,
+            told.into_iter().map(|(_, fault)| fault).collect::<Vec<_>>(),
+        )
+    };
+    let kids = [
+        (3, "<< /T (p) /FT /Tx /Parent 6 0 R /Kids [4 0 R 5 0 R] >>"),
+        (4, "<< /T (a) /Parent 3 0 R >>"),
+        (5, "<< /T (b) /Parent 3 0 R >>"),
+        (6, "<< /T (top) /Kids [] >>"),
+        (7, "8 0 R"),
+        (8, "4 0 R"),
+    ];
+    for listed in ["4 0 R 3 0 R", "3 0 R 4 0 R", "7 0 R 5 0 R 3 0 R 3 0 R"] {
+        let form = format!("<< /AcroForm << /Fields [{listed}] >> >>");
+        let mut objects = vec![(1, form.as_str())];
+        objects.extend(kids);
+        let names = ["top", "top.p", "top.p.a", "top.p.b"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(read(&objects), (names, vec![]), "{listed}");
+    }
+
+    let (names, _) = read(&[
+        (1, "<< /AcroForm << /Fields [3 0 R 4 0 R] >> >>"),
+        (3, "<< /T (x) /FT /Tx /Parent 4 0 R >>"),
+        (4, "<< /T (y) /FT /Tx /Parent 3 0 R >>"),
+    ]);
+    assert_eq!(names, ["x", "x.y"].map(str::to_owned));
+
+    let depth = crate::FIELD_DEPTH as u32;
+    let chain: Vec<String> = (3..3 + depth + 5)
+        .map(|number| format!("<< /T (n{number}) /FT /Tx /Parent {} 0 R >>", number + 1))
+        .collect();
+    let mut objects = vec![(1, "<< /AcroForm << /Fields [3 0 R] >> >>")];
+    objects.extend((3..).zip(chain.iter().map(String::as_str)));
+    let (names, told) = read(&objects);
+    assert_eq!((names.len(), told), (depth as usize, vec![]));
+    assert!(names.last().unwrap().ends_with("n4.n3"));
+}
+
+/// A nameless widget `/Fields` lists is its parent's by PDFium's rules,
+/// whatever kids are listed beside it, and gives a parent with no type its
+/// own; by ISO's one beside a named kid is a field.
+#[test]
+fn a_listed_nameless_widget_is_its_parents_under_pdfiums_rules() {
+    for (listed, first) in [("4 0 R 5 0 R 6 0 R", 1), ("6 0 R 5 0 R 4 0 R", 0)] {
+        let form = format!("<< /AcroForm << /Fields [{listed}] >> >>");
+        let file = File::of(&[
+            (1, &form),
+            (3, "<< /T (p) /V (up) >>"),
+            (4, "<< /T (a) /FT /Tx /Parent 3 0 R >>"),
+            (5, "<< /Parent 3 0 R /Subtype /Widget >>"),
+            (6, "<< /Parent 3 0 R /FT /Ch /Ff 131072 /Subtype /Widget >>"),
+        ]);
+        let (form, _) = file.form(&[], Rules::Pdfium);
+        let names: Vec<_> = fields(&form).into_iter().map(|(name, ..)| name).collect();
+        assert_eq!(names, ["p", "p.a"].map(str::to_owned));
+        let parent = &form.fields()[0];
+        assert_eq!(parent.field_type, Some(FieldType::Choice));
+        assert_eq!(parent.flags, FieldFlags::COMBO);
+        assert_eq!(parent.widgets().len(), 2);
+        assert_eq!(parent.widgets()[first].id(), Some(id(6)));
+
+        let (form, _) = file.form(&[], Rules::Iso);
+        assert_eq!(form.fields().len(), 4);
+        assert_eq!(form.fields()[0].field_type, None);
+    }
+}

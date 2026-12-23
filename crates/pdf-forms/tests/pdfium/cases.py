@@ -592,6 +592,46 @@ def adopted_cases():
         {5: merged(b"n", b"/V (five)", 0), 6: merged(b"n", text + b"/V (six)", 1)},
     )
 
+    # An entry of /Fields that isn't at the top of the tree, its parent not
+    # listed: the parent is read for what it gives, and its other kids are
+    # none of the form's until a page lists one. One on no page leaves its
+    # name to another widget, whichever the page lists first.
+    kids = {5: top(b"6 0 R 7 0 R"), 6: kid(5, b"/T (a)", 0), 7: kid(5, b"/T (k) /V (seven)", 1)}
+    own = {8: merged(b"top.k", text + b"/V (eight)", 2)}
+    add("forms-listed-kid", b"[6 0 R]", b"[6 0 R 8 0 R]", {**kids, **own})
+    add("forms-listed-kid-last", b"[6 0 R]", b"[8 0 R 6 0 R]", {**kids, **own})
+    add("forms-listed-kid-on-a-page", b"[6 0 R]", b"[6 0 R 7 0 R]", kids)
+    add("forms-listed-kid-and-parent", b"[5 0 R 6 0 R]", b"[6 0 R 8 0 R]", {**kids, **own})
+    # Listed after its kid, a parent that has one itself.
+    add(
+        "forms-listed-kid-then-parent",
+        b"[6 0 R 5 0 R]",
+        b"[6 0 R 7 0 R]",
+        {
+            5: b"<< /T (mid) /Parent 9 0 R /FT /Tx /V (mid) /Kids [6 0 R 7 0 R] >>",
+            6: kid(5, b"/T (a)", 0),
+            7: kid(5, b"/T (k) /V (seven)", 1),
+            9: b"<< /T (top) /Ff 4096 /Kids [5 0 R] >>",
+        },
+    )
+    # A nameless widget /Fields lists itself, beside a named kid, their parent
+    # with no /Kids: its parent's widget, which gives it a type it hasn't.
+    for name, parent, listed in (
+        ("typed", b"/FT /Tx ", b"[6 0 R 7 0 R]"),
+        ("untyped", b"", b"[6 0 R 7 0 R]"),
+        ("untyped-first", b"", b"[7 0 R 6 0 R]"),
+    ):
+        add(
+            "forms-listed-widget-" + name,
+            listed,
+            b"[6 0 R 7 0 R]",
+            {
+                5: b"<< /T (top) " + parent + b"/Ff 4096 /V (top) >>",
+                6: kid(5, b"/T (a) /FT /Tx /Ff 1", 0),
+                7: kid(5, b"/FT /Tx /Ff 2 /V (own)", 1),
+            },
+        )
+
     # Its own /Kids are read as an entry of /Fields has its own read: widgets
     # its field has, fields with none of it in them though a page lists it,
     # and none, which makes no field.

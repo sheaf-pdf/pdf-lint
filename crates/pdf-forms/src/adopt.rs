@@ -1,8 +1,9 @@
 //! The widgets PDFium makes fields of from the pages that list them: its
 //! `CPDF_InteractiveForm::FixPageFields`, `LoadField` and `AddTerminalField`
 //! (`core/fpdfdoc/cpdf_interactiveform.cpp`, as of chromium/8152), over the
-//! tree the walk read. And the climb from a field to the fields above it by
-//! its `/Parent`s, which loads each with none of its other kids.
+//! tree the walk read. And the entries of `/Fields` that have a `/Parent`, by
+//! PDFium's rules. Both climb from a field to the fields above it by its
+//! `/Parent`s, and load each with none of its other kids.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -14,7 +15,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::field::Widget;
-use crate::form::{Walk, enter, type_from};
+use crate::form::{Node, Walk, enter, node, type_from};
 use crate::pages::Key;
 use crate::read::{ArrayAt, DictAt, Reader};
 
@@ -115,6 +116,133 @@ impl<'o> Above<'o> {
         }
         Ok(nearest)
     }
+}
+
+/// Reads the entries of `/Fields` that have a `/Parent`, `entries`, once the
+/// others and their kids are read, by PDFium's rules: each as the kid of its
+/// parent, which is loaded, and those above it, with none of its other kids
+/// where `/Fields` doesn't reach it, as PDFium takes a field's name and what
+/// it inherits from its `/Parent`s and reads the entry alone
+/// (`CPDF_InteractiveForm::LoadField`, as of chromium/8152). One reached
+/// before is skipped.
+pub(crate) fn listed_kids<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    walk: &mut Walk<'o>,
+    entries: &[&'o Object],
+    within: Option<ObjectId>,
+) -> Result<(), Error> {
+    let mut listed = HashMap::new();
+    for &raw in entries {
+        if let Some((_, Some(id))) = listed_dict(reader, raw, within)? {
+            listed.insert(id, raw);
+        }
+    }
+    for &raw in entries {
+        // An ancestor that's listed too is read first, each once, with its
+        // kids, which may have the entry among them.
+        while let Some((entry, above)) = unreached(reader, walk, raw, within)? {
+            let ids = above.unread.iter().rev().filter_map(|((_, id), _)| *id);
+            let first =
+                (ids.filter(|id| !walk.seen.contains(id))).find_map(|id| listed.remove(&id));
+            let Some(first) = first else {
+                listed_kid(reader, walk, raw, entry, above, within)?;
+                break;
+            };
+            if let Some((entry, above)) = unreached(reader, walk, first, within)? {
+                listed_kid(reader, walk, first, entry, above, within)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The dictionary the entry `raw` of `/Fields` is or names, through its chain
+/// of references as [`node`] reads it.
+fn listed_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    raw: &'o Object,
+    within: Option<ObjectId>,
+) -> Result<Option<DictAt<'o>>, Error> {
+    let reached = reader.quietly(|quiet| quiet.reached(raw, within))?;
+    Ok(reached.and_then(|(object, id)| Some((object.as_dict()?, raw.as_reference().and(id)))))
+}
+
+/// The dictionary the entry `raw` of `/Fields` names and what's above it,
+/// unless the walk has read it. Of a chain longer than a field is read deep,
+/// what's nearest is above it.
+fn unreached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    walk: &Walk<'o>,
+    raw: &'o Object,
+    within: Option<ObjectId>,
+) -> Result<Option<(DictAt<'o>, Above<'o>)>, Error> {
+    let entry = listed_dict(reader, raw, within)?;
+    let Some(entry) = entry.filter(|(_, id)| id.is_none_or(|id| !walk.seen.contains(&id))) else {
+        return Ok(None);
+    };
+    let mut above = Above::of(reader, walk, entry, within)?;
+    above.unread.truncate(walk.depth.saturating_sub(1));
+    Ok(Some((entry, above)))
+}
+
+/// Reads `raw`, one of [`listed_kids`], under what's `above` it, each loaded
+/// alone.
+fn listed_kid<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    walk: &mut Walk<'o>,
+    raw: &'o Object,
+    (dict, id): DictAt<'o>,
+    above: Above<'o>,
+    within: Option<ObjectId>,
+) -> Result<(), Error> {
+    if above.depth(walk) >= walk.depth {
+        reader.say(id.or(within), None, Fault::TooDeep);
+        return Ok(());
+    }
+    let climbed = !above.unread.is_empty();
+    let Some(parent) = above.load(reader, walk)? else {
+        let base = walk.base.clone();
+        if let Node::Field(index) = node(reader, walk, raw, within, None, &base, 0, false, false)? {
+            walk.roots.push(index);
+        }
+        return Ok(());
+    };
+    let inherited = walk.handed[parent].clone();
+    let (depth, parent_id) = (walk.depths[parent] + 1, walk.fields[parent].id);
+    match node(
+        reader,
+        walk,
+        raw,
+        within,
+        Some((parent, parent_id)),
+        &inherited,
+        depth,
+        false,
+        false,
+    )? {
+        Node::Field(kid) => walk.fields[parent].kids.push(kid),
+        Node::Widget(mut widget) => {
+            // One that makes its parent a field, which no kid of the
+            // parent's did, gives it its type where it has none of its own.
+            let field = &mut walk.fields[parent];
+            let makes = climbed
+                || field.field_type.is_none()
+                || (!field.kids.is_empty() && field.widgets.is_empty());
+            let typed = |widget: &Widget<'_>| widget.dict.has(b"FT");
+            if makes && !field.dict.has(b"FT") && typed(&widget) && !field.widgets.iter().any(typed)
+            {
+                type_from(reader, field, dict, id.or(within))?;
+            }
+            widget.index = walk.fields[parent].widgets.len();
+            walk.add_widget(reader, parent, widget, within)?;
+        }
+        Node::Skipped => {}
+    }
+    let field = &walk.fields[parent];
+    if field.is_terminal() && field.field_type.is_none() {
+        reader.say(parent_id, None, Fault::MissingFieldType);
+    }
+    Ok(())
 }
 
 /// The full name of the walk's field at `index`, as [`Above::full_name`]

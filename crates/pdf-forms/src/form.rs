@@ -11,6 +11,7 @@ use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Value};
 
+use crate::adopt;
 #[cfg(feature = "text-layout")]
 use crate::appearance::FieldFont;
 use crate::error::Error;
@@ -48,6 +49,14 @@ impl<'o> Form<'o> {
     /// Reads the form a document's catalog names, without collecting
     /// non-fatal [`Fault`]s. `Ok(None)` when the catalog has no `/AcroForm`
     /// dictionary.
+    ///
+    /// The form has the fields `/Fields` reaches and no other: those it lists
+    /// and their kids, and the `/Parent`s of one it lists below the top of the
+    /// tree. By ISO 32000-2's rules such a parent's other kids are the form's
+    /// too. By PDFium's they aren't, as PDFium as of chromium/8152 reads the
+    /// parent for what the listed field inherits alone, and has another kid
+    /// once a page that lists its widget is loaded: read the form with its
+    /// document's pages for those ([`read_on`](Self::read_on)).
     ///
     /// # Errors
     ///
@@ -472,7 +481,7 @@ pub(crate) struct Inherited<'o> {
 }
 
 /// What an entry of `/Fields` or `/Kids` turned out to be.
-enum Node<'o> {
+pub(crate) enum Node<'o> {
     Field(usize),
     Widget(Widget<'o>),
     Skipped,
@@ -483,7 +492,7 @@ pub(crate) struct Walk<'o> {
     pub(crate) fields: Vec<Field<'o>>,
     pub(crate) roots: Vec<usize>,
     /// What the form hands the fields at the top of the tree.
-    base: Inherited<'o>,
+    pub(crate) base: Inherited<'o>,
     /// What each field hands its kids, and how deep it is.
     pub(crate) handed: Vec<Inherited<'o>>,
     pub(crate) depths: Vec<usize>,
@@ -663,7 +672,9 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 walk.roots.push(index);
             }
         }
-        if !deferred.is_empty() {
+        if reader.rules == Rules::Pdfium {
+            adopt::listed_kids(reader, &mut walk, &deferred, within)?;
+        } else if !deferred.is_empty() {
             attach_deferred(reader, &mut walk, &deferred, within, &inherited)?;
         }
     }
@@ -728,9 +739,10 @@ fn is_field_kid<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok(dict.get("T").is_some() || quiet.array_entry(dict, id.or(within), "Kids")?.is_some())
 }
 
-/// Pass 2 over `/Fields` entries whose `/Parent` resolves to a dictionary: skips
-/// entries already reached via Pass 1 `/Kids`, and otherwise climbs `/Parent`
-/// (up to the walk's depth, cycle-safe) so ancestors are loaded and inherited
+/// Pass 2 over `/Fields` entries whose `/Parent` resolves to a dictionary, by
+/// ISO's rules (by PDFium's, [`adopt::listed_kids`]): skips entries already
+/// reached via Pass 1 `/Kids`, and otherwise climbs `/Parent` (up to the walk's
+/// depth, cycle-safe) so ancestors are loaded, with their kids, and inherited
 /// from before attaching unreferenced children or widgets.
 fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
@@ -927,7 +939,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 /// Reads one entry of `/Fields` or of a field's `/Kids`, and the tree under
 /// it. `parent` is the field whose `/Kids` holds the entry, with its number.
 #[expect(clippy::too_many_arguments)]
-fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+pub(crate) fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     walk: &mut Walk<'o>,
     raw: &'o Object,

@@ -209,6 +209,10 @@ pub const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /Fields [1 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (a) /FT /Tx /V (v) >>\xff<< /Annots [3 0 R 4 0 R 5 0 R 8 0 R 9 0 R 10 0 R << /T (d) /FT /Btn /Subtype /Widget >>] >>\xff<< /T (a) /FT /Ch /MaxLen 3 /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (k) /Parent 6 0 R /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /T (p) /FT /Tx /V (up) /Parent 7 0 R /Kids [5 0 R 1 0 R] >>\xff<< /T (q) /Q 1 /Parent 6 0 R >>\xff<< /T (m) /FT /Tx /Kids [9 0 R] /Subtype /Widget /Rect [0 90 90 110] >>\xff<< /Parent 8 0 R /Subtype /Widget /Rect [0 120 90 140] >>\xff<< /T (g) /FT /Tx /Kids [11 0 R 10 0 R] /Subtype /Widget >>\xff<< /T (h) /Parent 10 0 R /Subtype /Widget /Rect [0 150 90 170] >>",
     // One nameless under a parent with no type, in a file with no form.
     b"<< >>\xff<< /Annots [2 0 R 3 0 R] >>\xff<< /Parent 4 0 R /FT /Ch /Ff 131072 /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 4 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (p) /Opt [(a) (b)] /V (a) >>",
+    // Entries of `/Fields` below the top: one whose parent isn't listed, its
+    // sibling left out, one listed before its parent, a nameless one that
+    // gives its parent a type, and two that are each other's parent.
+    b"<< /AcroForm << /Fields [2 0 R 5 0 R 4 0 R 7 0 R 9 0 R 10 0 R] >> >>\xff<< /T (a) /FT /Tx /V (up) /Kids [2 0 R 3 0 R] >>\xff<< /T (k) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (l) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (m) /Parent 1 0 R /Kids [5 0 R 6 0 R] >>\xff<< /T (n) /Parent 4 0 R >>\xff<< /Parent 4 0 R /Subtype /Widget >>\xff<< /Parent 8 0 R /FT /Ch /Ff 131072 /Subtype /Widget >>\xff<< /T (p) /V (v) >>\xff<< /T (x) /FT /Tx /Parent 10 0 R >>\xff<< /T (y) /FT /Tx /Parent 9 0 R >>\xff<< /Annots [3 0 R 2 0 R 6 0 R] >>",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
