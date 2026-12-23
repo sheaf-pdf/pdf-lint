@@ -135,7 +135,8 @@ fn codes(layout: &FieldLayoutFont<'_>, text: &str) -> Vec<Option<Vec<u8>>> {
 
 /// Each `/Encoding` a `/DR` font of the standard 14 comes in encodes text to
 /// its own codes, by glyph name, which pdf-fonts reads back as the same text,
-/// each measured by Adobe's metrics for its glyph.
+/// each measured by Adobe's metrics for its glyph, but the Euro, whatever its
+/// code, by the width it has in the face PDFium draws Helvetica in.
 #[test]
 fn dr_fonts_encode_by_their_encodings_and_measure_by_adobes_metrics() {
     let text = "é € — “ ”";
@@ -232,7 +233,8 @@ fn dr_fonts_encode_by_their_encodings_and_measure_by_adobes_metrics() {
                 Some(ch.to_string().as_str())
             );
             let width = Std14::Helvetica.glyph_width(glyph).unwrap();
-            assert_eq!(layout.char_advance(ch), Some(width), "{glyph}");
+            let laid_out = if ch == '€' { 667.0 } else { width };
+            assert_eq!(layout.char_advance(ch), Some(laid_out), "{glyph}");
             assert_eq!(font.font().width(u32::from(code[0])), width);
         }
     }

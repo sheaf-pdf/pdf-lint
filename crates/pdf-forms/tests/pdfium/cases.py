@@ -478,6 +478,9 @@ FONTS = {
     b"HeDif": (115, std(b"Helvetica", b" /Encoding << /Type /Encoding /Differences [128 /bullet /dagger"
                                      b" /daggerdbl /ellipsis /emdash /endash 141 /quotedblleft /quotedblright"
                                      b" 160 /Euro] >>")),
+    # Helvetica with /Widths of its own: every code's 500.
+    b"HeWid": (133, std(b"Helvetica", b" /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths ["
+                                     + b" ".join([b"500"] * 224) + b"]")),
     b"Desc": (116, described(800, -200)),
     b"DeLo": (119, described(600, -150)),
     b"TT": (122, truetype(800, -200)),
@@ -1041,6 +1044,20 @@ def ap_cases():
         da = b"/" + font + b" 100 Tf 0 g"
         ap("ap-face-" + words, [tx(bs(b"0"), value=value, da=da, rect=b"[10 10 410 310]"),
                                 tx(MULTILINE + b" " + bs(b"0"), value=value, da=da, rect=b"[10 320 410 620]")])
+
+    # The widths of the Latin faces that aren't Adobe's, each character
+    # right-justified at 100 points in a box 400 wide, so where it begins says
+    # how wide it is, in every face, those that have it at Adobe's among them;
+    # and the Euro where /Differences puts it, and in a font with /Widths.
+    for font, words in ((b"Helv", "helvetica"), (b"HeBo", "helvetica-bold"), (b"HeOb", "helvetica-oblique"),
+                        (b"HeBO", "helvetica-boldoblique"), (b"Cour", "courier"), (b"CoBo", "courier-bold"),
+                        (b"CoOb", "courier-oblique"), (b"CoBO", "courier-boldoblique"), (b"TiRo", "times-roman"),
+                        (b"TiBo", "times-bold"), (b"TiIt", "times-italic"), (b"TiBI", "times-bolditalic")):
+        ap("ap-widths-" + words, [tx(b"/Q 2 " + bs(b"0"), value=utf16(c), da=b"/" + font + b" 100 Tf 0 g",
+                                     rect=b"[10 %d 410 %d]" % (10 + 120 * i, 130 + 120 * i))
+                                  for i, c in enumerate("\u20ac\u00ab\u00bb@5\u00f8")])
+    ap("ap-euro-differences", [tx(b"/Q %d" % q, value=utf16("\u20ac 5"), da=b"/HeDif 12 Tf 0 g") for q in (1, 2)])
+    ap("ap-euro-widths", [tx(b"/Q %d" % q, value=utf16("\u20ac 5"), da=b"/HeWid 12 Tf 0 g") for q in (1, 2)])
 
     # Fonts that aren't standard, a /DA font /DR lacks, and /DA that names none.
     ap("ap-font-described", [tx(da=b"/Desc 10 Tf 0 g"), tx(MULTILINE, value=b"Hello\\rworld", da=b"/Desc 10 Tf 0 g",
