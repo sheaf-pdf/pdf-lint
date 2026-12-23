@@ -561,7 +561,9 @@ impl BuiltAnnot {
     }
 
     /// Builds a `/Square` or `/Circle` annotation with a synthesized `/AP /N`
-    /// stream.
+    /// stream. No stroke is an empty `/C`, transparent (ISO 32000-2, Table
+    /// 166), as one with no `/C` is stroked in black
+    /// ([`synth_annot`](crate::synth_annot)).
     #[must_use]
     pub fn shape(kind: ShapeKind, rect: Rect, style: &PaintStyle) -> Self {
         let subtype = match kind {
@@ -571,9 +573,7 @@ impl BuiltAnnot {
         let mut d = base_annot_dict(&subtype, rect, AnnotFlags::PRINT);
         {
             let mut m = AnnotMut::new(&mut d);
-            if let Some(sc) = style.stroke {
-                m.set_color(sc);
-            }
+            m.set_color(style.stroke.unwrap_or(AnnotColor::Transparent));
             if let Some(ic) = style.fill {
                 m.set_interior_color(ic);
             }

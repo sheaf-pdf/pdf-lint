@@ -4841,6 +4841,29 @@ fn a_square_or_circle_with_no_color_is_stroked_in_black() {
     }
 }
 
+/// A shape built with no stroke says so in its dictionary, by an empty `/C`:
+/// its appearance made from that is the one it was built with, and one with
+/// a stroke's is too.
+#[test]
+fn a_shape_built_with_no_stroke_is_read_as_one() {
+    let rect = Rect::new(10.0, 10.0, 100.0, 60.0);
+    let red = AnnotColor::Rgb([1.0, 0.0, 0.0]);
+    let store = Store::default();
+    for kind in [ShapeKind::Square, ShapeKind::Circle] {
+        for (stroke, fill) in [(None, Some(red)), (None, None), (Some(red), None)] {
+            let built = BuiltAnnot::shape(kind, rect, &PaintStyle::new(stroke, fill));
+            for rules in [Rules::Iso, Rules::Pdfium] {
+                let budget = &mut Budget::default();
+                let read =
+                    Annot::from_dict(&store.objects, &built.dict, None, rules, budget).unwrap();
+                assert_eq!(read.color(), stroke.or(Some(AnnotColor::Transparent)));
+                assert!(built.normal_ap.is_some());
+                assert!(synth_annot(&read) == built.normal_ap, "{kind:?} {stroke:?}");
+            }
+        }
+    }
+}
+
 /// The state drawn of a state dictionary with no `/AS`, or an empty one: by
 /// PDFium's rules the one PDFium shows (`GetAnnotAPInternal`, as of
 /// chromium/8152), whatever `strict_state` is, flattening among its readers;
