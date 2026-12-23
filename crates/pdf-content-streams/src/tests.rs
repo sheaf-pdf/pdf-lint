@@ -6972,10 +6972,10 @@ fn a_balance_says_what_isolates_its_content() {
         let given = of(content).isolation(256);
         assert_eq!((given.saves, given.restores), isolation, "{content:?}");
         let (open, close) = isolation;
-        let mut wrapped = b"q ".repeat(open as usize);
+        let mut wrapped = b"q ".repeat(open);
         wrapped.extend_from_slice(content);
         // Down to the first `q` and no further, before the last `Q`.
-        wrapped.extend(b" Q".repeat(close as usize - 1));
+        wrapped.extend(b" Q".repeat(close - 1));
         let mut inside = of(&wrapped);
         assert_eq!((inside.net, inside.min_prefix), (1, 0), "{content:?}");
         wrapped.extend_from_slice(b" Q");
