@@ -219,7 +219,7 @@ fn export_values_are_names_read_as_text_without_opt() {
     let group = Group::new(GroupKind::CheckBox, &widgets);
     assert_eq!(group.export_value(0).as_deref(), Some("Yes"));
     assert_eq!(group.export_value(1).as_deref(), Some("caf\u{e9}"));
-    assert_eq!(group.export_value(2).as_deref(), Some("\u{fffd}"));
+    assert_eq!(group.export_value(2).as_deref(), Some("\u{ff}"));
     assert_eq!(group.export_value(3).as_deref(), Some("Yes"));
     assert_eq!(group.export_value(4), None);
     assert_eq!(
@@ -231,6 +231,46 @@ fn export_values_are_names_read_as_text_without_opt() {
     assert_eq!(
         group.states_for_export("Yes"),
         Some(vec![true, false, false, true])
+    );
+}
+
+/// An on state's name with a text string's byte order mark is one's text, a
+/// name that's UTF-8 is read so, and any other in PDFDocEncoding, so nothing
+/// it holds is lost but a byte that encoding leaves undefined; and widgets
+/// are told apart, and found, by what's read.
+#[test]
+fn an_on_states_name_that_isnt_utf8_is_read_as_a_text_string() {
+    let names: [(&[u8], &str); 9] = [
+        (b"spouse\x90s number", "spouse\u{2019}s number"),
+        (b"caf\xe9", "caf\u{e9}"),
+        (b"caf\xc3\xa9", "caf\u{e9}"),
+        (b"\x80\xa0", "\u{2022}\u{20ac}"),
+        (b"\xfe\xff\0Y\x20\x19", "Y\u{2019}"),
+        (b"\xef\xbb\xbfcaf\xc3\xa9", "caf\u{e9}"),
+        (b"\xef\xbb\xbf\xe9", "\u{fffd}"),
+        (b"\xe9\x7f\x9f", "\u{e9}\u{fffd}\u{fffd}"),
+        (b"1", "1"),
+    ];
+    let widgets: Vec<_> = (names.iter())
+        .map(|&(name, _)| GroupWidget::new(Some(name)))
+        .collect();
+    let group = radios(&widgets);
+    for (i, &(name, text)) in names.iter().enumerate() {
+        assert_eq!(group.export_value(i).as_deref(), Some(text), "{name:?}");
+        // The state is still named by its bytes.
+        assert_eq!(group.on_state(i).as_deref(), Some(name));
+        let first = names.iter().position(|&(_, other)| other == text).unwrap();
+        let on: Vec<bool> = (0..names.len()).map(|j| j == first).collect();
+        assert_eq!(group.states_for_export(text), Some(on), "{name:?}");
+    }
+    // Two such names, once both U+FFFD, are found by export values of their
+    // own.
+    let widgets = group_of(&[Some(b"\x90"), Some(b"\x8f"), Some(b"\x90")]);
+    let group = Group::new(GroupKind::CheckBox, &widgets);
+    assert_eq!(group.press(&[], 0), [true, false, true]);
+    assert_eq!(
+        group.states_for_export("\u{2018}"),
+        Some(vec![false, true, false])
     );
 }
 
