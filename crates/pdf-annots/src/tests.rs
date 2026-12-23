@@ -4772,3 +4772,65 @@ fn a_fault_of_an_array_reached_by_reference_is_placed_on_the_array() {
         }
     }
 }
+
+/// A `/Square` or `/Circle` with no `/C` that reads as a color is stroked in
+/// black at its border's width, as PDFium (chromium/8152) strokes it; with an
+/// empty one, which is transparent (ISO 32000-2, Table 166), by nothing.
+#[test]
+fn a_square_or_circle_with_no_color_is_stroked_in_black() {
+    let ints = |v: &[i64]| v.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
+    let shape = |subtype: &'static str, more: Dict, rules: Rules| {
+        let mut annot = dict! {
+            "Subtype" => Object::name(subtype),
+            "Rect" => ints(&[20, 20, 100, 80]),
+        };
+        for entry in more.entries() {
+            annot.set(entry.key().to_vec(), entry.value().clone());
+        }
+        let page = dict! { "Annots" => vec![Object::from(annot)] };
+        let store = Store::default();
+        let annots =
+            page_annots(&store.objects, &page, None, rules, &mut Budget::default()).unwrap();
+        content_text(&synth_annot(&annots[0]).unwrap())
+    };
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        for subtype in ["Square", "Circle"] {
+            let black = shape(subtype, dict! { "C" => ints(&[0]) }, rules);
+            assert!(black.contains("0 G"), "{subtype}: {black}");
+            // None, `null`, no color, and a color of two components.
+            for none in [
+                dict! {},
+                dict! { "C" => Object::null() },
+                dict! { "C" => Object::name("Red") },
+                dict! { "C" => ints(&[0, 1]) },
+            ] {
+                assert_eq!(shape(subtype, none, rules), black, "{subtype}");
+            }
+            // At the border's width, and around an interior.
+            let border = || dict! { "W" => 2 };
+            assert_eq!(
+                shape(subtype, dict! { "BS" => border() }, rules),
+                shape(
+                    subtype,
+                    dict! { "BS" => border(), "C" => ints(&[0]) },
+                    rules
+                )
+            );
+            let filled = shape(subtype, dict! { "IC" => ints(&[1, 0, 0]) }, rules);
+            assert!(filled.contains("0 G") && filled.contains("1 0 0 rg"));
+            // No stroke with a transparent one, or a border of no width.
+            for more in [
+                dict! { "C" => ints(&[]) },
+                dict! { "BS" => dict! { "W" => 0 } },
+            ] {
+                assert_eq!(shape(subtype, more, rules), "", "{subtype}");
+            }
+        }
+        // Nor of a polygon, which PDFium draws none of.
+        let vertices = ints(&[20, 20, 100, 20, 60, 80]);
+        assert_eq!(
+            shape("Polygon", dict! { "Vertices" => vertices }, rules),
+            ""
+        );
+    }
+}
