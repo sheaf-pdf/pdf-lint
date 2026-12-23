@@ -55,7 +55,9 @@
 //!   `FieldFont` reads, and `appearance::text_for_widget` makes a `Widget`'s from
 //!   what this crate reads. With `embed` too, `appearance::text_with_fallback`
 //!   draws what the field's font can't in a TrueType program the caller gives,
-//!   and returns the glyphs it drew, for the caller to embed.
+//!   and returns the glyphs it drew, for the caller to embed;
+//!   `appearance::combo_box_with_fallback`, `list_box_with_fallback`, and
+//!   `push_button_with_fallback` do so for a choice field and a push button.
 //! - [`default_resources::font_name`] gives the name a writer puts a font under
 //!   in the form's default resources, where no other font holds it, for a
 //!   default appearance string to name it by, and

@@ -443,6 +443,7 @@ mod tests {
         {
             shared::<pdf_forms::appearance::Fallback<'static>>();
             shared::<pdf_forms::appearance::MadeWithFallback>();
+            shared::<pdf_forms::appearance::PushWithFallback>();
             shared::<pdf_gfx::WithFallback<'static, pdf_fonts::Std14, crate::EmbeddedFont>>();
         }
         shared::<crate::Options<'_>>();

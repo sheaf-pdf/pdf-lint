@@ -17,9 +17,15 @@ use super::button::{
     PushAppearances, PushButton, ToggleAppearances, ToggleButton, check_box, push_button,
     radio_button,
 };
+#[cfg(feature = "embed")]
+use super::button::{PushWithFallback, push_button_with_fallback};
 use super::choice::{ComboBox, ListBox, combo_box, list_box};
+#[cfg(feature = "embed")]
+use super::choice::{combo_box_with_fallback, list_box_with_fallback};
 use super::font::FieldFont;
 use super::frame::{Appearance, Unmade, WidgetLook};
+#[cfg(feature = "embed")]
+use super::text::{Fallback, MadeWithFallback};
 use super::widget::{MadeText, widget_da};
 use crate::fault::Fault;
 use crate::field::{Field, FieldKind, FieldOption, FieldValue, Widget, WidgetStates};
@@ -492,6 +498,33 @@ impl WidgetPush {
             budget,
         )
     }
+
+    /// Makes the widget's appearances in `font`, named by `font_res`, and
+    /// `fallback` for what `font` can't draw:
+    /// [`push_button_with_fallback`](super::push_button_with_fallback) on
+    /// what was read (`embed`).
+    ///
+    /// # Errors
+    ///
+    /// As [`push_button_with_fallback`](super::push_button_with_fallback).
+    #[cfg(feature = "embed")]
+    pub fn make_with_fallback<F: pdf_gfx::FontSet + ?Sized>(
+        &self,
+        font_res: Res,
+        font: &F,
+        fallback: &Fallback<'_>,
+        budget: &mut Budget,
+    ) -> Result<PushWithFallback, Unmade> {
+        push_button_with_fallback(
+            &self.button(),
+            &self.look(),
+            &self.look.da,
+            font_res,
+            font,
+            fallback,
+            budget,
+        )
+    }
 }
 
 impl fmt::Debug for WidgetPush {
@@ -936,6 +969,44 @@ impl<'c> WidgetChoice<'c> {
                 list.selected = selected;
                 list.top = *top;
                 list_box(&list, &look, da, font_res, font, budget)
+            }
+        }
+    }
+
+    /// Makes the widget's appearance in `font`, named by `font_res`, and
+    /// `fallback` for what `font` can't draw:
+    /// [`combo_box_with_fallback`](super::combo_box_with_fallback) or
+    /// [`list_box_with_fallback`](super::list_box_with_fallback) on what was
+    /// read (`embed`).
+    ///
+    /// # Errors
+    ///
+    /// As [`combo_box_with_fallback`](super::combo_box_with_fallback) or
+    /// [`list_box_with_fallback`](super::list_box_with_fallback).
+    #[cfg(feature = "embed")]
+    pub fn make_with_fallback<F: pdf_gfx::FontSet + ?Sized>(
+        &self,
+        font_res: Res,
+        font: &F,
+        fallback: &Fallback<'_>,
+        budget: &mut Budget,
+    ) -> Result<MadeWithFallback, Unmade> {
+        let look = self.look();
+        let da = &self.look.da;
+        match &self.choice.choice {
+            Choice::Combo(text) => {
+                let combo = ComboBox::new(text);
+                combo_box_with_fallback(&combo, &look, da, font_res, font, fallback, budget)
+            }
+            Choice::List {
+                labels,
+                selected,
+                top,
+            } => {
+                let mut list = ListBox::new(labels);
+                list.selected = selected;
+                list.top = *top;
+                list_box_with_fallback(&list, &look, da, font_res, font, fallback, budget)
             }
         }
     }

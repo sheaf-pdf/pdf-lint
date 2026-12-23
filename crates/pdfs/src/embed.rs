@@ -96,11 +96,12 @@ impl EmbeddedFont {
     /// Records `glyphs`, drawn in its program by something that didn't
     /// record them here, so that the font written at the next save has
     /// them: each joined to those recorded as [`Glyphs::merge`] joins them,
-    /// in any order. pdf-forms' `appearance::text_with_fallback`, given
-    /// [`res`](Self::res) and [`program`](Self::program) as its fallback,
-    /// returns the glyphs an appearance draws (`MadeWithFallback::glyphs`),
-    /// which are recorded this way; codes of a caller's own making by glyph
-    /// number are too ([`Glyphs::insert`]).
+    /// in any order. pdf-forms' `appearance::text_with_fallback` and its like
+    /// for a choice field and a push button, given [`res`](Self::res) and
+    /// [`program`](Self::program) as their fallback, return the glyphs an
+    /// appearance draws (`MadeWithFallback::glyphs`), which are recorded this
+    /// way; codes of a caller's own making by glyph number are too
+    /// ([`Glyphs::insert`]).
     ///
     /// A glyph is a number in this font's program: one of another program's
     /// records whatever glyph has its number here.

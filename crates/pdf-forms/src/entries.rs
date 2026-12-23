@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use pdf_objects::fault::{Sink, map_sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, ObjectId, Resolve, Value, access};
+use pdf_objects::{Dict, ObjectId, Resolve, access};
 use pdf_semantics::action::{self, AdditionalActions};
 use pdf_semantics::script::{self, Script, Trigger};
 
@@ -151,9 +151,10 @@ impl<'o> Form<'o> {
     ///
     /// Under [`Rules::Iso`] they're the field's own. Under
     /// [`Rules::Pdfium`] a field with none takes its nearest ancestor's, as
-    /// PDFium's `GetAdditionalAction` does (as of chromium/8152), and one
-    /// whose entry is no dictionary, `null` among it, has none. `rules` are
-    /// those the form was read under.
+    /// PDFium's `GetAdditionalAction` does (as of chromium/8152): an entry
+    /// that's there is the field's, a stream's own dictionary read as one,
+    /// and where it leads to no dictionary, `null` or a third reference among
+    /// it, the field has none. `rules` are those the form was read under.
     ///
     /// They're the field's alone. A widget that isn't its field's own
     /// dictionary may hold some too, which [`Widget::annot`] reads, and which
@@ -249,8 +250,10 @@ impl<'o> Form<'o> {
 
     /// The dictionary whose `/AA` the field at `index` goes by, with its
     /// number: the field's own, or, where they're `inherited`, that of the
-    /// field that holds the attribute under [`Rules::Pdfium`], none where
-    /// what's held is no dictionary, told.
+    /// field that holds the attribute under [`Rules::Pdfium`]. What's held may
+    /// be no dictionary: whoever reads the entry finds that, and tells it, as
+    /// `GetDictFor` reads one, which takes what `GetAdditionalAction`'s
+    /// `GetDict` does of what's held.
     fn acts_by<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         &self,
         reader: &mut Reader<'_, R, S>,
@@ -258,15 +261,9 @@ impl<'o> Form<'o> {
         inherited: bool,
     ) -> Result<Option<(&'o Dict, Option<ObjectId>)>, Error> {
         let index = if inherited && reader.rules != Rules::Iso {
-            let Some((index, held)) = self.held_up(reader, index, "AA")? else {
+            let Some((index, _)) = self.held_up(reader, index, "AA")? else {
                 return Ok(None);
             };
-            // `ToDictionary`: a stream is none, nor a reference held.
-            if !matches!(held.object.value(), Value::Dict(_)) {
-                let wrong = Fault::WrongType { key: "AA" };
-                reader.say(held.owner, held.object.at(), wrong);
-                return Ok(None);
-            }
             index
         } else {
             reader.budget.charge_work(1)?;

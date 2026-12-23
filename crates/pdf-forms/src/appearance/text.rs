@@ -249,7 +249,10 @@ pub(crate) fn text_under<F: FontSet + ?Sized>(
 
 /// A TrueType program to draw what a field's font can't, and the resource
 /// the content names it by: its object to come, say, which the caller
-/// writes once every appearance is made ([`text_with_fallback`]).
+/// writes once every appearance is made ([`text_with_fallback`], and
+/// [`combo_box_with_fallback`](super::combo_box_with_fallback),
+/// [`list_box_with_fallback`](super::list_box_with_fallback) and
+/// [`push_button_with_fallback`](super::push_button_with_fallback)).
 ///
 /// It may gain fields: build it with [`new`](Self::new). `Debug` prints the
 /// program's counts, never a byte of it.
@@ -282,7 +285,10 @@ impl fmt::Debug for Fallback<'_> {
 }
 
 /// An appearance made in a field's font and a fallback
-/// ([`text_with_fallback`]), and the fallback's glyphs it draws.
+/// ([`text_with_fallback`],
+/// [`combo_box_with_fallback`](super::combo_box_with_fallback), or
+/// [`list_box_with_fallback`](super::list_box_with_fallback)), and the
+/// fallback's glyphs it draws.
 ///
 /// `Debug` prints lengths and counts, never the content or a glyph.
 #[cfg(feature = "embed")]
@@ -514,37 +520,59 @@ fn made<F: FontSet + ?Sized>(
 
 #[cfg(feature = "embed")]
 impl Made {
-    /// The glyphs drawn in `face`, a program's, each code of a run or a comb
-    /// cell drawn in it two bytes, its glyph's number, with the character it
-    /// draws (a `\t` drawn as a space).
+    /// The glyphs drawn in `face`, a program's.
     fn glyphs(&self, face: usize) -> Glyphs {
         let mut glyphs = Glyphs::new();
-        let Some(laid) = self.laid.as_ref().filter(|_| !self.shown.text.is_empty()) else {
-            return glyphs;
-        };
-        let mut keep = |text: Option<&str>, codes: Option<&[u8]>| {
-            let (Some(text), Some(codes)) = (text, codes) else {
-                return;
-            };
-            let mut character = [0; 4];
-            for (ch, &code) in text.chars().zip(codes.as_chunks::<2>().0) {
-                let ch = if ch == '\t' { ' ' } else { ch };
-                let glyph = u16::from_be_bytes(code);
-                glyphs.insert(glyph, ch.encode_utf8(&mut character));
-            }
-        };
-        for line in &laid.lines {
-            for run in line.runs.iter().filter(|run| run.face == face) {
-                keep(
-                    self.shown.text.get(run.text.clone()),
-                    line.codes.get(run.codes.clone()),
-                );
-            }
-            for cell in line.cells.iter().filter(|cell| cell.face == face) {
-                keep(self.shown.text.get(cell.text.clone()), Some(&cell.codes));
-            }
+        if let Some(laid) = &self.laid {
+            gather(&self.shown.text, laid, face, &mut glyphs);
         }
         glyphs
+    }
+}
+
+/// Adds to `glyphs` those `laid`, a layout of `text`, draws in `face`, a
+/// program's: each code of a run or a comb cell drawn in it two bytes, its
+/// glyph's number, with the character it draws (a `\t` drawn as a space).
+#[cfg(feature = "embed")]
+fn gather(text: &str, laid: &LaidOutText, face: usize, glyphs: &mut Glyphs) {
+    let mut keep = |text: Option<&str>, codes: Option<&[u8]>| {
+        let (Some(text), Some(codes)) = (text, codes) else {
+            return;
+        };
+        let mut character = [0; 4];
+        for (ch, &code) in text.chars().zip(codes.as_chunks::<2>().0) {
+            let ch = if ch == '\t' { ' ' } else { ch };
+            let glyph = u16::from_be_bytes(code);
+            glyphs.insert(glyph, ch.encode_utf8(&mut character));
+        }
+    };
+    for line in &laid.lines {
+        for run in line.runs.iter().filter(|run| run.face == face) {
+            keep(
+                text.get(run.text.clone()),
+                line.codes.get(run.codes.clone()),
+            );
+        }
+        for cell in line.cells.iter().filter(|cell| cell.face == face) {
+            keep(text.get(cell.text.clone()), Some(&cell.codes));
+        }
+    }
+}
+
+/// One line laid out ([`one_line`]), with the text it was laid out of, which
+/// a fallback's glyphs are gathered from.
+#[derive(Clone)]
+pub(super) struct Line {
+    pub(super) laid: LaidOutText,
+    #[cfg(feature = "embed")]
+    text: String,
+}
+
+#[cfg(feature = "embed")]
+impl Line {
+    /// Adds to `glyphs` those the line draws in `face`, a program's.
+    pub(super) fn glyphs(&self, face: usize, glyphs: &mut Glyphs) {
+        gather(&self.text, &self.laid, face, glyphs);
     }
 }
 
@@ -869,7 +897,7 @@ pub(super) fn one_line<F: FontSet + ?Sized>(
     size: Option<f32>,
     align: TextAlign,
     font: &F,
-) -> Result<Option<LaidOutText>, Unmade> {
+) -> Result<Option<Line>, Unmade> {
     if size.is_some_and(|s| !s.is_finite()) {
         return Err(Unmade::NotFinite);
     }
@@ -899,7 +927,11 @@ pub(super) fn one_line<F: FontSet + ?Sized>(
     if !placeable(&laid) {
         return Err(Unmade::NotFinite);
     }
-    Ok(Some(laid))
+    Ok(Some(Line {
+        laid,
+        #[cfg(feature = "embed")]
+        text: shown.text,
+    }))
 }
 
 /// The height of a line in `font`'s first face at `size`: its ascent less its

@@ -52,6 +52,11 @@
 //!   can't draw, and returns the program's glyphs it drew
 //!   (`MadeWithFallback`), which the caller embeds once for every appearance;
 //!   `WidgetText::make_with_fallback` does it for a widget read.
+//!   `combo_box_with_fallback`, `list_box_with_fallback`, and
+//!   `push_button_with_fallback` (whose three appearances give one set of
+//!   glyphs, `PushWithFallback`) do the same for a choice field and a push
+//!   button, and `WidgetChoice` and `WidgetPush` have a `make_with_fallback`
+//!   too.
 //!
 //! One widget's appearance made and bound, with [`text_for_widget`]:
 //!
@@ -143,7 +148,11 @@ pub use button::{
     Mark, PushAppearances, PushButton, ToggleAppearances, ToggleButton, check_box, push_button,
     radio_button,
 };
+#[cfg(feature = "embed")]
+pub use button::{PushWithFallback, push_button_with_fallback};
 pub use choice::{ComboBox, ListBox, combo_box, list_box};
+#[cfg(feature = "embed")]
+pub use choice::{combo_box_with_fallback, list_box_with_fallback};
 pub use font::{FieldFont, FieldLayoutFont};
 pub use frame::{Appearance, Unmade, WidgetLook};
 pub use read::{

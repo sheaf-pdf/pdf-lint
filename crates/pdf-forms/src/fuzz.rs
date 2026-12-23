@@ -107,7 +107,10 @@
 //!    character of the text, as given or a cluster of it composed (for a
 //!    password `*` alone), its content holding what `text`'s holds, and for
 //!    text already composed that the font alone draws, `text`'s appearance
-//!    byte for byte and no glyph.
+//!    byte for byte and no glyph. `combo_box_with_fallback`,
+//!    `list_box_with_fallback` and `push_button_with_fallback` make of the
+//!    same text what their makers do in the font and a program that records
+//!    its glyphs, and give those glyphs, or fail as they do.
 //! 8. What's interpreted of an appearance (`text-layout`) is the appearance
 //!    written as an annotation's is (`pdf_annots::SynthesizedAp`'s `From`
 //!    and `apply`) into an overlay of the file: a form whose content is the
@@ -703,8 +706,9 @@ fn check_fallback(cut: &Cut<'_>) {
 
     use crate::FieldFlags;
     use crate::appearance::{
-        ComboBox, Fallback, ListBox, PushButton, Unmade, combo_box, list_box, push_button,
-        text_under, text_with_fallback_under,
+        ComboBox, Fallback, ListBox, PushButton, Unmade, combo_box, combo_box_with_fallback,
+        list_box, list_box_with_fallback, push_button, push_button_with_fallback, text_under,
+        text_with_fallback_under,
     };
 
     let Some(bytes) = cut.program else {
@@ -849,7 +853,11 @@ fn check_fallback(cut: &Cut<'_>) {
         }
 
         // Push button, combo box, and list box over `WithFallback` + recording
-        // `ProgramFont`.
+        // `ProgramFont`, and each made with the fallback, which draws the
+        // same and gives the glyphs that are recorded so.
+        let listed = |glyphs: &Glyphs| -> Vec<(u16, String)> {
+            glyphs.iter().map(|(g, t)| (g, t.to_owned())).collect()
+        };
         let check_recorded = |recorded: &Glyphs, ap: &crate::appearance::Appearance| {
             let needs = &ap.needs.0;
             assert!(
@@ -872,7 +880,9 @@ fn check_fallback(cut: &Cut<'_>) {
         let rec_push = std::sync::Mutex::new(Glyphs::new());
         let prog_push = ProgramFont::new(&program, &rec_push);
         let set_push = WithFallback::new(&layout, &prog_push, res.clone());
-        let btn = PushButton::new(given);
+        let mut btn = PushButton::new(given);
+        btn.down_caption = given.split('\n').next();
+        btn.pressed_states = field.flags.bits() & 2 == 0;
         let push_made = push_button(
             &btn,
             &look,
@@ -889,9 +899,27 @@ fn check_fallback(cut: &Cut<'_>) {
             &layout,
             &mut within.budget(),
         );
+        let recorded = rec_push.into_inner().unwrap();
+        let push_with = push_button_with_fallback(
+            &btn,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &fallback,
+            &mut within.budget(),
+        );
+        match (&push_made, &push_with) {
+            (Ok(made), Ok(with)) => {
+                assert_eq!(*made, with.appearances);
+                assert_eq!(listed(&recorded), listed(&with.glyphs));
+                assert!(!shows(&format!("{with:?}"), given));
+            }
+            (made, with) => assert_eq!(made.as_ref().err(), with.as_ref().err()),
+        }
         if let Ok(push_made) = &push_made {
             button_content_holds(&push_made.normal.content);
-            check_recorded(&rec_push.into_inner().unwrap(), &push_made.normal);
+            check_recorded(&recorded, &push_made.normal);
             if let Ok(push_alone) = push_alone
                 && composed
             {
@@ -920,9 +948,27 @@ fn check_fallback(cut: &Cut<'_>) {
             &layout,
             &mut within.budget(),
         );
+        let recorded = rec_combo.into_inner().unwrap();
+        let combo_with = combo_box_with_fallback(
+            &combo,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &fallback,
+            &mut within.budget(),
+        );
+        match (&combo_made, &combo_with) {
+            (Ok(made), Ok(with)) => {
+                assert_eq!(*made, with.appearance);
+                assert_eq!(listed(&recorded), listed(&with.glyphs));
+                assert!(!shows(&format!("{with:?}"), given));
+            }
+            (made, with) => assert_eq!(made.as_ref().err(), with.as_ref().err()),
+        }
         if let Ok(combo_made) = &combo_made {
             content_holds(&combo_made.content, None);
-            check_recorded(&rec_combo.into_inner().unwrap(), combo_made);
+            check_recorded(&recorded, combo_made);
             if let Ok(combo_alone) = combo_alone
                 && composed
             {
@@ -951,9 +997,27 @@ fn check_fallback(cut: &Cut<'_>) {
             &layout,
             &mut within.budget(),
         );
+        let recorded = rec_list.into_inner().unwrap();
+        let list_with = list_box_with_fallback(
+            &lb,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &fallback,
+            &mut within.budget(),
+        );
+        match (&list_made, &list_with) {
+            (Ok(made), Ok(with)) => {
+                assert_eq!(*made, with.appearance);
+                assert_eq!(listed(&recorded), listed(&with.glyphs));
+                assert!(!shows(&format!("{with:?}"), given));
+            }
+            (made, with) => assert_eq!(made.as_ref().err(), with.as_ref().err()),
+        }
         if let Ok(list_made) = &list_made {
             content_holds(&list_made.content, None);
-            check_recorded(&rec_list.into_inner().unwrap(), list_made);
+            check_recorded(&recorded, list_made);
             if let Ok(list_alone) = list_alone
                 && composed
             {

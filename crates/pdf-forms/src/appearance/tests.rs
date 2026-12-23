@@ -2376,6 +2376,7 @@ fn appearances_are_send_and_sync() {
     {
         check::<super::Fallback<'static>>();
         check::<super::MadeWithFallback>();
+        check::<super::PushWithFallback>();
     }
 }
 
@@ -3456,6 +3457,206 @@ mod fallback {
             .unwrap();
             assert_eq!(page.text(), want);
         }
+    }
+
+    /// A combo box, a list box and a push button whose text is outside their
+    /// font's reach draw in the fallback, and give the glyphs of it that are
+    /// drawn, with their text: of a list the lines written, one past the box
+    /// not even refused, and of a push button all its appearances', the
+    /// rollover's and the down one's only where they're made.
+    #[test]
+    fn a_choice_and_a_push_button_are_drawn_in_the_font_and_the_fallback() {
+        use super::super::{
+            ComboBox, ListBox, PushButton, combo_box, combo_box_with_fallback, list_box,
+            list_box_with_fallback, push_button, push_button_with_fallback,
+        };
+
+        let program = program();
+        let font = helvetica();
+        let (layout, res) = (font.layout(), font.res().unwrap());
+        let fallback = Fallback::new(Res::written(id(20)), &program);
+        let (look, budget) = (bare(280.0, 28.0), &mut Budget::default());
+        let of = |text: &str| -> Vec<(u16, String)> {
+            let mut glyphs: Vec<_> = text
+                .chars()
+                .map(|c| (program.glyph(c).unwrap(), c.to_string()))
+                .collect();
+            glyphs.sort();
+            glyphs
+        };
+        let names = |ap: &super::Appearance| -> Vec<bool> {
+            (ap.needs.0.iter())
+                .map(|need| need.res == fallback.res)
+                .collect()
+        };
+
+        let mut combo = |text: &str| {
+            let combo = ComboBox::new(text);
+            combo_box_with_fallback(
+                &combo,
+                &look,
+                &da(12.0),
+                res.clone(),
+                &layout,
+                &fallback,
+                budget,
+            )
+        };
+        let made = combo(VALUE).unwrap();
+        assert_eq!(glyphs(&made.glyphs), of("\u{141}\u{1ec5}"));
+        assert_eq!(names(&made.appearance), [true, false]);
+        let shown = shows(&made.appearance.content);
+        assert_eq!(shown[0].2, program.codes("\u{141}").unwrap());
+        assert_eq!(shown[1].2, b"ukasz Nguy");
+        // Neither has an ideograph.
+        assert_eq!(
+            combo("a\u{4e2d}").unwrap_err(),
+            Unmade::Unencodable(UnencodableChar {
+                at: 1,
+                character: '\u{4e2d}'
+            })
+        );
+        // What the font draws alone, as it alone draws it.
+        let plain = combo("Zo\u{eb}").unwrap();
+        let alone = ComboBox::new("Zo\u{eb}");
+        let budget = &mut Budget::default();
+        let alone = combo_box(&alone, &look, &da(12.0), res.clone(), &layout, budget).unwrap();
+        assert!(plain.glyphs.is_empty() && plain.appearance == alone);
+
+        let mut list = |labels: &[&str]| {
+            let mut list = ListBox::new(labels);
+            list.selected = &[1];
+            list_box_with_fallback(
+                &list,
+                &look,
+                &da(12.0),
+                res.clone(),
+                &layout,
+                &fallback,
+                budget,
+            )
+        };
+        let made = list(&["\u{141}", "x\u{1ec5}", "\u{4e2d}"]).unwrap();
+        assert_eq!(glyphs(&made.glyphs), of("\u{141}\u{1ec5}"));
+        assert_eq!(names(&made.appearance), [true, false]);
+        assert_eq!(
+            list(&["a", "\u{141}\u{4e2d}"]).unwrap_err(),
+            Unmade::UnencodableOption {
+                option: 1,
+                character: UnencodableChar {
+                    at: 2,
+                    character: '\u{4e2d}'
+                },
+            }
+        );
+        let labels = ["Zo\u{eb}", "a"];
+        let plain = list(&labels).unwrap();
+        let mut alone = ListBox::new(&labels);
+        alone.selected = &[1];
+        let budget = &mut Budget::default();
+        let alone = list_box(&alone, &look, &da(12.0), res.clone(), &layout, budget).unwrap();
+        assert!(plain.glyphs.is_empty() && plain.appearance == alone);
+
+        let mut push = |button: &PushButton<'_>| {
+            let da = &da(12.0);
+            push_button_with_fallback(button, &look, da, res.clone(), &layout, &fallback, budget)
+        };
+        let mut button = PushButton::new("a");
+        button.rollover_caption = Some("\u{1ec5}");
+        button.down_caption = Some("\u{141}");
+        let made = push(&button).unwrap();
+        assert!(made.appearances.rollover.is_none() && made.appearances.down.is_none());
+        assert!(made.glyphs.is_empty());
+        button.pressed_states = true;
+        let made = push(&button).unwrap();
+        assert_eq!(glyphs(&made.glyphs), of("\u{141}\u{1ec5}"));
+        assert_eq!(names(&made.appearances.normal), [false]);
+        assert_eq!(names(&made.appearances.rollover.unwrap()), [true]);
+        assert_eq!(names(&made.appearances.down.unwrap()), [true]);
+        let button = PushButton::new("Zo\u{eb}");
+        let plain = push(&button).unwrap();
+        let budget = &mut Budget::default();
+        let alone = push_button(&button, &look, &da(12.0), res.clone(), &layout, budget).unwrap();
+        assert!(plain.glyphs.is_empty() && plain.appearances == alone);
+    }
+
+    /// A choice's and a push button's widget are made with a fallback as the
+    /// data read of them is.
+    #[test]
+    fn a_choices_and_a_push_buttons_widget_are_made_with_a_fallback() {
+        use pdf_objects::pdf_tokenizer::Rules;
+        use pdf_objects::{Object, dict};
+
+        use super::super::{field_choice, push_button_with_fallback, widget_choice, widget_push};
+        use super::{Objects, reading};
+        use crate::Form;
+
+        let program = program();
+        let rect = |y: i32| -> Vec<Object> { [0, y, 200, y + 40].map(Object::from).to_vec() };
+        let widget = |name: &str, of: &str, flags: i32, y: i32| {
+            dict! {
+                "T" => Object::text(name),
+                "FT" => Object::name(of),
+                "Ff" => flags,
+                "DA" => Object::text("/Helv 12 Tf 0 g"),
+                "Subtype" => Object::name("Widget"),
+                "Rect" => rect(y),
+            }
+        };
+        let opt = || vec![Object::text("\u{1ec5}"), Object::text(VALUE)];
+        let mut combo = widget("combo", "Ch", 1 << 17, 0);
+        combo.set("Opt", opt());
+        combo.set("V", Object::text(VALUE));
+        let mut list = widget("list", "Ch", 0, 50);
+        list.set("Opt", opt());
+        let mut push = widget("push", "Btn", 1 << 16, 100);
+        push.set("MK", dict! { "CA" => Object::text(VALUE) });
+        let mut objects = Objects::new();
+        for (number, dict) in [(1, combo), (2, list), (3, push)] {
+            objects.insert(id(number), Object::from(dict));
+        }
+        let fields: Vec<_> = (1..=3).map(|number| Object::from(id(number))).collect();
+        let catalog = dict! { "AcroForm" => dict! { "Fields" => fields } };
+        let (rules, budget) = (Rules::Pdfium, &mut Budget::default());
+        let form = Form::read(&objects, &catalog, rules, budget)
+            .unwrap()
+            .unwrap();
+        let source = reading(&objects);
+        let font = helvetica();
+        let (layout, res) = (font.layout(), font.res().unwrap());
+        let fallback = Fallback::new(Res::written(id(20)), &program);
+
+        for (field, count) in [(&form.fields()[0], 2), (&form.fields()[1], 2)] {
+            let choice = field_choice(source, field, rules, budget, &mut ()).unwrap();
+            let widget = &field.widgets()[0];
+            let read = widget_choice(source, field, widget, rules, &choice, budget, &mut ());
+            let read = read.unwrap();
+            assert!(read.make(res.clone(), &layout, budget).is_err());
+            let made = read
+                .make_with_fallback(res.clone(), &layout, &fallback, budget)
+                .unwrap();
+            assert_eq!(made.glyphs.len(), count);
+            assert_eq!(made.appearance.needs.0.len(), 2);
+        }
+
+        let field = &form.fields()[2];
+        let read = widget_push(source, field, &field.widgets()[0], rules, budget, &mut ()).unwrap();
+        assert!(read.make(res.clone(), &layout, budget).is_err());
+        let made = read
+            .make_with_fallback(res.clone(), &layout, &fallback, budget)
+            .unwrap();
+        let (button, look, da) = (read.button(), read.look(), read.default_appearance());
+        let direct = push_button_with_fallback(&button, &look, da, res, &layout, &fallback, budget);
+        assert_eq!(made, direct.unwrap());
+        assert_eq!(made.glyphs.len(), 2);
+
+        // `Debug` prints counts: no character of a caption, no glyph's text.
+        let debug = format!("{made:?}");
+        assert!(
+            !debug.contains("ukasz") && !debug.contains('\u{141}'),
+            "{debug}"
+        );
+        assert!(debug.contains("glyphs: 2"), "{debug}");
     }
 
     /// The read layer's maker draws what `text_with_fallback` draws of the

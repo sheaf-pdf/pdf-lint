@@ -405,10 +405,11 @@ fn a_fields_actions_are_inherited_by_pdfiums_rules_alone() {
 }
 
 /// By PDFium's rules an `/AA` that's there stops the inheritance whatever it
-/// holds, and one that's no dictionary is no actions, told by both rules.
+/// holds, and one that leads to no dictionary, a third reference among it, is
+/// no actions.
 #[test]
 fn an_entry_of_no_actions_stops_the_inheritance() {
-    let mut objects = file(&[
+    let objects = file(&[
         (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
         (
             2,
@@ -417,27 +418,66 @@ fn an_entry_of_no_actions_stops_the_inheritance() {
         ),
         (3, "<< /T (number) /Parent 2 0 R /AA 7 >>"),
         (4, "<< /T (null) /Parent 2 0 R /AA 6 0 R >>"),
-        (5, "<< /T (stream) /Parent 2 0 R /AA 7 0 R >>"),
+        (5, "<< /T (third) /Parent 2 0 R /AA 7 0 R >>"),
         (6, "null"),
+        (7, "8 0 R"),
+        (8, "9 0 R"),
+        (9, "<< /C << /S /JavaScript /JS (far) >> >>"),
     ]);
-    // A stream whose own dictionary would hold one.
-    let script = dict! { "S" => Object::name("JavaScript"), "JS" => Object::text("no") };
-    objects.insert(id(7), Object::stream(dict! { "C" => script }));
-    for name in ["top.number", "top.null", "top.stream"] {
+    let told_of = |told: &[Fault]| match told {
+        [] => false,
+        [Fault::Annot(_)] => true,
+        _ => panic!("{told:?}"),
+    };
+    // `null` is no wrong type, by either rules.
+    for (name, wrong) in [
+        ("top.number", true),
+        ("top.null", false),
+        ("top.third", true),
+    ] {
         let (acts, told) = acts(&objects, name, Rules::Pdfium);
-        assert_eq!(
-            (acts, told),
-            (None, vec![Fault::WrongType { key: "AA" }]),
-            "{name}"
-        );
+        assert_eq!((acts, told_of(&told)), (None, wrong), "{name}");
         let (found, told) = scripts(&objects, name, Trigger::Calculate, Rules::Pdfium);
-        assert_eq!((found, told.len()), (vec![], 1), "{name}");
+        assert_eq!((found, told_of(&told)), (vec![], wrong), "{name}");
     }
     let (none, told) = acts(&objects, "top.number", Rules::Iso);
-    assert!(
-        none.is_none() && matches!(told[..], [Fault::Annot(_)]),
-        "{told:?}"
-    );
+    assert!(none.is_none() && told_of(&told), "{told:?}");
+    let far = scripts(&objects, "top.third", Trigger::Calculate, Rules::Iso);
+    assert_eq!(far, (vec!["far".to_owned()], vec![]));
+}
+
+/// By PDFium's rules an `/AA` is read as its `GetDict` reads what's held (as
+/// of chromium/8152): a stream's own dictionary, told, and one through a
+/// second reference. By ISO's a stream is no dictionary.
+#[test]
+fn a_streams_dictionary_and_a_second_references_are_a_fields_actions() {
+    let mut objects = file(&[
+        (1, "<< /AcroForm << /Fields [2 0 R] >> >>"),
+        (
+            2,
+            "<< /T (top) /AA << /C << /S /JavaScript /JS (up) >> >> \
+             /Kids [3 0 R 4 0 R] >>",
+        ),
+        (3, "<< /T (stream) /Parent 2 0 R /AA 5 0 R >>"),
+        (4, "<< /T (second) /Parent 2 0 R /AA 6 0 R >>"),
+        (6, "7 0 R"),
+        (7, "<< /C << /S /JavaScript /JS (second) >> >>"),
+    ]);
+    let script = dict! { "S" => Object::name("JavaScript"), "JS" => Object::text("stream") };
+    objects.insert(id(5), Object::stream(dict! { "C" => script }));
+    for (name, rules, script, faults) in [
+        ("top.stream", Rules::Pdfium, Some("stream"), 1),
+        ("top.stream", Rules::Iso, None, 1),
+        ("top.second", Rules::Pdfium, Some("second"), 0),
+        ("top.second", Rules::Iso, Some("second"), 0),
+    ] {
+        let (acts, told) = acts(&objects, name, rules);
+        let counts = script.map(|_| [0, 1]);
+        assert_eq!((acts, told.len()), (counts, faults), "{name} {rules:?}");
+        let (found, told) = scripts(&objects, name, Trigger::Calculate, rules);
+        let found = found.first().map(String::as_str);
+        assert_eq!((found, told.len()), (script, faults), "{name} {rules:?}");
+    }
 }
 
 /// A widget's events are its own dictionary's: a field that's its own widget

@@ -5,12 +5,18 @@
 use std::fmt;
 
 use pdf_content_streams::{Color, Paint, Res, Reserved};
+#[cfg(feature = "embed")]
+use pdf_fonts::embed::Glyphs;
+#[cfg(feature = "embed")]
+use pdf_gfx::WithFallback;
 use pdf_gfx::{
     BoxBorder, BoxBorderStyle, Canvas, DefaultAppearance, FontSet, Point, Rect, TextAlign,
 };
 
 use super::frame::{self, Appearance, Unmade, WidgetLook};
-use super::text::{self, NO_SIZE, is_bigger};
+use super::text::{self, Line, NO_SIZE, is_bigger};
+#[cfg(feature = "embed")]
+use super::text::{Fallback, MadeWithFallback};
 use pdf_objects::limits::Budget;
 
 /// What a combo box shows, as plain data: the text in its box, and whether
@@ -198,6 +204,81 @@ pub fn combo_box<F: FontSet + ?Sized>(
     font: &F,
     budget: &mut Budget,
 ) -> Result<Appearance, Unmade> {
+    Ok(combo(field, look, da, font_res, font, budget)?.0)
+}
+
+/// Makes a combo box's appearance as [`combo_box`] does, in `font`, the
+/// field's, and `fallback`, a TrueType program, for what `font` can't draw,
+/// as [`text_with_fallback`](super::text_with_fallback) draws a text
+/// field's: each grapheme cluster in the first of them that has the whole of
+/// it, and the fallback's glyphs it draws returned beside it, none where
+/// `font` draws all of the text and the appearance is [`combo_box`]'s byte
+/// for byte.
+///
+/// ```
+/// use pdf_forms::appearance::{ComboBox, Fallback, FieldFont, WidgetLook, combo_box_with_fallback};
+/// use pdf_forms::pdf_content_streams::Res;
+/// use pdf_forms::pdf_fonts::Std14;
+/// use pdf_forms::pdf_fonts::embed::Program;
+/// use pdf_forms::pdf_gfx::DefaultAppearance;
+/// use pdf_forms::pdf_objects::ObjectId;
+/// use pdf_forms::pdf_objects::limits::Budget;
+///
+/// # let bytes = pdf_fixtures::font::latin(1000).build();
+/// // The caller's TrueType program, opened once, and the object its font is
+/// // to be written as, once every appearance is made.
+/// let program = Program::open(bytes, 0)?;
+/// let fallback = Fallback::new(Res::written(ObjectId::new(20, 0)), &program);
+///
+/// let font = FieldFont::standard(Std14::Helvetica);
+/// let made = combo_box_with_fallback(
+///     &ComboBox::new("Łeba"),
+///     &WidgetLook::new(100.0, 20.0),
+///     &DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut Budget::default()).unwrap(),
+///     font.res().unwrap(),
+///     &font.layout(),
+///     &fallback,
+///     &mut Budget::default(),
+/// )?;
+/// // Helvetica has no `Ł`, which the program draws.
+/// assert_eq!(made.appearance.needs.0.len(), 2);
+/// assert_eq!(made.glyphs.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// As [`combo_box`]: [`Unmade::Unencodable`] for a grapheme cluster neither
+/// `font` nor the program has the whole of.
+#[cfg(feature = "embed")]
+pub fn combo_box_with_fallback<F: FontSet + ?Sized>(
+    field: &ComboBox<'_>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    fallback: &Fallback<'_>,
+    budget: &mut Budget,
+) -> Result<MadeWithFallback, Unmade> {
+    let fonts = WithFallback::new(font, fallback.program, fallback.res.clone());
+    let (appearance, line) = combo(field, look, da, font_res, &fonts, budget)?;
+    let mut glyphs = Glyphs::new();
+    if let Some(line) = line {
+        line.glyphs(font.faces(), &mut glyphs);
+    }
+    Ok(MadeWithFallback { appearance, glyphs })
+}
+
+/// What [`combo_box`] and `combo_box_with_fallback` share: the appearance,
+/// and the line it draws.
+fn combo<F: FontSet + ?Sized>(
+    field: &ComboBox<'_>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    budget: &mut Budget,
+) -> Result<(Appearance, Option<Line>), Unmade> {
     budget.charge_memory(field.text.len())?;
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
@@ -218,15 +299,16 @@ pub fn combo_box<F: FontSet + ?Sized>(
         }
         false => (client, None),
     };
-    let laid = text::one_line(field.text, edit, da.size(), TextAlign::Left, font)?;
-    let fonts = match &laid {
+    let line = text::one_line(field.text, edit, da.size(), TextAlign::Left, font)?;
+    let laid = line.as_ref().map(|line| &line.laid);
+    let fonts = match laid {
         Some(laid) => text::resources(laid, font_res, font)?,
         None => Vec::new(),
     };
 
     let mut canvas = Canvas::new();
     frame::frame(&mut canvas, look, bbox);
-    match &laid {
+    match laid {
         Some(laid) => canvas.with_tagged("Tx", |c| {
             c.with_state(|c| {
                 c.clip_rect(edit);
@@ -240,16 +322,15 @@ pub fn combo_box<F: FontSet + ?Sized>(
         drop_button(&mut canvas, button);
     }
     let (content, needs) = canvas.finish(&Reserved::default());
-    Ok(Appearance {
+    let appearance = Appearance {
         bbox,
         matrix,
         content,
         needs,
-        font_size: laid.as_ref().map_or(0.0, |laid| laid.font_size),
-        overflowed: laid
-            .as_ref()
-            .map_or(!field.text.is_empty(), |laid| laid.overflowed),
-    })
+        font_size: laid.map_or(0.0, |laid| laid.font_size),
+        overflowed: laid.map_or(!field.text.is_empty(), |laid| laid.overflowed),
+    };
+    Ok((appearance, line))
 }
 
 /// Draws a combo box's drop button in `rect`, as PDFium as of chromium/8152
@@ -370,6 +451,54 @@ pub fn list_box<S: AsRef<str>, F: FontSet + ?Sized>(
     font: &F,
     budget: &mut Budget,
 ) -> Result<Appearance, Unmade> {
+    Ok(list(field, look, da, font_res, font, budget)?.0)
+}
+
+/// Makes a list box's appearance as [`list_box`] does, in `font`, the
+/// field's, and `fallback`, a TrueType program, for what `font` can't draw,
+/// as [`text_with_fallback`](super::text_with_fallback) draws a text
+/// field's: each grapheme cluster in the first of them that has the whole of
+/// it, and the fallback's glyphs returned beside it, those of the lines
+/// written alone, none where `font` draws them all and the appearance is
+/// [`list_box`]'s byte for byte.
+///
+/// Each line is `font`'s line height below the one before, whatever draws
+/// it, as the lines of [`list_box`] are the first font's of a set.
+///
+/// # Errors
+///
+/// As [`list_box`]: [`Unmade::UnencodableOption`] for a grapheme cluster
+/// neither `font` nor the program has the whole of, in a line that's
+/// written.
+#[cfg(feature = "embed")]
+pub fn list_box_with_fallback<S: AsRef<str>, F: FontSet + ?Sized>(
+    field: &ListBox<'_, S>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    fallback: &Fallback<'_>,
+    budget: &mut Budget,
+) -> Result<MadeWithFallback, Unmade> {
+    let fonts = WithFallback::new(font, fallback.program, fallback.res.clone());
+    let (appearance, lines) = list(field, look, da, font_res, &fonts, budget)?;
+    let mut glyphs = Glyphs::new();
+    for line in lines.iter().flatten() {
+        line.glyphs(font.faces(), &mut glyphs);
+    }
+    Ok(MadeWithFallback { appearance, glyphs })
+}
+
+/// What [`list_box`] and `list_box_with_fallback` share: the appearance, and
+/// the lines it writes, none for one with no text.
+fn list<S: AsRef<str>, F: FontSet + ?Sized>(
+    field: &ListBox<'_, S>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    budget: &mut Budget,
+) -> Result<(Appearance, Vec<Option<Line>>), Unmade> {
     let shown = field.labels.get(field.top..).unwrap_or_default();
     budget.charge_work(shown.len() as u64)?;
     budget.charge_memory(
@@ -398,6 +527,7 @@ pub fn list_box<S: AsRef<str>, F: FontSet + ?Sized>(
         }
     }
     let mut lines = Vec::new();
+    let mut drawn = Vec::new();
     let mut overflowed = false;
     let mut top = client.y1;
     if client.width() > 0.0 {
@@ -407,7 +537,7 @@ pub fn list_box<S: AsRef<str>, F: FontSet + ?Sized>(
                 break;
             }
             let rect = Rect::new(client.x0, top - height, client.x1, top);
-            let laid = text::one_line(label.as_ref(), rect, Some(size), TextAlign::Left, font)
+            let line = text::one_line(label.as_ref(), rect, Some(size), TextAlign::Left, font)
                 .map_err(|err| match err {
                     Unmade::Unencodable(character) => Unmade::UnencodableOption {
                         option: field.top + at,
@@ -416,15 +546,13 @@ pub fn list_box<S: AsRef<str>, F: FontSet + ?Sized>(
                     other => other,
                 })?;
             overflowed |=
-                is_bigger(client.y0, rect.y0) || laid.as_ref().is_some_and(|l| l.overflowed);
-            let laid = match laid {
-                Some(laid) => {
-                    let fonts = text::resources(&laid, font_res.clone(), font)?;
-                    Some((laid, fonts))
-                }
-                None => None,
+                is_bigger(client.y0, rect.y0) || line.as_ref().is_some_and(|l| l.laid.overflowed);
+            let fonts = match &line {
+                Some(line) => text::resources(&line.laid, font_res.clone(), font)?,
+                None => Vec::new(),
             };
-            lines.push((selected[at], rect, laid));
+            drawn.push((selected[at], rect, fonts));
+            lines.push(line);
             top -= height;
         }
     } else {
@@ -440,27 +568,28 @@ pub fn list_box<S: AsRef<str>, F: FontSet + ?Sized>(
         }
         c.with_state(|c| {
             c.clip_rect(client);
-            for (selected, rect, laid) in &lines {
+            for ((selected, rect, fonts), line) in drawn.iter().zip(&lines) {
                 if *selected {
                     c.with_state(|c| {
                         c.fill_color(HIGHLIGHT);
                         c.fill_rect(*rect);
                     });
                 }
-                if let Some((laid, fonts)) = laid {
+                if let Some(line) = line {
                     c.fill_color(if *selected { Color::Gray(1.0) } else { color });
-                    c.draw_layout_in(fonts, laid);
+                    c.draw_layout_in(fonts, &line.laid);
                 }
             }
         });
     });
     let (content, needs) = canvas.finish(&Reserved::default());
-    Ok(Appearance {
+    let appearance = Appearance {
         bbox,
         matrix,
         content,
         needs,
         font_size: if lines.is_empty() { 0.0 } else { size },
         overflowed,
-    })
+    };
+    Ok((appearance, lines))
 }
