@@ -186,6 +186,9 @@ pub const SEEDS: &[&[u8]] = &[
     // one of multiple selection whose `/I` agrees with its `/V`, one whose
     // `/I` is a number.
     b"<< /AcroForm << /Fields [1 0 R 2 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (combo) /FT /Ch /Ff 393216 /Opt [[(e1) (Label one)] [(e2) (Label two)] 7] /V (e2) /I [0] /TI 1 /Subtype /Widget /Rect [0 0 100 20] >>\xff<< /T (lists) /FT /Ch /Opt 5 0 R /TI 2 /Kids [3 0 R 4 0 R] >>\xff<< /T (multi) /Parent 2 0 R /Ff 2097152 /V [(alpha) (charlie)] /I [0 2] /Subtype /Widget /Rect [0 30 80 70] >>\xff<< /T (single) /Parent 2 0 R /V (bravo) /I 1 /TI -1 /Subtype /Widget /Rect [0 80 80 120] >>\xff[(alpha) (bravo) (charlie) [(d) (delta)] /wrong]",
+    // Options that aren't text or a pair: a stream, in each place of a pair,
+    // three strings, one, none, and a reference to a reference.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (list) /FT /Ch /Opt 3 0 R /V (x) /Subtype /Widget /Rect [0 0 80 90] >>\xff<< /T (combo) /FT /Ch /Ff 131072 /Opt [[(x) (shown) (z)]] /V (x) /Subtype /Widget /Rect [0 100 80 120] >>\xff[4 0 R [(x) 4 0 R] [4 0 R (y)] [(x) (y) (z)] [(x)] [] 5 0 R [(x) 5 0 R]]\xff<< /Length 1 >>\nstream\na\xff6 0 R\xff(far)",
     // `check_group`'s, each as it's cut. Radio buttons in unison with
     // NoToggleToOff, `/1`, `/2`, `/1`, the first on, each pressed and one
     // past them.

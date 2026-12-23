@@ -113,6 +113,23 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         Ok(reached.filter(|reached| !reached.object.is_null()))
     }
 
+    /// What `value`, an element of an array, is or names through one
+    /// reference, as PDFium's `GetDirectObjectAt` gives it (`as of
+    /// chromium/8152`), a reference to a reference given as one; `None` as
+    /// [`reached`](Self::reached) has it.
+    pub(crate) fn direct(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+    ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, None);
+        let reached = access::direct_with(objects, value, within, &mut sink)?;
+        Ok(reached
+            .filter(|reached| !reached.object.is_null())
+            .map(|reached| (reached.object, reached.owner)))
+    }
+
     /// Follows `value` as [`reached`](Self::reached) does, but gives a `null`
     /// it comes to as the object it is: `None` for a dangling reference, a
     /// damaged object, or a loop of references alone.

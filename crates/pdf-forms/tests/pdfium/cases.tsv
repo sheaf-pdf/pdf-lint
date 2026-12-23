@@ -265,6 +265,8 @@ combo-boxes	forms-ap-all	combo-boxes.pdf
 list-values	forms-ap-all	list-values.pdf
 list-no-value	forms-ap-all	list-no-value.pdf
 list-odd	forms-ap-all	list-odd.pdf
+list-opt-odd	forms-ap-all	list-opt-odd.pdf
+combo-opt-odd	forms-ap-all	combo-opt-odd.pdf
 combo-no-value	forms-ap-all	combo-no-value.pdf
 kind-no-acroform	forms-kind	kind-no-acroform.pdf
 kind-no-acroform-needs-rendering	forms-kind	kind-no-acroform-needs-rendering.pdf

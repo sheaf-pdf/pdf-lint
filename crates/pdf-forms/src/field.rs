@@ -395,8 +395,16 @@ impl<'o> Field<'o> {
     /// of two text strings an export value and its label. An item that is
     /// neither keeps its place as an option of no text, since a button's
     /// entries go by its widgets' indexes, and is told as
-    /// [`Fault::WrongType`] by [`options_with`](Self::options_with); an
-    /// `/Opt` that is no array is no options, told the same way.
+    /// [`Fault::WrongType`] by [`options_with`](Self::options_with), a
+    /// stream among them, whose text isn't read; an `/Opt` that is no array
+    /// is no options, told the same way.
+    ///
+    /// Under [`Rules::Pdfium`] an item of a choice field that is an array is
+    /// read as PDFium's `GetOptionValue` and `GetOptionLabel` read it (as of
+    /// chromium/8152): whatever its length, its first element is the export
+    /// value and its second the label, each of no text where it's no text
+    /// string or isn't there. One that isn't two text strings is told the
+    /// same way.
     ///
     /// # Errors
     ///
@@ -432,7 +440,7 @@ impl<'o> Field<'o> {
             sink,
         };
         let entry = reach(&mut reader, self.options)?;
-        read_options(&mut reader, entry)
+        read_options(&mut reader, entry, self.field_type)
     }
 
     /// How many items the field's `/Opt` array has, each decoded or not;
@@ -555,7 +563,7 @@ impl<'o> Field<'o> {
             sink,
         };
         let entry = reach(&mut reader, self.options)?;
-        let options = read_options(&mut reader, entry)?;
+        let options = read_options(&mut reader, entry, self.field_type)?;
         let entry = reach(&mut reader, self.selected)?;
         let indices = read_selected(&mut reader, entry)?;
         let values: Vec<&str> = match self.value() {
@@ -616,7 +624,7 @@ impl<'o> Field<'o> {
             };
             let entry = reach(&mut reader, self.options)?;
             let has_opt = entry.is_some_and(|(object, _)| object.as_array().is_some());
-            (has_opt, read_options(&mut reader, entry)?)
+            (has_opt, read_options(&mut reader, entry, self.field_type)?)
         };
         let mut widgets = Vec::with_capacity(self.widgets.len());
         let mut shown = Vec::with_capacity(self.widgets.len());
@@ -1036,10 +1044,12 @@ fn reach<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     }
 }
 
-/// Decodes a field's `/Opt`, `entry` the object it reaches.
+/// Decodes the `/Opt` of a field of type `of`, `entry` the object it
+/// reaches.
 fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     entry: Option<EntryAt<'o>>,
+    of: Option<FieldType>,
 ) -> Result<Vec<FieldOption>, Error> {
     let Some((object, within)) = entry else {
         return Ok(Vec::new());
@@ -1051,6 +1061,12 @@ fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader.budget.charge_work(items.len() as u64)?;
     (reader.budget).charge_memory(items.len().saturating_mul(size_of::<FieldOption>()))?;
     let mut options = Vec::with_capacity(items.len());
+    if reader.rules != Rules::Iso && of == Some(FieldType::Choice) {
+        for raw in items {
+            options.push(choice_option(reader, raw, within)?);
+        }
+        return Ok(options);
+    }
     for raw in items {
         let (option, at) = match reader.reached(raw, within)? {
             Some((item, id)) => {
@@ -1072,6 +1088,51 @@ fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }));
     }
     Ok(options)
+}
+
+/// `raw`, an item of a choice field's `/Opt`, as PDFium's `GetOptionText`
+/// reads it (`as of chromium/8152`, `core/fpdfdoc/cpdf_formfield.cpp`): it
+/// and an array's first two elements each through one reference, and a text
+/// string alone giving text. An item that is neither a text string nor an
+/// array of two is told.
+fn choice_option<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    raw: &'o Object,
+    within: Option<ObjectId>,
+) -> Result<FieldOption, Error> {
+    let Some((item, id)) = reader.direct(raw, within)? else {
+        reader.say(within, raw.at(), Fault::WrongType { key: "Opt" });
+        return Ok(FieldOption::default());
+    };
+    let (option, whole) = match item.as_array() {
+        Some(pair) => {
+            let mut text = |at: usize| -> Result<Option<String>, Error> {
+                let Some(raw) = pair.get(at) else {
+                    return Ok(None);
+                };
+                let Some((object, id)) = reader.direct(raw, id)? else {
+                    return Ok(None);
+                };
+                let text = opt_text(object, id)?;
+                text.map(|bytes| reader.decoded(bytes)).transpose()
+            };
+            let (export, label) = (text(0)?, text(1)?);
+            let whole = pair.len() == 2 && export.is_some() && label.is_some();
+            let option = FieldOption {
+                export: export.unwrap_or_default(),
+                label: Some(label.unwrap_or_default()),
+            };
+            (option, whole)
+        }
+        None => match opt_text(item, id)? {
+            Some(bytes) => (FieldOption::new(reader.decoded(bytes)?), true),
+            None => (FieldOption::default(), false),
+        },
+    };
+    if !whole {
+        reader.say(id, item.at(), Fault::WrongType { key: "Opt" });
+    }
+    Ok(option)
 }
 
 /// An `/Opt` item that is an array of two text strings, an export value and

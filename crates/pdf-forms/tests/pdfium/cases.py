@@ -1287,6 +1287,36 @@ def choice_cases():
     ]
     ap("list-odd", [widget_of(b"/FT /Ch " + rest, place(i, 80, 40)) for i, rest in enumerate(lists)])
     as_kind("forms-ap-all")
+    # /Opt items that aren't text or a pair: a stream, and one for a pair's
+    # label and its export value; three strings, one, and none; a number
+    # after a pair, in the export value's place, and in the label's; and a
+    # reference to a reference to a string, an item and a pair's label.
+    text = stream(b"", b"stream")
+    objs = {50: text, 51: b"52 0 R", 52: b"(far)"}
+    opts = [
+        b"[(a) 50 0 R (c)]",
+        b"[(a) [(x) 50 0 R] [50 0 R (y)] (c)]",
+        b"[(a) [(x) (shown) (z)] (c)]",
+        b"[(a) [(x)] (c)]",
+        b"[(a) [] (c)]",
+        b"[(a) [(x) (shown) 3] [3 (lbl)] [(v) 3] (c)]",
+        b"[(a) 51 0 R [(x) 51 0 R] (c)]",
+    ]
+    ap("list-opt-odd", [widget_of(b"/FT /Ch " + ten + b" /Opt " + opt + b" /V (c)", place(i, 80, 70))
+                        for i, opt in enumerate(opts)], objs=objs)
+    as_kind("forms-ap-all")
+    # The same for the option a combo box's value selects: its label the
+    # second of three strings, a stream, and not there; and its export value
+    # a stream, its label the value.
+    opts = [
+        b"[[(x) (shown) (z)]] /V (x)",
+        b"[[(x) 50 0 R]] /V (x)",
+        b"[[(x)]] /V (x)",
+        b"[[50 0 R (y)]] /V (y)",
+    ]
+    ap("combo-opt-odd", [widget_of(b"/FT /Ch /Ff 131072 " + ten + b" /Opt " + opt, place(i, 100, 20))
+                         for i, opt in enumerate(opts)], objs=objs)
+    as_kind("forms-ap-all")
     # Combo boxes with no value: a default value alone, which PDFium
     # shows; /I alone, an array and a number; and one with a value whose /DA
     # size is below 0.
