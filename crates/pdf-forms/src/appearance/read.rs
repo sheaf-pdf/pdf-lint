@@ -42,7 +42,8 @@ struct Look {
     dash: Vec<f32>,
     da: DefaultAppearance,
     /// Whether there's a default appearance string at all: the widget's,
-    /// its field's, an ancestor's, or the form's.
+    /// its field's, an ancestor's, or the form's; by PDFium's rules, one that
+    /// isn't empty.
     has_da: bool,
     /// Whether it names no font, and that's told already: it's the widget's
     /// own, which `pdf-annots` parsed and told of.
@@ -508,9 +509,9 @@ impl fmt::Debug for WidgetPush {
 /// - **The widget** and **the default appearance string** are read as
 ///   [`widget_text`](super::widget_text) reads a text widget's: the
 ///   rectangle, the border, `/MK`'s colors, rotation, and captions, and the
-///   widget's own `/DA`, else the field's effective one. With none at all,
-///   the captions are drawn at 12 points, as PDFium as of chromium/8152
-///   draws them; one that names no font draws them in Helvetica at an
+///   widget's own `/DA`, else the field's effective one. With none at all, or
+///   an empty one under [`Rules::Pdfium`], the captions are drawn at 12
+///   points, as PDFium as of chromium/8152 draws them; one that names no font draws them in Helvetica at an
 ///   automatic size, told as [`Fault::MissingDefaultAppearance`] where
 ///   there is a caption to draw, but where it's the widget's own, which
 ///   `pdf-annots` tells names no font.

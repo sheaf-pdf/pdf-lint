@@ -863,6 +863,16 @@ def push_cases():
     ap("push-size-negative", [push(b"/DA (/Helv " + size + b" Tf 0 g) /MK << /CA (Neg) /BC [0] >>", i)
                               for i, size in enumerate((b"-10", b"0"))])
     as_kind("forms-ap-all")
+    # A widget's own /DA held in each shape, over its field's and the form's,
+    # as a text field's (ap-kid-da-held).
+    held = [b"/DA null", b"/DA ()", b"/DA 99 0 R", b"/DA 60 0 R", b"/DA 61 0 R", b""]
+    ap("push-kid-da-held", [b"<< /Parent 50 0 R " + da + b" /MK << /CA (Go) >> " + WIDGET + b" /Rect "
+                            + at(i, 50, 20, cols=4) + b" >>" for i, da in enumerate(held)],
+       fonts=[b"HeBo", b"Cour", b"TiRo"], fields=b"50 0 R", form=b"/DA (/TiRo 10 Tf 0 1 0 rg)",
+       objs={50: b"<< /T (top) /FT /Btn " + PUSH + b" /DA (/Cour 9 Tf 1 0 0 rg) /Kids ["
+             + b" ".join(b"%d 0 R" % (5 + i) for i in range(len(held))) + b"] >>",
+             60: b"61 0 R", 61: b"(/HeBo 8 Tf 0 0 1 rg)"})
+    as_kind("forms-ap-all")
     # Down beveled push button over a CMYK background, and `/MK /IF << /FB true >>`
     # with no icon stream.
     ap(
@@ -926,6 +936,17 @@ def choice_cases():
         (0, b"/DA (0 0 1 rg) " + pairs + b" /V (e3) /MK << /BG [1 1 0] >>"),
         (0, b"/DA (/Helv 10 Tf 0 g) " + pairs + b" /V [(e2) (e1)]"),
     ]
+    # A widget's own /DA held in each shape, over its field's and the form's,
+    # as a text field's (ap-kid-da-held).
+    held = [b"/DA null", b"/DA ()", b"/DA 99 0 R", b"/DA 60 0 R", b"/DA 61 0 R", b""]
+    for name, ff in (("combo", COMBO), ("list", b"/Ff 0")):
+        ap(name + "-kid-da-held", [b"<< /Parent 50 0 R " + da + b" " + WIDGET + b" /Rect " + place(i, 100, 20) + b" >>"
+                                   for i, da in enumerate(held)],
+           fonts=[b"HeBo", b"Cour", b"TiRo"], fields=b"50 0 R", form=b"/DA (/TiRo 10 Tf 0 1 0 rg)",
+           objs={50: b"<< /T (top) /FT /Ch " + ff + b" /Opt [(one) (two)] /V (two) /DA (/Cour 9 Tf 1 0 0 rg) /Kids ["
+                 + b" ".join(b"%d 0 R" % (5 + i) for i in range(len(held))) + b"] >>",
+                 60: b"61 0 R", 61: b"(/HeBo 8 Tf 0 0 1 rg)"})
+        as_kind("forms-ap-all")
     ap("combo-values", [widget_of(b"/FT /Ch /Ff %d " % (131072 | ff) + rest, place(i, 100, 20))
                         for i, (ff, rest) in enumerate(combos)])
     as_kind("forms-ap-all")
@@ -1211,6 +1232,23 @@ def ap_cases():
                                 + b" /Rect [10 40 110 60] >>"],
        fonts=[b"Helv", b"Cour"], fields=b"50 0 R",
        objs={50: b"<< /T (top) /FT /Tx /V (Hello) /DA (/Helv 10 Tf 0 g) /Q 1 /Kids [5 0 R 6 0 R] >>"})
+    # A widget's own /DA held in each shape, over its field's (Cour) and the
+    # form's (TiRo), then in a widget that is its field, over the form's
+    # alone: PDFium reads the string twice, for the size and the color through
+    # one reference, stopping at a /DA held whatever it holds, and for the
+    # font through two, passing over a reference to no object. A reference to
+    # a reference names a font of its own (HeBo), so each says whose it is.
+    held = [b"/DA null", b"/DA 62 0 R", b"/DA 7", b"/DA ()", b"/DA /Cour", b"/DA [(/HeBo 8 Tf 0 0 1 rg)]",
+            b"/DA 99 0 R", b"/DA 60 0 R", b"/DA 61 0 R", b""]
+    chain = {60: b"61 0 R", 61: b"(/HeBo 8 Tf 0 0 1 rg)", 62: b"null"}
+    at_row = lambda i: b" /Rect [10 %d 110 %d]" % (10 + 30 * i, 30 + 30 * i)
+    ap("ap-kid-da-held", [b"<< /Parent 50 0 R " + da + b" " + WIDGET + at_row(i) + b" >>" for i, da in enumerate(held)],
+       fonts=[b"HeBo", b"Cour", b"TiRo"], fields=b"50 0 R", form=b"/DA (/TiRo 10 Tf 0 1 0 rg)",
+       objs={50: b"<< /T (top) /FT /Tx /V (Hello) /DA (/Cour 9 Tf 1 0 0 rg) /Kids ["
+             + b" ".join(b"%d 0 R" % (5 + i) for i in range(len(held))) + b"] >>", **chain})
+    ap("ap-own-da-held", [b"<< /T (f%d) /FT /Tx /V (Hello) " % i + da + b" " + WIDGET + at_row(i) + b" >>"
+                          for i, da in enumerate(held)],
+       fonts=[b"HeBo", b"Cour", b"TiRo"], form=b"/DA (/TiRo 10 Tf 0 1 0 rg)", objs=chain)
     ap("ap-inherited-one-level", [b"<< /T (kid) /Parent 50 0 R /V (123) " + WIDGET + b" /Rect " + BOX + b" >>"],
        fonts=[b"Helv"], fields=b"50 0 R",
        objs={50: b"<< /T (top) /FT /Tx " + COMB + b" /MaxLen 5 /DA (/Helv 12 Tf 0 g) /Q 2 /Kids [5 0 R] >>"})

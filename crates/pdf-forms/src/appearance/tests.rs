@@ -3634,3 +3634,115 @@ fn a_widget_whose_default_appearance_reads_empty_takes_the_forms_font_by_pdfiums
     assert_eq!(made_by(Some(Object::null()), blue(), true, iso), whole);
     assert_eq!(made_by(Some(Object::text("")), blue(), true, iso), no_font);
 }
+
+/// A widget's own `/DA` held in each shape, over its field's and the form's,
+/// in a text field, a push button and a choice field: by PDFium's rules one
+/// that's there stops the lookup for the color and the size, and the font is
+/// the nearest's its font map reads; by ISO's a `null` is no entry, a chain
+/// of references is followed, and one string gives all three.
+#[test]
+fn a_widgets_own_default_appearance_is_read_as_the_rules_hold_it() {
+    use super::{field_choice, widget_choice, widget_push};
+    use crate::FieldKind;
+
+    type Read = (Option<Vec<u8>>, Option<f32>, Option<Color>);
+    let read = |entries: Dict, own: Option<Object>, rules: Rules| -> Read {
+        let mut widget = dict! {
+            "Parent" => id(2),
+            "Subtype" => Object::name("Widget"),
+            "Rect" => vec![Object::from(0), Object::from(0), Object::from(100), Object::from(20)],
+        };
+        if let Some(own) = own {
+            widget.set("DA", own);
+        }
+        let mut parent = dict! {
+            "T" => Object::text("p"),
+            "DA" => Object::text("/Cour 9 Tf 1 0 0 rg"),
+            "Kids" => vec![Object::from(id(1))],
+        };
+        for (key, value) in entries.iter() {
+            parent.set(key.to_vec(), value.clone());
+        }
+        let objects = Objects::from([
+            (id(1), Object::from(widget)),
+            (id(2), Object::from(parent)),
+            (id(10), Object::from(id(11))),
+            (id(11), Object::text("/HeBo 8 Tf 0 0 1 rg")),
+        ]);
+        let catalog = dict! { "AcroForm" => dict! {
+            "Fields" => vec![Object::from(id(2))],
+            "DA" => Object::text("/TiRo 10 Tf 0 1 0 rg"),
+        } };
+        let budget = &mut Budget::default();
+        let form = Form::read(&objects, &catalog, rules, budget)
+            .unwrap()
+            .unwrap();
+        let field = &form.fields()[0];
+        let widget = &field.widgets()[0];
+        let objects = reading(&objects);
+        let da = match field.kind().unwrap() {
+            FieldKind::Text => widget_text(objects, field, widget, rules, None, budget, &mut ())
+                .unwrap()
+                .default_appearance()
+                .clone(),
+            FieldKind::PushButton => widget_push(objects, field, widget, rules, budget, &mut ())
+                .unwrap()
+                .default_appearance()
+                .clone(),
+            _ => {
+                let choice = field_choice(objects, field, rules, budget, &mut ()).unwrap();
+                widget_choice(objects, field, widget, rules, &choice, budget, &mut ())
+                    .unwrap()
+                    .default_appearance()
+                    .clone()
+            }
+        };
+        (da.font_name, da.font_size, da.color)
+    };
+    let whole = |font: &str, size: f32, rgb: [f32; 3]| {
+        let font = Some(font.as_bytes().to_vec());
+        (font, Some(size), Some(Color::Rgb(rgb)))
+    };
+    let fields = whole("Cour", 9.0, [1.0, 0.0, 0.0]);
+    let chains = whole("HeBo", 8.0, [0.0, 0.0, 1.0]);
+    let font_alone = |font: &str, size| (Some(font.as_bytes().to_vec()), size, None);
+    for (entries, no_size) in [
+        (dict! { "FT" => Object::name("Tx") }, None),
+        // A push button's captions with no string to read are 12 points.
+        (
+            dict! { "FT" => Object::name("Btn"), "Ff" => 65536 },
+            Some(12.0),
+        ),
+        (dict! { "FT" => Object::name("Ch") }, None),
+    ] {
+        let array = || Object::from(vec![Object::text("/HeBo 8 Tf")]);
+        for (own, pdfium, iso) in [
+            (None, fields.clone(), fields.clone()),
+            (Some(Object::from(id(11))), chains.clone(), chains.clone()),
+            (
+                Some(Object::null()),
+                font_alone("TiRo", no_size),
+                fields.clone(),
+            ),
+            (Some(array()), font_alone("TiRo", no_size), fields.clone()),
+            (
+                Some(Object::from(id(99))),
+                font_alone("Cour", no_size),
+                fields.clone(),
+            ),
+            (
+                Some(Object::from(id(10))),
+                font_alone("HeBo", no_size),
+                chains.clone(),
+            ),
+        ] {
+            let said = format!("{entries:?} {own:?}");
+            assert_eq!(
+                read(entries.clone(), own.clone(), Rules::Pdfium),
+                pdfium,
+                "{said}"
+            );
+            assert_eq!(read(entries.clone(), own, Rules::Iso), iso, "{said}");
+        }
+    }
+}

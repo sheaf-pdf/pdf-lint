@@ -158,6 +158,8 @@ ap-rotate-270-tall	forms-ap	ap-rotate-270-tall.pdf
 ap-rotate-90-multiline	forms-ap	ap-rotate-90-multiline.pdf
 ap-rotate-odd	forms-ap	ap-rotate-odd.pdf
 ap-kids-own-da-and-q	forms-ap	ap-kids-own-da-and-q.pdf
+ap-kid-da-held	forms-ap	ap-kid-da-held.pdf
+ap-own-da-held	forms-ap	ap-own-da-held.pdf
 ap-inherited-one-level	forms-ap	ap-inherited-one-level.pdf
 ap-inherited-two-levels	forms-ap	ap-inherited-two-levels.pdf
 ap-max-len-from-a-widget	forms-ap	ap-max-len-from-a-widget.pdf
@@ -220,8 +222,11 @@ btn-fonts	forms-ap-all	btn-fonts.pdf
 push-sizes	forms-ap-all	push-sizes.pdf
 push-states	forms-ap-all	push-states.pdf
 push-size-negative	forms-ap-all	push-size-negative.pdf
+push-kid-da-held	forms-ap-all	push-kid-da-held.pdf
 push-beveled-cmyk	forms-ap-all	push-beveled-cmyk.pdf
 push-fit-bounds-no-icon	forms-ap-all	push-fit-bounds-no-icon.pdf
+combo-kid-da-held	forms-ap-all	combo-kid-da-held.pdf
+list-kid-da-held	forms-ap-all	list-kid-da-held.pdf
 combo-values	forms-ap-all	combo-values.pdf
 combo-boxes	forms-ap-all	combo-boxes.pdf
 list-values	forms-ap-all	list-values.pdf
