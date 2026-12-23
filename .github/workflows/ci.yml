@@ -425,3 +425,23 @@ jobs:
       - name: pdf-lint
         if: needs.changes.outputs.semver_lint == 'true'
         run: just lint-semver
+
+  # Both lockfiles against the RustSec advisory database, on the weekly run
+  # and a run by hand alone: what it finds is an advisory published since,
+  # not something the commit it runs on did, so it holds no pull request
+  # back.
+  audit:
+    name: Security advisories
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.23.0
+      - uses: extractions/setup-just@v4
+      - name: Both lockfiles audited
+        run: just audit

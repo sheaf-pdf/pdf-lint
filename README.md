@@ -99,7 +99,7 @@ just test-unit    # run workspace unit and integration tests via cargo-nextest
 just test         # run unit tests (nextest) and doctests across feature combinations
 just clippy       # run clippy across workspace feature combinations
 just doc          # build rustdoc with -D warnings across feature combinations
-just ci           # run the full local CI suite (all checks except cargo-semver-checks)
+just ci           # run the full local CI suite (all checks except cargo-semver-checks and cargo-audit)
 ```
 
 ### Oracle & Cross-Target Checks
