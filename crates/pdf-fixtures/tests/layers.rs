@@ -11,7 +11,7 @@ use serde_json::Value;
 
 /// The crates of the family that aren't the workspace's: taken from
 /// crates.io.
-const OUTSIDE: &[&str] = &["ccitt"];
+const OUTSIDE: &[&str] = &["ccitt", "cff-font"];
 
 /// What any crate's tests may take beside its dependencies, which the
 /// table's last column leaves out.
@@ -840,7 +840,7 @@ fn the_fuzz_targets_table_matches_fuzz_manifest_and_sources() {
         "target\tgroup\tcrates\tfeatures\tdict\textra_args\tseed_crate\tseed_features\tseed_test\tseed_env\tseed_dir"
     );
 
-    const VALID_GROUPS: &[&str] = &["low", "cff", "mid", "fonts", "upper", "lint"];
+    const VALID_GROUPS: &[&str] = &["low", "mid", "fonts", "upper", "lint"];
     const MAX_BUCKET_TARGETS: usize = 5;
 
     let mut table_targets: BTreeSet<String> = BTreeSet::new();
@@ -1058,7 +1058,6 @@ fn the_fuzz_targets_table_matches_fuzz_manifest_and_sources() {
 #[test]
 fn every_published_crates_readme_keeps_its_links_and_first_example() {
     const FIRST_EXAMPLE_PARITY: &[&str] = &[
-        "cff-font",
         "pdf-annots",
         "pdf-content-streams",
         "pdf-crypt",
@@ -1252,7 +1251,7 @@ fn the_ci_plan_outputs_match_ci_workflow_references() {
         let body = &ci_plan[start..];
         let end = body.find("\n)\n").expect("closing paren for tuple");
         for token in body[..end].split('"').skip(1).step_by(2) {
-            if token.starts_with("pdf-") || token == "cff-font" || token == "pdfs" {
+            if token.starts_with("pdf-") || token == "pdfs" {
                 assert!(
                     packages.contains_key(token),
                     "ci/ci-plan.py {section} names unknown workspace crate `{token}`"

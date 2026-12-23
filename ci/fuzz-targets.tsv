@@ -6,7 +6,7 @@
 #
 # Columns (tab-separated):
 #   target        - `[[bin]]` name in `fuzz/Cargo.toml`
-#   group         - PR/push bucket (`low`, `cff`, `mid`, `fonts`, `upper`, `lint`)
+#   group         - PR/push bucket (`low`, `mid`, `fonts`, `upper`, `lint`)
 #   crates        - comma-separated direct workspace crates imported by the target
 #   features      - comma-separated extra `fuzz/` features run in addition to the
 #                   default run (`simd`, `predefined-cmaps`, or `-` for none)
@@ -22,9 +22,6 @@ tokenize	low	pdf-tokenizer	-	fuzz/pdf.dict	-	-	-	-	-	-
 filters	low	pdf-filters	-	-	-	-	-	-	-	-
 crypt	low	pdf-crypt	-	-	-len_control=0	-	-	-	-	-
 objects	low	pdf-objects	-	fuzz/pdf.dict	-	-	-	-	-	-
-cff	cff	cff-font	-	fuzz/cff.dict	-	cff-font	-	fuzz::tests::the_seeds_are_written	CFF_FONT_FUZZ_SEEDS	fuzz/seeds/cff
-charstrings	cff	cff-font	-	fuzz/charstrings.dict	-	cff-font	-	fuzz::tests::the_seeds_are_written	CFF_FONT_FUZZ_SEEDS	fuzz/seeds/cff
-subset	cff	cff-font	-	fuzz/charstrings.dict	-	cff-font	-	fuzz::tests::the_seeds_are_written	CFF_FONT_FUZZ_SEEDS	fuzz/seeds/cff
 structure	mid	pdf-structure	-	fuzz/check.dict	-	pdf-lint	-	fuzz::tests::the_seeds_are_written	PDF_LINT_FUZZ_SEEDS	fuzz/seeds/check
 write	mid	pdf-structure	-	fuzz/check.dict	-	pdf-lint	-	fuzz::tests::the_write_seeds_are_written	PDF_LINT_FUZZ_SEEDS	fuzz/seeds/write
 content	mid	pdf-content-streams	simd	fuzz/content.dict	-	pdf-content-streams	-	fuzz::tests::the_seeds_are_written	PDF_CONTENT_STREAMS_FUZZ_SEEDS	fuzz/seeds/content

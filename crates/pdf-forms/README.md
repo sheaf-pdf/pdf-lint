@@ -289,7 +289,7 @@ assert_eq!(&*group.value(&states), b"no");
 
 - `programs` (default): forwards `programs` to `pdf-annots`, `pdf-gfx`, and `pdf-fonts`, for embedded font program metrics.
 - `text-layout` (default): forwards `text-layout` to `pdf-annots` and `pdf-gfx`, and adds the `appearance` module, with [unicode-normalization](https://crates.io/crates/unicode-normalization) and [unicode-segmentation](https://crates.io/crates/unicode-segmentation).
-- `embed`: forwards `embed` to `pdf-fonts` (which brings in [subsetter](https://crates.io/crates/subsetter) and `cff-font`) and `pdf-gfx`; with `text-layout`, adds `appearance::text_with_fallback`. It doesn't turn `text-layout` on.
+- `embed`: forwards `embed` to `pdf-fonts` (which brings in [subsetter](https://crates.io/crates/subsetter) and [cff-font](https://crates.io/crates/cff-font)) and `pdf-gfx`; with `text-layout`, adds `appearance::text_with_fallback`. It doesn't turn `text-layout` on.
 - `predefined-cmaps`: forwards `predefined-cmaps` to `pdf-annots`, `pdf-gfx`, and `pdf-fonts`.
 - `tracing`: `debug`-level spans with numeric counts only.
 

@@ -39,7 +39,7 @@
 #   tests on `tracing`-only rows (filtered via `test-tracing`).
 
 crates	features	modes
-pdf-tokenizer,pdf-crypt,cff-font,pdf-arlington	-	msrv
+pdf-tokenizer,pdf-crypt,pdf-arlington	-	msrv
 pdf-filters	-	clippy-all,test,doctest
 pdf-filters	--no-default-features	clippy-all,test,doctest,doc,msrv
 pdf-filters	--no-default-features --features zlib-rs	clippy-all,test,doctest

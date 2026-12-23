@@ -28,9 +28,6 @@ path = "crates/pdf-color/tests/pdfium"
 path = "crates/pdf-fonts/tests/pdfium"
 
 [[set]]
-path = "crates/cff-font/tests/pdfium"
-
-[[set]]
 path = "crates/pdf-gfx/tests/pdfium"
 
 [[set]]
@@ -57,7 +54,6 @@ named = [
     ["crates/pdf-semantics/README.md"],
     ["crates/pdf-color/README.md"],
     ["crates/pdf-fonts/README.md"],
-    ["crates/cff-font/README.md"],
     ["crates/pdf-gfx/README.md"],
     ["crates/pdf-annots/README.md"],
     ["crates/pdf-forms/README.md"],

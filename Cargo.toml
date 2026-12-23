@@ -20,7 +20,6 @@ members = [
     "crates/pdf-tokenizer",
     "crates/pdf-filters",
     "crates/pdf-crypt",
-    "crates/cff-font",
     "crates/pdf-objects",
     "crates/pdf-structure",
     "crates/pdf-fixtures",
@@ -45,32 +44,34 @@ exclude = ["fuzz"]
 
 # Each crate by its path here and the version its dependents require once
 # published: pdf-tokenizer's by caret; pdf-objects', pdf-filters',
-# pdf-crypt's, cff-font's, pdf-structure's, pdf-color's, pdf-images',
+# pdf-crypt's, pdf-structure's, pdf-color's, pdf-images',
 # pdf-content-streams', pdf-semantics', pdf-fonts', pdf-gfx's, pdf-annots',
-# pdf-forms', pdf-raster's, pdf-linearize's and pdf-arlington's exactly,
-# as an alpha promises nothing of the next, and a requirement matches a
-# pre-release only where it names one. `ccitt` is published from its own
-# repository (https://github.com/sheaf-pdf/ccitt) and taken from crates.io. A crate some member takes without its
-# default features has them off here, as an older cargo (1.85's) refused a
-# member's `default-features = false` over an entry that leaves them on, and
-# every member that takes it names the features it takes: pdf-filters', its
-# Flate backend; pdf-images', pdf-semantics', pdf-fonts', pdf-gfx's,
-# pdf-annots', pdf-forms' and pdf-raster's, none here, as pdf-lint and
-# pdf-linearize take neither the clock nor a font's program nor a predefined
-# CMap, and pdfs turns them on through features of its own; pdf-linearize's,
-# `family`, as the lopdf adapter's crate takes the engine alone. A
-# dev-dependency on a crate here that isn't on crates.io yet is by its path
-# alone, as pdf-color's, pdf-semantics' and pdf-fonts' on pdf-structure are,
-# which the dependent's package then leaves out, so that it can be published
-# first; pdf-images', pdf-raster's and pdf-linearize's on pdf-structure are
-# through this table, as they are published after pdf-structure.
+# pdf-forms', pdf-raster's, pdf-linearize's and pdf-arlington's exactly, as
+# an alpha promises nothing of the next, and a requirement matches a
+# pre-release only where it names one. `ccitt` and `cff-font` are published
+# from their own repositories (https://github.com/sheaf-pdf/ccitt and
+# https://github.com/sheaf-pdf/cff-font) and taken from crates.io. A crate
+# some member takes without its default features has them off here, as an
+# older cargo (1.85's) refused a member's `default-features = false` over an
+# entry that leaves them on, and every member that takes it names the
+# features it takes: pdf-filters', its Flate backend; pdf-images',
+# pdf-semantics', pdf-fonts', pdf-gfx's, pdf-annots', pdf-forms' and
+# pdf-raster's, none here, as pdf-lint and pdf-linearize take neither the
+# clock nor a font's program nor a predefined CMap, and pdfs turns them on
+# through features of its own; pdf-linearize's, `family`, as the lopdf
+# adapter's crate takes the engine alone. A dev-dependency on a crate here
+# that isn't on crates.io yet is by its path alone, as pdf-color's,
+# pdf-semantics' and pdf-fonts' on pdf-structure are, which the dependent's
+# package then leaves out, so that it can be published first; pdf-images',
+# pdf-raster's and pdf-linearize's on pdf-structure are through this table,
+# as they are published after pdf-structure.
 [workspace.dependencies]
 pdf-tokenizer = { path = "crates/pdf-tokenizer", version = "0.2" }
 pdf-objects = { path = "crates/pdf-objects", version = "=0.1.0-alpha.3" }
 pdf-filters = { path = "crates/pdf-filters", version = "=0.1.0-alpha.3", default-features = false }
 pdf-crypt = { path = "crates/pdf-crypt", version = "=0.1.0-alpha.3" }
-cff-font = { path = "crates/cff-font", version = "=0.1.0-alpha.1" }
 ccitt = "0.1"
+cff-font = "0.1"
 pdf-structure = { path = "crates/pdf-structure", version = "=0.1.0-alpha.1" }
 pdf-color = { path = "crates/pdf-color", version = "=0.1.0-alpha.2" }
 pdf-images = { path = "crates/pdf-images", version = "=0.1.0-alpha.1", default-features = false }
@@ -85,11 +86,9 @@ pdf-linearize = { path = "crates/pdf-linearize", version = "=0.1.0-alpha.1", def
 pdf-arlington = { path = "crates/pdf-arlington", version = "=0.1.0-alpha.1" }
 
 # Every member's lints: no unsafe code; every public item documented and
-# with a `Debug`; and the `fuzzing` and `cff_font_fuzzing` cfgs known, as
-# cargo-fuzz builds with --cfg fuzzing, which compiles a crate's `fuzz`
-# module, and the fuzz recipes build cff-font's targets with --cfg
-# cff_font_fuzzing too, which compiles cff-font's. No library writes to
-# stdout or stderr, nor leaves a `dbg!` behind: a caller's output is its
+# with a `Debug`; and the `fuzzing` cfg known, as cargo-fuzz builds with
+# --cfg fuzzing, which compiles a crate's `fuzz` module. No library writes
+# to stdout or stderr, nor leaves a `dbg!` behind: a caller's output is its
 # own. The tests may print (`clippy.toml`), and pdf-lint's binary says where
 # it writes to stderr. What a crate that reads no file must not call is
 # `just zero-io`'s, apart from these (ci/zero-io/clippy.toml).
@@ -97,7 +96,7 @@ pdf-arlington = { path = "crates/pdf-arlington", version = "=0.1.0-alpha.1" }
 unsafe_code = "forbid"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(cff_font_fuzzing)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 print_stdout = "warn"
@@ -148,8 +147,8 @@ opt-level = 3
 opt-level = 3
 
 # cff-font reads, analyses, draws and subsets fonts of thousands of glyphs
-# in its own tests and pdf-fonts'; keeping it optimized speeds up debug test
-# runs. Debug assertions and overflow checks stay on.
+# in pdf-fonts' and pdf-fixtures' tests; keeping it optimized speeds up
+# debug test runs. Debug assertions and overflow checks stay on.
 [profile.dev.package.cff-font]
 opt-level = 3
 
