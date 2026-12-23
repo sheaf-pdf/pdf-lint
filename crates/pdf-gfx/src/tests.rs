@@ -2887,6 +2887,145 @@ fn a_bullet_is_written_as_the_code_assigned_to_it() {
     }
 }
 
+/// A space is never written as an en space a simple font's encoding names at
+/// 32, nor by a font over a CMap whose code 0x20 is two bytes, or reads as
+/// anything else; where another code reads as a space it's that code.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_space_is_no_en_space_of_a_simple_fonts() {
+    let mut store = Store::default();
+    let mut simple = Std14::Helvetica.dict();
+    simple.set(
+        "Encoding",
+        dict! { "Differences" => vec![Object::from(32), Object::name("enspace")] },
+    );
+    let mut over = |to_unicode: &[u8]| {
+        let to_unicode = store.put_stream(dict! {}, to_unicode.to_vec());
+        dict! {
+            "Type" => Object::name("Font"),
+            "Subtype" => Object::name("Type0"),
+            "BaseFont" => Object::name("Test"),
+            "Encoding" => store.put_stream(
+                dict! { "Type" => Object::name("CMap") },
+                b"2 begincodespacerange <00> <7F> <8000> <FFFF> endcodespacerange\n\
+                  1 begincidrange <20> <7E> 1 endcidrange"
+                    .to_vec(),
+            ),
+            "DescendantFonts" => vec![Object::from(dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("CIDFontType2"),
+                "BaseFont" => Object::name("Test"),
+                "CIDSystemInfo" => dict! {
+                    "Registry" => Object::text("Adobe"),
+                    "Ordering" => Object::text("Identity"),
+                    "Supplement" => 0,
+                },
+                "DW" => 1000,
+            })],
+            "ToUnicode" => to_unicode,
+        }
+    };
+    let spaces = b"2 begincodespacerange <00> <7F> <8000> <FFFF> endcodespacerange\n";
+    let en_space = over(&[&spaces[..], b"1 beginbfchar <20> <2002> endbfchar"].concat());
+    let both = over(
+        &[
+            &spaces[..],
+            b"2 beginbfchar <20> <2002> <21> <0020> endbfchar",
+        ]
+        .concat(),
+    );
+    let em_space = over(&[&spaces[..], b"1 beginbfchar <20> <2003> endbfchar"].concat());
+    let mut two_bytes = over(
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+          1 beginbfchar <0020> <2002> endbfchar",
+    );
+    two_bytes.set("Encoding", Object::name("Identity-H"));
+    for (dict, space, en) in [
+        (&simple, None, Some(&b" "[..])),
+        (&en_space, Some(&b" "[..]), Some(b" ")),
+        (&both, Some(b"!"), Some(b" ")),
+        (&em_space, None, None),
+    ] {
+        let font = font_of(&store, dict);
+        let encoder = crate::FontEncoder::new(&font);
+        assert_eq!(written(&font, &encoder, ' ').as_deref(), space);
+        assert_eq!(written(&font, &encoder, '\u{2002}').as_deref(), en);
+    }
+    let font = font_of(&store, &two_bytes);
+    let encoder = crate::FontEncoder::new(&font);
+    assert_eq!(written(&font, &encoder, ' '), None);
+    let mut code = Vec::new();
+    assert!(crate::LayoutFont::encode_char(
+        &encoder, '\u{2002}', &mut code
+    ));
+    assert_eq!(code, [0, 0x20]);
+}
+
+/// Over Adobe's CMaps of mixed bytes, whose code 0x20 is a collection's
+/// half-width space, read as U+2002, a space is that byte, and U+2002 keeps
+/// it; over one of two bytes a space is its own code.
+#[cfg(all(feature = "text-layout", feature = "predefined-cmaps"))]
+#[test]
+fn a_space_over_the_predefined_cmaps_of_mixed_bytes_is_one_byte() {
+    use crate::{LayoutFont, TextBoxStyle, layout_text};
+
+    let store = Store::default();
+    for (cmap, ordering, space, en) in [
+        ("90ms-RKSJ-H", "Japan1", &b" "[..], Some(&b" "[..])),
+        ("GBK-EUC-H", "GB1", b" ", Some(b" ")),
+        ("ETen-B5-H", "CNS1", b" ", Some(b" ")),
+        ("UniJIS-UTF16-H", "Japan1", b"\0 ", None),
+    ] {
+        let font = font_of(
+            &store,
+            &dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("Type0"),
+                "BaseFont" => Object::name("Test"),
+                "Encoding" => Object::name(cmap),
+                "DescendantFonts" => vec![Object::from(dict! {
+                    "Type" => Object::name("Font"),
+                    "Subtype" => Object::name("CIDFontType0"),
+                    "BaseFont" => Object::name("Test"),
+                    "CIDSystemInfo" => dict! {
+                        "Registry" => Object::text("Adobe"),
+                        "Ordering" => Object::text(ordering),
+                        "Supplement" => 2,
+                    },
+                    "DW" => 1000,
+                    // Each collection's half-width space.
+                    "W" => vec![
+                        231.into(), 231.into(), 500.into(),
+                        7716.into(), 7716.into(), 500.into(),
+                        13648.into(), 13648.into(), 500.into(),
+                    ],
+                })],
+            },
+        );
+        let encoder = crate::FontEncoder::new(&font);
+        let code_of = |ch: char| {
+            let mut code = Vec::new();
+            encoder.encode_char(ch, &mut code).then_some(code)
+        };
+        assert_eq!(code_of(' ').as_deref(), Some(space), "{cmap}");
+        if let Some(en) = en {
+            assert_eq!(code_of('\u{2002}').as_deref(), Some(en), "{cmap}");
+            assert_eq!(encoder.char_advance(' '), Some(500.0), "{cmap}");
+            assert_eq!(written(&font, &encoder, ' ').as_deref(), Some(en));
+        }
+        let laid = layout_text(
+            &encoder,
+            "\u{4E00} \u{4E00}",
+            Rect::from_xywh(0.0, 0.0, 200.0, 20.0),
+            &TextBoxStyle::default(),
+        )
+        .unwrap();
+        let ideograph = code_of('\u{4E00}').unwrap();
+        let drawn = [&ideograph[..], space, &ideograph].concat();
+        assert_eq!(laid.lines[0].codes, drawn, "{cmap}");
+    }
+}
+
 #[test]
 fn encode_refuses_lone_bi_and_unstable_inline_image_ends() {
     let store = Store::default();

@@ -246,6 +246,52 @@ fn dr_fonts_encode_by_their_encodings_and_measure_by_adobes_metrics() {
     assert_eq!(Std14::Helvetica.glyph_width("quotedblleft"), Some(333.0));
 }
 
+/// A field's value with a space is drawn in a Type 0 font over an Adobe CMap
+/// whose one-byte space is its collection's half-width one.
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn a_space_is_drawn_over_the_predefined_cmaps() {
+    for (cmap, ordering, codes) in [
+        ("90ms-RKSJ-H", "Japan1", &b"\x88\xEA \x88\xEA"[..]),
+        ("GBK-EUC-H", "GB1", b"\xD2\xBB \xD2\xBB"),
+        ("ETen-B5-H", "CNS1", b"\xA4\x40 \xA4\x40"),
+        ("UniJIS-UTF16-H", "Japan1", b"\x4E\0\0 \x4E\0"),
+    ] {
+        let type0 = dict! {
+            "Type" => Object::name("Font"),
+            "Subtype" => Object::name("Type0"),
+            "BaseFont" => Object::name("Test"),
+            "Encoding" => Object::name(cmap),
+            "DescendantFonts" => vec![Object::from(dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("CIDFontType0"),
+                "BaseFont" => Object::name("Test"),
+                "CIDSystemInfo" => dict! {
+                    "Registry" => Object::text("Adobe"),
+                    "Ordering" => Object::text(ordering),
+                    "Supplement" => 2,
+                },
+            })],
+        };
+        let mut objects = Objects::new();
+        objects.insert(id(1), Object::from(type0));
+        let fonts = dict! { "Asia" => id(1) };
+        let (found, _) = find_told(Some((&fonts, None)), b"Asia", &objects, &Bounds::DEFAULT);
+        let font = found.unwrap();
+        let ap = text(
+            &TextField::new("\u{4E00} \u{4E00}"),
+            &bare(100.0, 20.0),
+            &DefaultAppearance::new("Asia", 10.0, None),
+            font.res().unwrap(),
+            &font.layout(),
+            &mut Budget::default(),
+        )
+        .unwrap();
+        let drawn: Vec<_> = shows(&ap.content).into_iter().map(|show| show.2).collect();
+        assert_eq!(drawn, [codes], "{cmap}");
+    }
+}
+
 /// A font that isn't standard and isn't embedded is measured by its
 /// `/Widths` and its descriptor's heights.
 #[test]
