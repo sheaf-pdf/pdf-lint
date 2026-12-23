@@ -18,7 +18,7 @@
 //! use pdf_semantics::pdf_objects::limits::Budget;
 //! use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_semantics::pdf_objects::{Object, ObjectId, Unreadable, WithStreams, dict};
-//! use pdf_semantics::script::{self, Trigger};
+//! use pdf_semantics::script::{Trigger, triggered};
 //!
 //! // A field that formats its value by one script, a stream.
 //! let field = dict! {
@@ -31,11 +31,12 @@
 //! let file = WithStreams::new(&objects, streams);
 //!
 //! let budget = &mut Budget::default();
-//! let found = script::triggered(&file, &field, None, Trigger::Format, Rules::Iso, budget, &mut ()).unwrap();
+//! let (iso, format) = (Rules::Iso, Trigger::Format);
+//! let found = triggered(&file, &field, None, format, iso, budget, &mut ()).unwrap();
 //! assert_eq!(found[0].id(), Some(ObjectId::new(4, 0)));
-//! let text = found[0].text(&file, Rules::Iso, budget, &mut ()).unwrap();
+//! let text = found[0].text(&file, iso, budget, &mut ()).unwrap();
 //! assert_eq!(text.as_deref(), Some("AFNumber_Format(2)"));
-//! let none = script::triggered(&file, &field, None, Trigger::Keystroke, Rules::Iso, budget, &mut ());
+//! let none = triggered(&file, &field, None, Trigger::Keystroke, iso, budget, &mut ());
 //! assert!(none.unwrap().is_empty());
 //! ```
 

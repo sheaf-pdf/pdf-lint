@@ -9,7 +9,8 @@
 //!
 //! # Core Concepts
 //!
-//! - **Page `/Annots` & `&Dict` inspection ([`Annot`], [`page_annots`], [`page_annots_with`], [`page_annots_each`], [`page_tabs`]):**
+//! - **Page `/Annots` & `&Dict` inspection ([`Annot`], [`page_annots`], [`page_annots_with`],
+//!   [`page_annots_each`], [`page_tabs`]):**
 //!   - Walks page `/Annots` arrays under [`Rules::Iso`](pdf_objects::pdf_tokenizer::Rules::Iso)
 //!     or [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules::Pdfium), decoding `/Subtype`
 //!     ([`AnnotSubtype`]), `/Rect`, [`AnnotFlags`], [`AnnotColor`] (`/C`, `/IC`), [`Border`]

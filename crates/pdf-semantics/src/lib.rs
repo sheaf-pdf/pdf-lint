@@ -46,9 +46,10 @@
 //! when `()` is passed). All walks stop at the crate's constants ([`TREE_DEPTH`], [`PAGE_DEPTH`],
 //! [`PAGES`] and the rest), and those that read what a file can make as large as it likes spend
 //! the call's [`Budget`](pdf_objects::limits::Budget): a unit of work for each name or number
-//! tree node and each outline item, and an XMP packet's bytes, and a script's, at most its
-//! `stream_bytes`. None panics: reader caps and locked files return `Err(Unreadable)` so failed reads never masquerade
-//! as empty trees, while corrupt objects emit [`Fault::Damaged`] and allow traversal to continue.
+//! tree node, each outline item and each action, and an XMP packet's bytes, and a script's, at
+//! most its `stream_bytes`. None panics: reader caps and locked files return `Err(Unreadable)`
+//! so failed reads never masquerade as empty trees, while corrupt objects emit
+//! [`Fault::Damaged`] and allow traversal to continue.
 //! `pdf-objects` is re-exported at [`pdf_objects`].
 //!
 //! # Cargo Features
@@ -169,10 +170,11 @@ pub mod xmp;
 /// for each: the page tree's ([`pages::Error`], [`pages::WriteError`]), the
 /// outline's ([`outlines::Error`], [`outlines::WriteError`]), a
 /// destination's and an action's ([`dest::Error`], [`action::Error`]), a
-/// script's ([`script::Error`]), the metadata packet's ([`xmp::Error`], [`xmp::WriteError`]), and what a
-/// page-label table's or a name or number tree's writer refuses
-/// ([`labels::WriteError`], [`tree::WriteError`]). An arm is named for its
-/// module, a read's by the module's name and a write's by that and `Write`.
+/// script's ([`script::Error`]), the metadata packet's ([`xmp::Error`],
+/// [`xmp::WriteError`]), and what a page-label table's or a name or number
+/// tree's writer refuses ([`labels::WriteError`], [`tree::WriteError`]). An
+/// arm is named for its module, a read's by the module's name and a write's
+/// by that and `Write`.
 /// Each module's own calls still return its own error; this is where a
 /// crate that calls several keeps them, under one arm of its own.
 ///

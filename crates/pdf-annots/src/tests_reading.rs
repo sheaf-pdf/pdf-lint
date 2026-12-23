@@ -30,8 +30,8 @@ fn read<'o>(store: &'o Store, page: &'o Dict, rules: Rules) -> Vec<Annot<'o>> {
 }
 
 /// `/T` is an annotation's author on any subtype but those it means something
-/// else of, a widget's name and a movie's or a screen's title; `/StateModel` and `/State` are given as written on any, one without
-/// the other too.
+/// else of, a widget's name and a movie's or a screen's title; `/StateModel`
+/// and `/State` are given as written on any, one without the other too.
 #[test]
 fn an_author_and_a_state_are_read_on_any_subtype() {
     let store = Store::default();

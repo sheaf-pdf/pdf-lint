@@ -25,8 +25,8 @@
 //! the document's scripts and those its catalog and its fields run, found the
 //! same whatever hears their faults and none decoded until its text is asked
 //! for, which is within its bounds and charged; and read as a file, its trees,
-//! pages, metadata stream, `/Info` and where its scripts are over a reading and the document
-//! it makes the same, the writes held over each.
+//! pages, metadata stream, `/Info` and where its scripts are over a reading and
+//! the document it makes the same, the writes held over each.
 
 #![no_main]
 
