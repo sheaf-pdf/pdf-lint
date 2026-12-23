@@ -236,6 +236,12 @@ fn dr_fonts_encode_by_their_encodings_and_measure_by_adobes_metrics() {
             assert_eq!(font.font().width(u32::from(code[0])), width);
         }
     }
+    // The bullet: WinAnsiEncoding's own code for it, not the first it has no
+    // other use for; the others' only one.
+    for (name, code) in [(b"Helv", 0x95), (b"HeMac", 0xA5), (b"HeDif", 0x80)] as [(&[u8], u8); 3] {
+        let (found, _) = find_told(Some((&fonts, None)), name, &objects, &Bounds::DEFAULT);
+        assert_eq!(codes(&found.unwrap().layout(), "•"), [Some(vec![code])]);
+    }
     assert_eq!(Std14::Helvetica.glyph_width("emdash"), Some(1000.0));
     assert_eq!(Std14::Helvetica.glyph_width("quotedblleft"), Some(333.0));
 }

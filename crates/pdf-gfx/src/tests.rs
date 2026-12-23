@@ -2794,6 +2794,99 @@ fn canvas_text_box_wrapping_alignment_autosize_comb_and_custom_fonts() {
     assert_eq!(cjk_laid.lines[1].codes, vec![0x00, 0x02]);
 }
 
+/// `font`'s dictionary read as a font.
+#[cfg(feature = "text-layout")]
+fn font_of(store: &Store, font: &Dict) -> pdf_fonts::Font {
+    pdf_fonts::Font::read(
+        store.as_streams(),
+        font,
+        Rules::Pdfium,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap()
+}
+
+/// The code and the advance `font` and an encoder over it write `ch` by, the
+/// same of each; none where neither has one.
+#[cfg(feature = "text-layout")]
+fn written(font: &pdf_fonts::Font, encoder: &crate::FontEncoder<'_>, ch: char) -> Option<Vec<u8>> {
+    use crate::LayoutFont;
+
+    let by = |layout: &dyn LayoutFont| {
+        let mut code = Vec::new();
+        let encoded = layout.encode_char(ch, &mut code);
+        assert_eq!(encoded, layout.char_advance(ch).is_some(), "{ch:?}");
+        encoded.then(|| (code, layout.char_advance(ch)))
+    };
+    let (alone, indexed) = (by(font), by(encoder));
+    assert_eq!(alone, indexed, "{ch:?}");
+    indexed.map(|(code, _)| code)
+}
+
+/// A bullet is written as 0x95 where that reads as one, as WinAnsiEncoding
+/// assigns it (ISO 32000-2, D.2), and never as 0x7F, a code it has no other
+/// use for, before it; else as the first code that reads as one. Every other
+/// character is the first code that reads as it, and a font alone and an
+/// encoder over it write the same.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_bullet_is_written_as_the_code_assigned_to_it() {
+    let encoded = |encoding: Object| {
+        let mut font = Std14::Helvetica.dict();
+        font.set("Encoding", encoding);
+        font
+    };
+    let differences = |base: Option<&str>, differences: Vec<Object>| {
+        let mut encoding = dict! { "Differences" => differences };
+        if let Some(base) = base {
+            encoding.set("BaseEncoding", Object::name(base));
+        }
+        Object::from(encoding)
+    };
+    let win = "WinAnsiEncoding";
+    let store = Store::default();
+    for (font, bullet) in [
+        (encoded(Object::name(win)), Some(0x95)),
+        (encoded(Object::name("MacRomanEncoding")), Some(0xA5)),
+        (encoded(Object::name("StandardEncoding")), Some(0xB7)),
+        (
+            encoded(differences(None, vec![0x80.into(), Object::name("bullet")])),
+            Some(0x80),
+        ),
+        // Another glyph at 0x95: the first code that's left.
+        (
+            encoded(differences(
+                Some(win),
+                vec![0x95.into(), Object::name("dagger")],
+            )),
+            Some(0x7F),
+        ),
+        (Std14::ZapfDingbats.dict(), None),
+    ] {
+        let font = font_of(&store, &font);
+        let encoder = crate::FontEncoder::new(&font);
+        let code = written(&font, &encoder, '\u{2022}');
+        assert_eq!(code, bullet.map(|code: u8| vec![code]));
+        for byte in 0..=255u8 {
+            let Some(text) = font.code_text(byte.into()) else {
+                continue;
+            };
+            let mut chars = text.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next())
+                && ch != '\u{2022}'
+            {
+                let code = written(&font, &encoder, ch).unwrap();
+                let first = (0..=255u8).find(|&b| {
+                    let text = font.code_text(b.into());
+                    text.is_some_and(|text| text.chars().eq([ch]))
+                });
+                assert_eq!(code, [first.unwrap()], "{ch:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn encode_refuses_lone_bi_and_unstable_inline_image_ends() {
     let store = Store::default();

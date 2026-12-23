@@ -148,7 +148,27 @@ impl LayoutFont for Font {
     }
 }
 
+/// Whether `code`'s text in `font` is `ch` alone.
+fn reads_as(font: &Font, code: u32, ch: char) -> bool {
+    (font.code_text(code)).is_some_and(|text| text.chars().eq([ch]))
+}
+
+/// The code a bullet is written as before any other that reads as one: 0x95,
+/// where a simple font reads it so. WinAnsiEncoding draws the bullet for each
+/// code it has no other use for, 0x7F first, but gives it 0x95 alone
+/// (ISO 32000-2, D.2, the note on the bullet), as [`Encoding::code`] has it.
+fn bullet_code(font: &Font) -> Option<u8> {
+    (font.byte_widths().is_some() && reads_as(font, 0x95, '\u{2022}')).then_some(0x95)
+}
+
+/// The one byte `font` writes `target` as: in a simple font, the code
+/// [`FontEncoder`] gives it.
 fn find_single_byte_code(font: &Font, target: char) -> Option<u8> {
+    if target == '\u{2022}'
+        && let Some(code) = bullet_code(font)
+    {
+        return Some(code);
+    }
     if target == ' '
         && font.code_text(32).as_deref() == Some(" ")
         && font
@@ -177,6 +197,10 @@ fn find_single_byte_code(font: &Font, target: char) -> Option<u8> {
 /// Pre-indexed reverse character encoder over a parsed [`Font`] (supporting
 /// both single-byte encodings with `/Differences` and 2-byte Type 0 CMaps with
 /// `/ToUnicode`).
+///
+/// A character is the first code that reads as it, but for a simple font's
+/// bullet, 0x95 where that reads as one, as WinAnsiEncoding assigns it
+/// (ISO 32000-2, D.2).
 #[derive(Clone)]
 pub struct FontEncoder<'a> {
     font: &'a Font,
@@ -198,6 +222,9 @@ impl<'a> FontEncoder<'a> {
     pub fn new(font: &'a Font) -> Self {
         let mut map: HashMap<char, ([u8; 4], u8, f32)> = HashMap::new();
         let single_byte = font.byte_widths().is_some();
+        if let Some(b) = bullet_code(font) {
+            map.insert('\u{2022}', ([b, 0, 0, 0], 1, font.width(u32::from(b))));
+        }
         if single_byte {
             for b in 0u8..=255u8 {
                 let code = u32::from(b);
