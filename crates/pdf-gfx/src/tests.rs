@@ -2887,6 +2887,51 @@ fn a_bullet_is_written_as_the_code_assigned_to_it() {
     }
 }
 
+/// An encoder has each character of its font's encoding once, on both sides
+/// of U+0100, the first of two codes that read as one its code, and none the
+/// encoding hasn't.
+#[cfg(feature = "text-layout")]
+#[test]
+fn an_encoder_has_every_character_of_the_encoding() {
+    use pdf_fonts::Encoding;
+
+    let mut font = Std14::Helvetica.dict();
+    font.set(
+        "Encoding",
+        dict! {
+            "BaseEncoding" => Object::name("WinAnsiEncoding"),
+            "Differences" => vec![
+                Object::from(1),
+                Object::name("ydieresis"),
+                Object::name("Amacron"),
+                Object::name("Amacron"),
+            ],
+        },
+    );
+    let store = Store::default();
+    let font = font_of(&store, &font);
+    let encoder = crate::FontEncoder::new(&font);
+    for (ch, code) in [
+        ('a', Some(b'a')),
+        ('\u{FF}', Some(1)),
+        ('\u{100}', Some(2)),
+        ('\u{152}', Encoding::WinAnsi.code('\u{152}')),
+        ('\u{101}', None),
+        ('\u{81}', None),
+    ] {
+        let code = code.map(|code| vec![code]);
+        assert_eq!(written(&font, &encoder, ch), code, "{ch:?}");
+    }
+    let characters: std::collections::BTreeSet<_> = (0..=255u32)
+        .filter_map(|code| font.code_text(code))
+        .filter(|text| text.chars().count() == 1)
+        .map(|text| text.to_string())
+        .collect();
+    let count = characters.len();
+    let printed = format!("{encoder:?}");
+    assert_eq!(printed, format!("FontEncoder {{ mapped_chars: {count} }}"));
+}
+
 /// A space is never written as an en space a simple font's encoding names at
 /// 32, nor by a font over a CMap whose code 0x20 is two bytes, or reads as
 /// anything else; where another code reads as a space it's that code.
@@ -6751,6 +6796,30 @@ mod fallback {
             .map(|l| &text[l.text_range.clone()])
             .collect();
         assert_eq!(lines, ["e \u{301}", "eee"]);
+    }
+
+    /// Text with nothing from U+0300 on is laid out a character at a time,
+    /// as every character before it is a cluster of its own whatever is
+    /// beside it, line breaks apart; what joins one is from there on.
+    #[test]
+    fn no_character_before_the_first_mark_joins_a_cluster() {
+        use unicode_segmentation::UnicodeSegmentation;
+
+        use crate::wrap::may_join;
+
+        let low = ('\0'..'\u{300}').filter(|ch| !matches!(ch, '\r' | '\n'));
+        for ch in low {
+            assert!(!may_join(ch), "{ch:?}");
+            // Beside itself, a letter, a control character, and a pictograph.
+            let text: String = [ch, ch, 'a', ch, '\u{AD}', ch, '\u{A9}', ch]
+                .into_iter()
+                .collect();
+            assert_eq!(text.graphemes(true).count(), 8, "{ch:?}");
+        }
+        for joined in ["e\u{300}", "\u{A9}\u{200D}", "\u{600}1", "\u{1100}\u{1161}"] {
+            assert_eq!(joined.graphemes(true).count(), 1, "{joined:?}");
+            assert!(joined.chars().any(may_join), "{joined:?}");
+        }
     }
 
     /// `Debug` gives a set by its faces' count and a line's runs by their
