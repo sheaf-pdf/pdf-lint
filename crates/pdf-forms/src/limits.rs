@@ -9,7 +9,8 @@
 //! appearance the bytes of the text it's made of, and those of a text stream
 //! decoded for it. A form read with its pages spends a unit of work each page
 //! and each element of its `/Annots`, and of memory what it keeps of each
-//! place. What's kept of a field, an item or a widget holds the text
+//! place, and its `/CO` a unit of work each element, and of memory what's
+//! kept of it. What's kept of a field, an item or a widget holds the text
 //! decoded for it: a string many of them reach by reference is kept, and
 //! charged, once for each. A reference is followed as far as `pdf-objects`'
 //! `HOPS`.

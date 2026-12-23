@@ -51,6 +51,10 @@ pub enum Fault {
     /// and also of one [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules)
     /// adopts ([`Widget::is_adopted`](crate::Widget::is_adopted)).
     WidgetInNoField,
+    /// An element of the form's `/CO` names no field of the form
+    /// ([`Form::calculation_order`](crate::Form::calculation_order)); it is
+    /// left out.
+    CalculationNoField,
     /// Underlying departure reported by `pdf-annots` while a widget was read.
     Annot(pdf_annots::Fault),
     /// Underlying departure reported by `pdf-gfx` while a field's default
@@ -102,6 +106,9 @@ impl fmt::Display for Fault {
             Self::MissingName => f.write_str("a top-level field has no partial name"),
             Self::WidgetInNoField => {
                 f.write_str("a page's widget is in no field the form's /Fields reaches")
+            }
+            Self::CalculationNoField => {
+                f.write_str("an element of the form's /CO names no field of the form")
             }
             Self::Annot(inner) => write!(f, "{inner}"),
             // Its `/DA` departures in `pdf_gfx::Fault`'s own words, as

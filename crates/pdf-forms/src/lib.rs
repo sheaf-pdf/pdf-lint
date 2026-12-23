@@ -22,6 +22,8 @@
 //!   where each widget is on them ([`Form::placed`]), adopting under
 //!   PDFium's rules those no field of `/Fields` has
 //!   ([`Widget::is_adopted`]); [`Form::read`] reads no page.
+//! - [`Form::calculation_order`] gives the fields `/CO` lists, in the order
+//!   their scripts calculate them.
 //! - A choice field's options and selection, and a button field's export
 //!   values ([`Field::options`], [`Field::selected`], [`Field::selection`]),
 //!   are found with the field and decoded when they're asked for
@@ -152,6 +154,7 @@ mod adopt;
 #[cfg(feature = "text-layout")]
 pub mod appearance;
 pub mod default_resources;
+mod entries;
 mod error;
 mod fault;
 mod field;
@@ -171,6 +174,8 @@ mod read;
 mod tests;
 #[cfg(test)]
 mod tests_buttons;
+#[cfg(test)]
+mod tests_entries;
 #[cfg(test)]
 mod tests_group;
 #[cfg(test)]

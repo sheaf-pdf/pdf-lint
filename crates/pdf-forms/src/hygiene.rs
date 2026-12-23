@@ -55,6 +55,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::ParentMismatch,
         Fault::MissingName,
         Fault::WidgetInNoField,
+        Fault::CalculationNoField,
         Fault::Annot(pdf_annots::Fault::InvalidRect),
         Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceUnreadable(lexed)),
         Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceOperand {

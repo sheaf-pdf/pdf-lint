@@ -1,0 +1,90 @@
+//! What of a form is read only when it's asked for, by a field's index: the
+//! order its fields are calculated in.
+
+use std::collections::HashMap;
+
+use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{ObjectId, Resolve};
+
+use crate::error::Error;
+use crate::fault::Fault;
+use crate::form::Form;
+use crate::read::Reader;
+
+/// Entries [`read`](Self::read) leaves alone, which a caller that reads a
+/// form for its names and values pays nothing for.
+impl<'o> Form<'o> {
+    /// The fields the form's `/CO` lists, in its order: those whose value a
+    /// script calculates, in the order they're calculated anew once another
+    /// field's value changes (ISO 32000-2, §12.7.3, Table 224). Each is its
+    /// index in [`fields`](Self::fields), a field listed twice given twice.
+    /// Nothing says whether it has such a script.
+    ///
+    /// An element names a field by its object, or by one of its widgets',
+    /// under PDFium's rules through one reference. One that names none, a
+    /// dictionary written in place among them, is left out and told as
+    /// [`Fault::CalculationNoField`]. A field that only a page's widget makes
+    /// is one of the form's where it was read with its pages
+    /// ([`read_on`](Self::read_on)) under PDFium's rules. `rules` are those
+    /// the form was read under.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Budget`] where the array's elements, a unit of work
+    /// each, or what's kept of them are past what's left of `budget`, or
+    /// [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
+    pub fn calculation_order<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        &self,
+        objects: R,
+        rules: Rules,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Vec<usize>, Error> {
+        let mut reader = Reader {
+            objects,
+            rules,
+            budget,
+            sink,
+        };
+        let Some(dict) = self.dict() else {
+            return Ok(Vec::new());
+        };
+        let Some((items, within)) = reader.array_entry(dict, self.id(), "CO")? else {
+            return Ok(Vec::new());
+        };
+        let kept = size_of::<Option<ObjectId>>()
+            + size_of::<(ObjectId, Option<usize>)>()
+            + size_of::<usize>();
+        reader.budget.charge_work(items.len() as u64)?;
+        (reader.budget).charge_memory(items.len().saturating_mul(kept))?;
+
+        // What each element names, then the field each of those is, in one
+        // pass over the form's.
+        let mut listed = Vec::with_capacity(items.len());
+        let mut named: HashMap<ObjectId, Option<usize>> = HashMap::new();
+        for item in items {
+            let id = (reader.dict_element(item, within)?).and_then(|(_, id)| id);
+            named.extend(id.map(|id| (id, None)));
+            listed.push(id);
+        }
+        for (index, field) in self.fields().iter().enumerate() {
+            let widgets = field.widgets().iter().map(|widget| widget.id());
+            for id in widgets.chain([field.id()]).flatten() {
+                if let Some(found) = named.get_mut(&id) {
+                    found.get_or_insert(index);
+                }
+            }
+        }
+
+        let mut order = Vec::with_capacity(items.len());
+        for (item, id) in items.iter().zip(listed) {
+            match id.and_then(|id| named.get(&id).copied().flatten()) {
+                Some(index) => order.push(index),
+                None => reader.say(within, item.at(), Fault::CalculationNoField),
+            }
+        }
+        Ok(order)
+    }
+}

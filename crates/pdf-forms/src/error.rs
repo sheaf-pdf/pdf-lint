@@ -20,8 +20,9 @@ pub enum Error {
     #[error("exceeded cap on {0}")]
     Limit(Cap),
     /// What the read reaches or keeps is past what's left of the caller's
-    /// budget: a unit of work each field and widget of the tree and each item
-    /// of a value, of its options or of its selected indexes, and of memory
+    /// budget: a unit of work each field and widget of the tree, each item
+    /// of a value, of its options or of its selected indexes, and each element
+    /// of the form's `/CO`, and of memory
     /// what's kept of them and what a field's font decompresses to.
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),

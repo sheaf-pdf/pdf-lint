@@ -114,6 +114,10 @@
 //!    one made and whose `/Resources /Font` binds each font it needs by
 //!    reference, one of the file where it's written there and an object put
 //!    otherwise; nothing put at a number the file holds an object at.
+//! 9. What's read of the form when it's asked for (`asked_for`), alike
+//!    under `&mut ()` and a `Vec` sink, within the budget or refused for it:
+//!    `Form::calculation_order`, each index a field's, as many as `/CO` has
+//!    elements but for those told as naming none.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 
@@ -213,6 +217,9 @@ pub const SEEDS: &[&[u8]] = &[
     // sibling left out, one listed before its parent, a nameless one that
     // gives its parent a type, and two that are each other's parent.
     b"<< /AcroForm << /Fields [2 0 R 5 0 R 4 0 R 7 0 R 9 0 R 10 0 R] >> >>\xff<< /T (a) /FT /Tx /V (up) /Kids [2 0 R 3 0 R] >>\xff<< /T (k) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (l) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (m) /Parent 1 0 R /Kids [5 0 R 6 0 R] >>\xff<< /T (n) /Parent 4 0 R >>\xff<< /Parent 4 0 R /Subtype /Widget >>\xff<< /Parent 8 0 R /FT /Ch /Ff 131072 /Subtype /Widget >>\xff<< /T (p) /V (v) >>\xff<< /T (x) /FT /Tx /Parent 10 0 R >>\xff<< /T (y) /FT /Tx /Parent 9 0 R >>\xff<< /Annots [3 0 R 2 0 R 6 0 R] >>",
+    // An order fields are calculated in: a field, a widget of one, one listed
+    // again, a reference to a reference, a dictionary in place, and a number.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R] /CO [2 0 R 3 0 R 1 0 R 4 0 R << /T (a) >> 7 2 0 R] >> >>\xff<< /T (a) /FT /Tx >>\xff<< /T (b) /FT /Tx /Kids [3 0 R] >>\xff<< /Parent 2 0 R /Subtype /Widget >>\xff1 0 R",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
@@ -410,6 +417,7 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(
             (Ok(Some(form)), _) | (_, Ok(Some(form))) => form,
             _ => continue,
         };
+        asked_for(objects, &form, rules, &within);
         buttons_and_choices(objects, &form, rules, &within);
         #[cfg(feature = "text-layout")]
         widget_buttons(objects, &form, rules, &within);
@@ -529,6 +537,27 @@ fn holds_its_places<'o, R: Resolve<'o> + Copy>(
             let here = placed.contains(&(index, widget.index()));
             assert_eq!(here, widget.is_placed());
         }
+    }
+}
+
+/// Reads what's read of a form when it's asked for, each alike whatever the
+/// sink.
+fn asked_for<'o, R: Resolve<'o> + Copy>(objects: R, form: &Form<'o>, rules: Rules, within: &Room) {
+    let quiet = form.calculation_order(objects, rules, &mut within.budget(), &mut ());
+    let mut faults: Vec<(Place, Fault)> = Vec::new();
+    let order = form.calculation_order(objects, rules, &mut within.budget(), &mut faults);
+    assert_eq!(quiet, order, "a sink changed the calculation order");
+    if let Ok(order) = &order {
+        assert!(order.iter().all(|&index| index < form.fields().len()));
+        let items = form.dict().and_then(|dict| {
+            let read = access::array_for_with(objects, dict, None, b"CO", rules, &mut ());
+            Some(read.unwrap()?.0.len())
+        });
+        let none = |(_, fault): &&(Place, Fault)| *fault == Fault::CalculationNoField;
+        let left_out = faults.iter().filter(none).count();
+        assert_eq!(order.len() + left_out, items.unwrap_or(0));
+        // A unit of work each element.
+        assert!((order.len() + left_out) as u64 <= within.bounds.work);
     }
 }
 
