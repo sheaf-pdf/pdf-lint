@@ -17,7 +17,7 @@ use crate::error::Error;
 use crate::fault::Fault;
 use crate::flags::AnnotFlags;
 use crate::phases::phase;
-use crate::replies::ReplyKind;
+use crate::replies::{ReplyKind, ReplyTarget, read_reply_target};
 use crate::resolve::Reader;
 use crate::style::{AnnotColor, Border, read_borders, read_color};
 use crate::subtypes::{AnnotSubtype, TypedAnnot, read_typed};
@@ -110,8 +110,8 @@ pub struct MarkupInfo {
     pub created: Option<Dated>,
     /// `/Popup`: indirect `ObjectId` of the associated `/Popup` annotation.
     pub popup: Option<ObjectId>,
-    /// `/IRT`: indirect `ObjectId` of the annotation this one is in reply to.
-    pub in_reply_to: Option<ObjectId>,
+    /// `/IRT`: the annotation this one is in reply to, as the entry names it.
+    pub in_reply_to: Option<ReplyTarget>,
     /// `/RT`: relationship to `in_reply_to` (`Reply` vs. `Group`).
     pub reply_kind: ReplyKind,
 }
@@ -579,7 +579,7 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         };
         let created = reader.dated_entry(dict, id, "CreationDate")?;
         let popup = dict.get(b"Popup").and_then(|o| o.as_reference());
-        let in_reply_to = dict.get(b"IRT").and_then(|o| o.as_reference());
+        let in_reply_to = read_reply_target(reader, dict, id)?;
         let reply_kind = reader
             .name_entry(dict, id, "RT")?
             .map_or(ReplyKind::Reply, |name| ReplyKind::from_name(&name));

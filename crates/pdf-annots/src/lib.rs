@@ -38,7 +38,9 @@
 //! - **Destinations, actions & reply threads ([`Dest`], [`DestTable`], [`Action`], [`resolve_threads`]):**
 //!   - Re-exports [`pdf_semantics::dest`] and [`pdf_semantics::action`] for explicit/named
 //!     destinations and bounded `/A`, `/Next`, `/AA`, and `/OpenAction` chains, and resolves
-//!     `/IRT` reply/group hierarchies with effective [`MarkedState`] and [`ReviewState`] tracking.
+//!     `/IRT` reply/group hierarchies, an `/IRT` that names its annotation by its `/NM`
+//!     ([`ReplyTarget`]) as well as by reference, with effective [`MarkedState`] and
+//!     [`ReviewState`] tracking.
 //! - **Appearance synthesis, builders & zero-I/O flattening ([`SynthesizedAp`], [`BuiltAnnot`], [`AnnotMut`], [`plan_flatten`]):**
 //!   - Deterministically synthesizes `/AP /N` (and `/Redact` `/RO`) Form XObjects over
 //!     [`pdf_gfx::Canvas`] (FreeText and plain `/Square` borders in all five `/BS` styles: solid,
@@ -228,7 +230,7 @@ pub use pdf_semantics::action::{Action, AdditionalActions, NamedAction, OpenActi
 pub use pdf_semantics::dest::{
     Dest, DestFit, DestNameKind, DestTable, ExplicitDest, PageTarget, ResolvedDest, resolve_dest,
 };
-pub use replies::{AnnotThread, MarkedState, ReplyKind, ReviewState, resolve_threads};
+pub use replies::{AnnotThread, MarkedState, ReplyKind, ReplyTarget, ReviewState, resolve_threads};
 pub use resolve::QuadPoints;
 #[doc(inline)]
 pub use style::DefaultAppearance;

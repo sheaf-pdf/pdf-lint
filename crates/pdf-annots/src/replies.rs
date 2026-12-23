@@ -2,13 +2,16 @@
 //! page's annotations (ISO 32000-2 §12.5.6.2 & §12.5.6.4 Table 174).
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
-use pdf_objects::ObjectId;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::{Dict, ObjectId, Resolve, Value};
 
 use crate::annot::{Annot, AnnotState};
+use crate::error::Error;
 use crate::fault::Fault;
 use crate::limits::REPLY_DEPTH;
+use crate::resolve::Reader;
 use crate::subtypes::TypedAnnot;
 
 /// Relationship of an `/IRT` annotation to its target (`/RT`, ISO 32000-2
@@ -34,6 +37,68 @@ impl ReplyKind {
             _ => Self::Reply,
         }
     }
+}
+
+/// What an annotation's `/IRT` says it's in reply to
+/// ([`MarkupInfo::in_reply_to`](crate::MarkupInfo::in_reply_to)).
+///
+/// ISO 32000-2 has a reference to the annotation in a PDF file, and its
+/// `/NM` in an FDF file (§12.5.6.2 Table 172). Files give either, and the
+/// annotation's dictionary written in place, each of which but the reference
+/// is told as [`Fault::WrongType`].
+///
+/// Its `Debug` implementation reports a name's byte length.
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReplyTarget {
+    /// A reference, to the object of this number: nothing is read of it.
+    Object(ObjectId),
+    /// A dictionary written in place, which is no annotation of a page: its
+    /// `/NM` is all that says which one it's a copy of.
+    Inline {
+        /// The dictionary's `/NM`, if present.
+        name: Option<String>,
+    },
+    /// The `/NM` of the annotation, as an FDF file names it.
+    Name(String),
+}
+
+impl fmt::Debug for ReplyTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Object(id) => f.debug_tuple("Object").field(id).finish(),
+            Self::Inline { name } => (f.debug_struct("Inline"))
+                .field("name_len", &name.as_ref().map(String::len))
+                .finish(),
+            Self::Name(name) => (f.debug_struct("Name"))
+                .field("name_len", &name.len())
+                .finish(),
+        }
+    }
+}
+
+/// `dict`'s `/IRT`, as it's written: a reference isn't followed.
+pub(crate) fn read_reply_target<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    dict: &'o Dict,
+    within: Option<ObjectId>,
+) -> Result<Option<ReplyTarget>, Error> {
+    let Some(raw) = dict.get(b"IRT") else {
+        return Ok(None);
+    };
+    let target = match raw.value() {
+        Value::Ref(id) => return Ok(Some(ReplyTarget::Object(*id))),
+        Value::Null => return Ok(None),
+        Value::Dict(copy) => Some(ReplyTarget::Inline {
+            name: reader.text_entry(copy, within, "NM")?,
+        }),
+        Value::String(..) => reader
+            .text_entry(dict, within, "IRT")?
+            .map(ReplyTarget::Name),
+        _ => None,
+    };
+    reader.say(within, raw.at(), Fault::WrongType { key: "IRT" });
+    Ok(target)
 }
 
 /// Effective `/StateModel (Marked)` state (ISO 32000-2 §12.5.6.4 Table 174).
@@ -109,6 +174,10 @@ pub struct AnnotThread {
 /// (§12.5.6.4) has it: a reply of another subtype that has one
 /// ([`Annot::state`]) is a reply.
 ///
+/// An `/IRT` is followed to the annotation whose object it names, and a name
+/// ([`ReplyTarget::Name`], or a dictionary's written in place) to the first of
+/// `annots` whose `/NM` it is, an empty one being nobody's.
+///
 /// Cycles, chains past [`REPLY_DEPTH`] hops, or dangling `/IRT` targets
 /// report [`Fault::InvalidReplyChain`] to `sink` and treat the affected
 /// annotation as a standalone root.
@@ -117,49 +186,49 @@ pub fn resolve_threads<S: Sink<Fault> + ?Sized>(
     sink: &mut S,
 ) -> Vec<AnnotThread> {
     let mut by_id: HashMap<ObjectId, usize> = HashMap::with_capacity(annots.len());
+    let mut by_name: HashMap<&str, usize> = HashMap::new();
     for (idx, a) in annots.iter().enumerate() {
         if let Some(id) = a.id() {
             by_id.entry(id).or_insert(idx);
         }
+        if let Some(name) = a.name().filter(|name| !name.is_empty()) {
+            by_name.entry(name).or_insert(idx);
+        }
     }
+    let target_of = |idx: usize| annots[idx].markup()?.in_reply_to.as_ref();
+    let find = |target: &ReplyTarget| match target {
+        ReplyTarget::Object(id) => by_id.get(id).copied(),
+        ReplyTarget::Inline { name } => by_name.get(name.as_deref()?).copied(),
+        ReplyTarget::Name(name) => by_name.get(name.as_str()).copied(),
+    };
 
     // Map each annotation index to `(root_index, ReplyKind)`.
     let mut root_of: Vec<usize> = (0..annots.len()).collect();
     let mut visited = HashSet::new();
     for idx in 0..annots.len() {
-        let Some(first_irt) = annots[idx].markup().and_then(|m| m.in_reply_to) else {
+        let mut next = target_of(idx);
+        if next.is_none() {
             continue;
-        };
-        visited.clear();
-        if let Some(self_id) = annots[idx].id() {
-            visited.insert(self_id);
         }
-        let mut cur_target = first_irt;
+        // The annotations on the way, by their place in `annots`: one written
+        // in the page's array itself has no number to tell it by.
+        visited.clear();
+        visited.insert(idx);
+        let mut resolved = idx;
         let mut hops = 0usize;
-        let mut resolved;
-        loop {
-            if hops >= REPLY_DEPTH || !visited.insert(cur_target) {
-                if sink.wants() {
-                    sink.fault(Place::new(annots[idx].id(), None), Fault::InvalidReplyChain);
-                }
-                resolved = idx;
-                break;
-            }
-            let Some(&parent_idx) = by_id.get(&cur_target) else {
+        while let Some(target) = next {
+            let parent =
+                find(target).filter(|&parent| hops < REPLY_DEPTH && visited.insert(parent));
+            let Some(parent) = parent else {
                 if sink.wants() {
                     sink.fault(Place::new(annots[idx].id(), None), Fault::InvalidReplyChain);
                 }
                 resolved = idx;
                 break;
             };
-            resolved = parent_idx;
-            match annots[parent_idx].markup().and_then(|m| m.in_reply_to) {
-                Some(next_irt) => {
-                    cur_target = next_irt;
-                    hops += 1;
-                }
-                None => break,
-            }
+            resolved = parent;
+            next = target_of(parent);
+            hops += 1;
         }
         root_of[idx] = resolved;
     }

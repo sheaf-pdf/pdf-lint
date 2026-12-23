@@ -155,6 +155,7 @@ fn public_types_are_send_and_sync() {
     check::<WidgetAnnot>();
     check::<TypedAnnot>();
     check::<ReplyKind>();
+    check::<crate::ReplyTarget>();
     check::<MarkedState>();
     check::<ReviewState>();
     check::<AnnotThread>();

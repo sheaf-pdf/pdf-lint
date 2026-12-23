@@ -112,6 +112,9 @@ pub const SEEDS: &[&[u8]] = &[
     // stream by reference, and whose resources it inherits from its parent,
     // by reference; one annotation is kept.
     b"<< /Annots 6 0 R /Parent 4 0 R /Contents 5 0 R >>\xff<< /Type /Catalog >>\xff<< /Subtype /Stamp /Rect [10 10 90 50] /F 4 /AP << /N 2 0 R >> >>\xff<< /Subtype /Form /BBox [0 0 80 40] >>\nstream\n0 0 1 rg 0 0 80 40 re f\xff<< /Subtype /Link /Rect [0 0 20 20] /Border [0 0 0] >>\xff<< /Type /Pages /Resources 7 0 R >>\xff<< >>\nstream\n0 g\xff[1 0 R 3 0 R]\xff<< /XObject << /Fm0 2 0 R >> >>",
+    // Replies by name, by a copy written in place, and in a loop of names; an
+    // author and a state on a link and on a square.
+    b"<< /Annots [1 0 R 2 0 R << /Subtype /Line /Rect [0 0 9 9] /L [0 0 9 9] /NM (c) /IRT (b) >> 3 0 R 4 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Square /Rect [0 0 9 9] /NM (a) /T (Ada) /StateModel (Marked) /State (Marked) >>\xff<< /Subtype /Text /Rect [0 0 9 9] /NM (b) /IRT << /Subtype /Square /NM (a) >> /State (Accepted) >>\xff<< /Subtype /Ink /Rect [0 0 9 9] /InkList [[0 0 9 9]] /NM (d) /IRT (d) >>\xff<< /Subtype /Link /Rect [0 0 9 9] /T (Ada) /State (None) >>",
 ];
 
 /// Runs annotation, destination, action, and reply-thread checks over an
