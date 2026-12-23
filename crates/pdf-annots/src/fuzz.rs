@@ -278,6 +278,28 @@ pub fn check(data: &[u8]) {
                         let (store, page) = with_page(&map, &page_dict);
                         flattened_as_planned(store, page, &plan, rules, content, added);
                     }
+                    // Marked as artifacts, the same plan with each appearance
+                    // drawn in a sequence of its own, written as it says.
+                    let artifacts = plan_flatten(
+                        &map,
+                        &page_dict,
+                        None,
+                        page_dict.get(b"Resources"),
+                        rules,
+                        FlattenOpts::for_target(target).with_artifact(true),
+                        &mut bounds.budget(),
+                    )
+                    .expect("planned without it");
+                    assert_eq!(
+                        artifacts.overlay_content.len(),
+                        plan.overlay_content.len()
+                            + plan.drawn_count * b"/Artifact BMC\nEMC\n".len()
+                    );
+                    assert_eq!(artifacts.xobject_bindings, plan.xobject_bindings);
+                    assert_eq!(artifacts.kept_annots, plan.kept_annots);
+                    let (store, page) = with_page(&map, &page_dict);
+                    let content = Balance::default();
+                    flattened_as_planned(store, page, &artifacts, rules, content, false);
                     // With redaction marks flattened too (a mark's own
                     // appearance may fail to read), nothing that was drawn
                     // or removed without them is kept back.

@@ -207,7 +207,8 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
                 .map_err(words);
             assert_eq!(annots, annots_with, "annots fault sink invariance");
             let _ = page.plan_flatten(pdf_annots::FlattenOpts::DEFAULT);
-            let _ = page.plan_flatten(pdf_annots::FlattenOpts::DEFAULT.with_redactions(true));
+            let opts = pdf_annots::FlattenOpts::DEFAULT.with_redactions(true);
+            let _ = page.plan_flatten(opts.with_artifact(true));
             #[cfg(feature = "images")]
             if let Ok(imgs) = page.images() {
                 for img in imgs.into_iter().take(4) {

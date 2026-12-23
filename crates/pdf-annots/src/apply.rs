@@ -292,7 +292,11 @@ impl FlattenPlan {
                         bound.is_some_and(|bound| bound.as_reference() != Some(*form))
                     };
                     if !self.draws.is_empty() && self.xobject_bindings.iter().any(anothers) {
-                        anew = Some(overlay(&self.draws, &Reserved::read(stored, written)));
+                        anew = Some(overlay(
+                            &self.draws,
+                            self.artifact,
+                            &Reserved::read(stored, written),
+                        ));
                     }
                     let bindings = anew.as_ref().map(|(_, bindings)| bindings);
                     for (name, form) in bindings.unwrap_or(&self.xobject_bindings) {

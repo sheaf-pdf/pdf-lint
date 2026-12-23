@@ -80,6 +80,9 @@
 //!   - Flattening keeps `/Redact` marks on the page, undrawn, unless
 //!     [`FlattenOpts::with_redactions`] asks for them: it never removes the content under a
 //!     mark, so a mark painted onto the page would only look like a redaction.
+//!   - Flattening a page of a tagged document marks what it draws as artifacts with
+//!     [`FlattenOpts::with_artifact`]; the catalog says whether a document is tagged, so its
+//!     caller does.
 //!
 //! # Quickstart
 //!

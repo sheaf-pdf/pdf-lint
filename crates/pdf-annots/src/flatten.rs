@@ -68,16 +68,30 @@ pub struct FlattenOpts {
     /// from it on purpose. Flattening is never redaction: under either
     /// setting the content beneath a mark is left in the file.
     pub include_redactions: bool,
+    /// Whether each appearance is drawn in a marked-content sequence of its
+    /// own that says it's an artifact, `/Artifact BMC` to `EMC` (`false` by
+    /// default).
+    ///
+    /// A tagged document tells its real content from its artifacts so (ISO
+    /// 32000-2 §14.8.2.2.2), and what's flattened is in no structure element,
+    /// so a caller sets this where the document's catalog has a
+    /// `/StructTreeRoot`: a page's flattening is given the page, not the
+    /// catalog. The structure tree is the caller's to change too: what in it
+    /// refers to the annotations taken off ([`FlattenPlan::removed_ids`]) is
+    /// left as it is.
+    pub artifact: bool,
 }
 
 impl FlattenOpts {
     /// Default flattening options (`Display`, `strict_state: true`,
-    /// `include_widgets: true`, `include_redactions: false`).
+    /// `include_widgets: true`, `include_redactions: false`, `artifact:
+    /// false`).
     pub const DEFAULT: Self = Self {
         target: FlattenTarget::Display,
         strict_state: true,
         include_widgets: true,
         include_redactions: false,
+        artifact: false,
     };
 
     /// Creates flattening options for `target`.
@@ -111,6 +125,14 @@ impl FlattenOpts {
         self.include_redactions = include_redactions;
         self
     }
+
+    /// Sets `artifact`: `true` marks each appearance drawn as an artifact, for
+    /// a page of a tagged document (see [`Self::artifact`]).
+    #[must_use]
+    pub const fn with_artifact(mut self, artifact: bool) -> Self {
+        self.artifact = artifact;
+        self
+    }
 }
 
 impl Default for FlattenOpts {
@@ -131,14 +153,20 @@ pub(crate) fn isolating(content: Balance) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// The overlay that draws each of `draws`, a form under a matrix, in order
-/// (`q`, `cm`, `Do`, `Q`), and each form's name in it, clear of `reserved`.
+/// (`q`, `cm`, `Do`, `Q`), each marked as an artifact where `artifact`, and
+/// each form's name in it, clear of `reserved`.
 pub(crate) fn overlay(
     draws: &[(ObjectId, Matrix)],
+    artifact: bool,
     reserved: &Reserved,
 ) -> (Vec<u8>, Vec<(Vec<u8>, ObjectId)>) {
     let mut canvas = Canvas::new();
     for &(form, matrix) in draws {
-        canvas.draw_xobject(Res::written(form), matrix);
+        let draw = |canvas: &mut Canvas| canvas.draw_xobject(Res::written(form), matrix);
+        match artifact {
+            true => canvas.with_tagged("Artifact", draw),
+            false => draw(&mut canvas),
+        }
     }
     let (content, needs) = canvas.finish(reserved);
     let mut bindings = Vec::with_capacity(needs.0.len());
@@ -295,7 +323,8 @@ fn drawn<'o, R: Resolve<'o> + Copy>(
 pub struct FlattenPlan {
     /// Content-stream bytes placing every flattened annotation's `/AP /N` Form
     /// XObject in `/Annots` order (`q <matrix> cm /<Name> Do Q` per drawn
-    /// appearance).
+    /// appearance, between `/Artifact BMC` and `EMC` with
+    /// [`FlattenOpts::artifact`]).
     ///
     /// Drawn after an existing page stream, it's isolated from that stream's
     /// graphics state by as many `q`s before the stream and `Q`s after it as
@@ -333,6 +362,8 @@ pub struct FlattenPlan {
     /// Each form `overlay_content` draws, and the matrix it's placed by, in
     /// order.
     pub(crate) draws: Vec<(ObjectId, Matrix)>,
+    /// Whether each is marked as an artifact, in an overlay made again too.
+    pub(crate) artifact: bool,
 }
 
 impl fmt::Debug for FlattenPlan {
@@ -621,7 +652,7 @@ where
     }
 
     let reserved = Reserved::read(objects, page_resources);
-    let (overlay_content, xobject_bindings) = overlay(&draws, &reserved);
+    let (overlay_content, xobject_bindings) = overlay(&draws, opts.artifact, &reserved);
 
     // The slots an annotation is at, one that didn't read among them, and the
     // first each object is at.
@@ -678,5 +709,6 @@ where
         unread,
         taken,
         draws,
+        artifact: opts.artifact,
     })
 }
