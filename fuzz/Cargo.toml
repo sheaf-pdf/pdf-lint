@@ -159,8 +159,8 @@
 # `forms` calls `pdf_forms::fuzz::check` and `pdf_forms::fuzz::over`, walking
 # `/AcroForm` field trees, button group transitions, and widget appearances;
 # `signatures` calls `pdf_signatures::fuzz::check` and
-# `pdf_signatures::fuzz::over`, a file's signatures found and read, the same
-# whatever the sink and within any budget;
+# `pdf_signatures::fuzz::over`, a file's signatures found, read and held to
+# the bytes they sign, the same whatever the sink and within any budget;
 # `raster` calls `pdf_raster::fuzz::check` and `pdf_raster::fuzz::over`,
 # rasterizing multi-object scenes (forms, images, patterns, shadings, soft
 # masks, Type 3 fonts, annotations) across viewports and pixel formats;

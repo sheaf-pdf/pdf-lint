@@ -44,7 +44,7 @@ pub(crate) fn ends(reading: &Reading<&[u8]>) -> Vec<Option<RevisionEnd>> {
 
 /// Each signature of the PDF file `file`, whose catalog is object 1, given
 /// with the file's layout as it reads.
-fn each(file: &[u8], mut given: impl FnMut(&Signature<'_>, &Layout<'_>)) {
+pub(super) fn each(file: &[u8], mut given: impl FnMut(&Signature<'_>, &Layout<'_>)) {
     let reading = Reading::open(file, &Options::DEFAULT).unwrap();
     let revisions = ends(&reading);
     let layout = Layout {

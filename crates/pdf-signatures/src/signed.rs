@@ -1,0 +1,198 @@
+//! What a signature's `/Contents` says it's over: the digest a CMS SignedData
+//! (RFC 5652) holds, or a timestamp token's (RFC 3161).
+//!
+//! It's read as BER, which real signatures take (indefinite lengths, a string
+//! in pieces), and only as far as the digest needs: a certificate for a signer
+//! with no signed attributes alone, one at a time, and revocation lists never.
+
+use cms::content_info::ContentInfo;
+use cms::signed_data::{EncapsulatedContentInfo, SignerInfo};
+use der::asn1::{ObjectIdentifier, OctetString};
+use der::{Any, AnyRef, Decode, EncodingRules, Reader as _, SliceReader, Tag, Tagged};
+
+use crate::ber;
+use crate::integrity::{Digest, Stop, Unchecked};
+
+/// id-signedData (RFC 5652, 5.1).
+const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+/// id-messageDigest (RFC 5652, 11.2).
+const MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
+/// id-ct-TSTInfo (RFC 3161, 2.4.2).
+const TST_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.1.4");
+
+/// The digests computed here by their own names (RFC 8017, appendix B.1), then
+/// by those of an RSA signature with each (appendix A.2.4), which some signers
+/// give where the digest's belongs.
+const DIGESTS: [(ObjectIdentifier, Digest); 14] = {
+    const fn named(oid: &str, digest: Digest) -> (ObjectIdentifier, Digest) {
+        (ObjectIdentifier::new_unwrap(oid), digest)
+    }
+    [
+        named("1.2.840.113549.2.5", Digest::Md5),
+        named("1.3.14.3.2.26", Digest::Sha1),
+        named("2.16.840.1.101.3.4.2.4", Digest::Sha224),
+        named("2.16.840.1.101.3.4.2.1", Digest::Sha256),
+        named("2.16.840.1.101.3.4.2.2", Digest::Sha384),
+        named("2.16.840.1.101.3.4.2.3", Digest::Sha512),
+        named("2.16.840.1.101.3.4.2.5", Digest::Sha512_224),
+        named("2.16.840.1.101.3.4.2.6", Digest::Sha512_256),
+        named("1.2.840.113549.1.1.4", Digest::Md5),
+        named("1.2.840.113549.1.1.5", Digest::Sha1),
+        named("1.2.840.113549.1.1.14", Digest::Sha224),
+        named("1.2.840.113549.1.1.11", Digest::Sha256),
+        named("1.2.840.113549.1.1.12", Digest::Sha384),
+        named("1.2.840.113549.1.1.13", Digest::Sha512),
+    ]
+};
+
+/// The digest `oid` names; [`Unchecked::Algorithm`] for one that isn't
+/// computed here.
+fn digest_named(oid: &ObjectIdentifier) -> Result<Digest, Unchecked> {
+    (DIGESTS.iter().find(|(named, _)| named == oid))
+        .map(|&(_, digest)| digest)
+        .ok_or_else(|| Unchecked::Algorithm(oid.to_string().into()))
+}
+
+/// What a signature's value says it's over.
+pub(crate) struct Claim {
+    pub(crate) digest: Digest,
+    /// The digest itself, as long as `digest`'s are.
+    pub(crate) value: Vec<u8>,
+    /// It holds content of its own, which the digest may be of.
+    pub(crate) encapsulated: bool,
+}
+
+impl Claim {
+    fn new(digest: Digest, value: &[u8]) -> Result<Self, Unchecked> {
+        if value.len() != digest.len() {
+            return Err(Unchecked::NoDigest);
+        }
+        Ok(Self {
+            digest,
+            value: value.to_vec(),
+            encapsulated: false,
+        })
+    }
+}
+
+/// A SignedData, as far as it's read.
+pub(crate) struct Signed {
+    content: EncapsulatedContentInfo,
+    signer: SignerInfo,
+}
+
+impl Signed {
+    /// The first value in `contents`, a signature's `/Contents`: the zeros a
+    /// signer that reserved room for it leaves after it are passed over.
+    pub(crate) fn read(contents: &[u8]) -> Result<Self, Stop> {
+        let whole = ContentInfo::decode(&mut reader(contents)?)?;
+        if whole.content_type != SIGNED_DATA || whole.content.tag() != Tag::Sequence {
+            return Err(Unchecked::Malformed.into());
+        }
+        let mut parts = reader(whole.content.value())?;
+        // The version, and the digests its signers use.
+        let _: (AnyRef<'_>, AnyRef<'_>) = (parts.decode()?, parts.decode()?);
+        let content = parts.decode()?;
+        // The certificates and the revocation lists.
+        while Tag::peek(&parts)?.is_context_specific() {
+            let _: AnyRef<'_> = parts.decode()?;
+        }
+        let signers: Any = parts.decode()?;
+        signers.tag().assert_eq(Tag::Set)?;
+        // One alone is read: of more, only that they're there.
+        let mut signers = reader(signers.value())?;
+        if signers.is_finished() {
+            return Err(Unchecked::Signers.into());
+        }
+        let signer = signers.decode()?;
+        if !signers.is_finished() {
+            return Err(Unchecked::Signers.into());
+        }
+        Ok(Self { content, signer })
+    }
+
+    /// The digest it says the file's bytes have.
+    pub(crate) fn claim(&self) -> Result<Claim, Stop> {
+        if self.content.econtent_type == TST_INFO {
+            let info = self.content.econtent.as_ref();
+            return imprint(info.ok_or(Unchecked::Malformed)?);
+        }
+        Ok(Claim {
+            encapsulated: self.content.econtent.is_some(),
+            ..self.message_digest()?
+        })
+    }
+
+    /// The digest its signed attributes hold.
+    fn message_digest(&self) -> Result<Claim, Stop> {
+        let Some(attributes) = &self.signer.signed_attrs else {
+            return Err(Unchecked::NoDigest.into());
+        };
+        let digest = digest_named(&self.signer.digest_alg.oid)?;
+        let mut held = attributes.iter().filter(|a| a.oid == MESSAGE_DIGEST);
+        let (Some(attribute), None) = (held.next(), held.next()) else {
+            return Err(Unchecked::NoDigest.into());
+        };
+        let [value] = attribute.values.as_slice() else {
+            return Err(Unchecked::NoDigest.into());
+        };
+        let value: OctetString = value.decode_as_encoding(EncodingRules::Ber)?;
+        Ok(Claim::new(digest, value.as_bytes())?)
+    }
+}
+
+/// `ber`, walked before anything reads it.
+fn reader(ber: &[u8]) -> Result<SliceReader<'_>, Stop> {
+    if !ber.is_empty() && !ber::is_shallow(ber) {
+        return Err(Unchecked::Malformed.into());
+    }
+    Ok(SliceReader::new_with_encoding_rules(
+        ber,
+        EncodingRules::Ber,
+    )?)
+}
+
+/// A timestamp token's messageImprint, out of the TSTInfo (RFC 3161, 2.4.2)
+/// that `content`, its content, holds.
+fn imprint(content: &Any) -> Result<Claim, Stop> {
+    let info = octets(content)?;
+    let (named, value) = reader(&info)?.sequence(|info| {
+        // The version, and the authority's policy.
+        let _: (AnyRef<'_>, AnyRef<'_>) = (info.decode()?, info.decode()?);
+        let imprint = info.sequence(digest_info)?;
+        while !info.is_finished() {
+            let _: AnyRef<'_> = info.decode()?;
+        }
+        Ok::<_, Stop>(imprint)
+    })?;
+    Ok(Claim::new(digest_named(&named)?, value.as_bytes())?)
+}
+
+/// A digest beside its algorithm: a MessageImprint, or a DigestInfo.
+fn digest_info(info: &mut SliceReader<'_>) -> der::Result<(ObjectIdentifier, OctetString)> {
+    let named = info.sequence(|algorithm| {
+        let named = algorithm.decode()?;
+        // Its parameters, which no digest's change.
+        let _: Option<AnyRef<'_>> = algorithm.decode()?;
+        Ok::<_, der::Error>(named)
+    })?;
+    Ok((named, info.decode()?))
+}
+
+/// The bytes of `content`, an OCTET STRING that holds a SEQUENCE: joined where
+/// it's in pieces, which is where it starts as an OCTET STRING itself, as the
+/// parser gives the pieces as they're written.
+fn octets(content: &Any) -> Result<Vec<u8>, Stop> {
+    content.tag().assert_eq(Tag::OctetString)?;
+    let value = content.value();
+    if value.first() != Some(&0x04) {
+        return Ok(value.to_vec());
+    }
+    let mut pieces = reader(value)?;
+    let mut joined = Vec::with_capacity(value.len());
+    while !pieces.is_finished() {
+        let piece: OctetString = pieces.decode()?;
+        joined.extend_from_slice(piece.as_bytes());
+    }
+    Ok(joined)
+}

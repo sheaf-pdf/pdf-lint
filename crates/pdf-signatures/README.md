@@ -1,8 +1,8 @@
 # pdf-signatures
 
-PDF digital signatures (ISO 32000-2, §12.8): which signatures a file has, what each one's dictionary says, what it permits after it, and how much of the file it's over, read under ISO 32000-2's rules or as PDFium reads the same objects.
+PDF digital signatures (ISO 32000-2, §12.8): which signatures a file has, what each one's dictionary says, what it permits after it, how much of the file it's over, and whether those bytes are still the ones it holds the digest of, read under ISO 32000-2's rules or as PDFium reads the same objects.
 
-**Nothing here says a signature is valid, or whom to trust.** A signature dictionary is words in a file anyone can write: this crate reads them, and names what it reads as what the file says. Whether the signed bytes still match, whose certificate signed them, and whether you trust it are questions the crate doesn't answer yet.
+**Nothing here says a signature is valid, or whom to trust.** A signature dictionary is words in a file anyone can write, the digest in its value among them: this crate reads them, and names what it reads as what the file says. Whether the signer's key signed that digest, whose certificate it is, and whether you trust it are questions the crate doesn't answer yet.
 
 It works over borrowed `pdf-objects` values and any `pdf_objects::Resolve` provider, on a form `pdf-forms` has read. It does no file I/O, uses no network, and takes no private key.
 
@@ -22,6 +22,12 @@ It works over borrowed `pdf-objects` values and any `pdf_objects::Resolve` provi
   - **`Shape::covers` answers only where the gap is exact and the end is the file's or a revision's.** A range can end with a revision and leave out anything before.
   - Where bytes come before the file's header, some files count their offsets from the header and some from the first byte. The answer says which it holds by (`Origin`), and `Signature::shape_at` asks of one.
   - The caller gives the file's bytes by range (`SignedFile`, which `[u8]` is) and where its header is and its revisions end (`Layout`). At most nine bytes are read. **Whether the bytes a range covers were changed since is another question,** and a range's shape is no answer to it.
+- **Says whether those bytes are as they were signed (`Signature::integrity`, `Integrity`):** `Intact`, they hash to the digest the signature's value holds; `Broken`, they don't; or `Unknown`, with why (`Unchecked`).
+  - **`Intact` isn't valid.** Anyone can change a file, hash it again and write the new digest in it. It leaves unasked whether the signer's key signed the digest, who signed, and whether the range covers the file: `/ByteRange [0 0 0 0]` names no byte, and can be intact. Ask `Signature::shape` beside it, at the origin that was checked (`Shape::same_bytes`).
+  - **`Broken` is never a guess.** It takes a digest that was found, of an algorithm that's computed here, over a range that's in the file. A range that runs past the file's end, a value that isn't a signature's or has two signers, content of the signature's own, or an algorithm that isn't computed (RIPEMD-160, SHA-3, GOST) is `Unknown`.
+  - The digest is a CMS signature's messageDigest attribute, or the imprint in a document timestamp's token. The value is read as BER, as signers write it.
+  - MD5 and SHA-1 are checked like the SHA-2 digests and named as weak (`Digest::is_weak`). Bytes made by a known attack to share their SHA-1 digest with others are `Unknown`, whatever they match.
+  - The digests are RustCrypto's crates', and so is the parsing of the value.
 - **Says what usage rights grant (`Signature::rights_in`, `Rights`)**, read from the revision they signed in the same way (ISO 32000-2, §12.8.2.3; deprecated in PDF 2.0).
 - **Says what a signature field asks of a signature made in it, signed or not:** its seed values (`SeedValue`, all of ISO 32000-2's Tables 237 and 238, with which are required) and what signing it would lock (`Lock::read`, `FieldLock`). `SeedValue::unread` says where something was there that doesn't read. Nothing here holds a signer to them.
 - **Gives what the signer wrote, as a claim (`Signature::claims`):** `/Name`, `/Reason`, `/Location`, `/ContactInfo` and `/M`. Nothing checks them: who signed is what the signer's certificate says, once it's checked.

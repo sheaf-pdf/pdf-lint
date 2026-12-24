@@ -4,7 +4,7 @@ use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Object};
 
 use crate::error::Error;
-use crate::file::{FileError, Layout, SignedFile};
+use crate::file::{Layout, SignedFile, read};
 use crate::signature::Signature;
 
 /// The most pairs of a `/ByteRange` that are read: a signer writes two.
@@ -246,7 +246,7 @@ impl Signature<'_> {
     }
 
     /// Its `/ByteRange`'s pairs of an offset and a length.
-    fn pairs(&self) -> Result<Vec<(u64, u64)>, Unplaced> {
+    pub(crate) fn pairs(&self) -> Result<Vec<(u64, u64)>, Unplaced> {
         let read = self.read.ok_or(Unplaced::Unreadable)?;
         let range = read.range.ok_or(Unplaced::NoRange)?;
         if read.range_twice {
@@ -377,15 +377,7 @@ fn mark_at<F: SignedFile + ?Sized>(file: &F, len: u64, at: u64) -> Result<Option
     // A mark and a line end before it, and a line end after.
     let start = at.saturating_sub(EOF_MARK.len() as u64 + 2);
     let end = at.saturating_add(2).min(len);
-    let bytes = file.read_at(start..end)?;
-    if bytes.len() as u64 != end - start {
-        let words = format!(
-            "the file gave {} bytes of the {} asked for",
-            bytes.len(),
-            end - start
-        );
-        return Err(FileError::new(words).into());
-    }
+    let bytes = read(file, start..end)?;
     let at = (at - start) as usize;
     Ok((0..=2.min(at)).find_map(|taken| {
         let (before, after) = bytes.split_at(at - taken);

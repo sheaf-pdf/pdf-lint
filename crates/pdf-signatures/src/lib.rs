@@ -1,10 +1,12 @@
 //! PDF digital signatures (ISO 32000-2, 12.8): which signatures a file has,
-//! what each one's dictionary says, what it permits after it, and how much of
-//! the file it's over.
+//! what each one's dictionary says, what it permits after it, how much of the
+//! file it's over, and whether those bytes are still the ones it holds the
+//! digest of.
 //!
 //! **Nothing here says a signature is valid, or whom to trust.** A signature
-//! dictionary is words in a file anyone can write. This crate reads them, and
-//! names what it reads as what the file says.
+//! dictionary is words in a file anyone can write, the digest in its value
+//! among them. This crate reads them, and names what it reads as what the file
+//! says.
 //!
 //! [`Signatures::read`] takes a document's catalog and its form, already read
 //! ([`pdf_forms::Form`]), and gives each [`Signature`]: the fields that are
@@ -31,6 +33,11 @@
 //!   ([`Shape::covers`]). The caller gives the bytes ([`SignedFile`]) and
 //!   where the revisions end ([`Layout`]). It says nothing of whether those
 //!   bytes were changed since.
+//! - **Whether those bytes were changed since** ([`Signature::integrity`]):
+//!   they hash to the digest the signature's value holds, they don't, or it
+//!   can't be told, and why ([`Integrity`], [`Unchecked`]). Bytes that match
+//!   are as whoever wrote that digest had them: not that the signer's key
+//!   signed it, not who that is, and not that the range covers the file.
 //! - What a signature field asks of a signature made in it, whether it's
 //!   signed or not: its seed values ([`SeedValue`]) and its `/Lock`
 //!   ([`Lock::read`]). Nothing here holds a signer to them.
@@ -99,6 +106,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+mod ber;
 mod error;
 mod fault;
 mod file;
@@ -107,6 +115,7 @@ mod file;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+mod integrity;
 mod lock;
 mod permits;
 mod read;
@@ -115,12 +124,14 @@ mod seed;
 mod shape;
 mod signature;
 mod signatures;
+mod signed;
 #[cfg(test)]
 mod tests;
 
 pub use error::Error;
 pub use fault::Fault;
 pub use file::{FileError, Layout, RevisionEnd, SignedFile};
+pub use integrity::{Checked, Digest, Integrity, Unchecked};
 pub use lock::{FieldLock, Lock, Names};
 pub use permits::{Access, Permits, Unproven};
 pub use rights::{Rights, UsageRights};

@@ -12,8 +12,9 @@ use crate::file::FileError;
 pub enum Error {
     /// What the read reaches or keeps is past what's left of the caller's
     /// budget: a unit of work each field, each entry of a dictionary looked
-    /// through, each element of an array, and each revision looked at for a
-    /// range's end, and of memory what's kept.
+    /// through, each element of an array, each revision looked at for a
+    /// range's end, each byte of a signature's value parsed, and each 64 of a
+    /// file hashed, and of memory what's kept.
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),
     /// An object didn't read for a reason that's the caller's (a password it

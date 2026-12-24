@@ -11,10 +11,13 @@ use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Unreadable, Value, Why, dict};
 use pdf_structure::read::{Options, Reading};
+use sha2::Digest as _;
 
 use crate::{Error, Fault, Signature, SignatureKind, Signatures, SubFilter};
 
 mod file;
+pub(crate) mod integrity;
+mod openssl;
 mod permits;
 mod seed;
 pub(crate) mod shape;
@@ -125,9 +128,9 @@ fn trailer() -> Dict {
     dict! { "Root" => reference(1) }
 }
 
-/// A CMS of a digest no one computed: the tests here read no value.
-fn cms(_: &[u8]) -> Vec<u8> {
-    detached_cms(&[7; 32])
+/// A CMS of the digest `signed` has, which no key signed.
+fn cms(signed: &[u8]) -> Vec<u8> {
+    detached_cms(&sha2::Sha256::digest(signed).into())
 }
 
 /// A signature dictionary with no more than what it is.

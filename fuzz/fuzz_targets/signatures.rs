@@ -1,6 +1,6 @@
-//! A file's signatures found, read and placed on arbitrary bytes
-//! (`pdf_signatures::fuzz::check`), the same whatever the sink and within
-//! small bounds or refused for them; and of the same bytes as a PDF file
+//! A file's signatures found, read, placed and held to the bytes they sign, on
+//! arbitrary bytes (`pdf_signatures::fuzz::check`), the same whatever the sink
+//! and within small bounds or refused for them; and of the same bytes as a PDF file
 //! (`pdf_signatures::fuzz::over`).
 
 #![no_main]

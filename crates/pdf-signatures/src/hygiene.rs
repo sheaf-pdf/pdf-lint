@@ -7,7 +7,8 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId, Unreadable, Why, chain, dict};
 
 use crate::{
-    Error, Fault, FileError, GapFault, Layout, Lock, SeedValue, Signatures, SubFilter, Unplaced,
+    Error, Fault, FileError, GapFault, Layout, Lock, SeedValue, Signatures, SubFilter, Unchecked,
+    Unplaced,
 };
 
 /// Panics unless `words` are one line for a person: no control or format
@@ -49,6 +50,20 @@ fn each_message_is_one_line() {
         Unplaced::NoPlace,
     ];
     said.extend(unplaced.iter().map(ToString::to_string));
+    let unchecked = [
+        Unchecked::PastEnd,
+        Unchecked::Overlaps,
+        Unchecked::Limit,
+        Unchecked::Malformed,
+        Unchecked::Signers,
+        Unchecked::NoDigest,
+        Unchecked::Algorithm("1.2.643.7.1.1.2.2".into()),
+        Unchecked::Encapsulated,
+        Unchecked::Collision,
+    ];
+    said.extend(unchecked.iter().map(ToString::to_string));
+    let within = Unchecked::Unplaced(Unplaced::NoRange).to_string();
+    assert_eq!(within, Unplaced::NoRange.to_string());
     let exhausted = Bounds::DEFAULT
         .budget()
         .charge_memory(usize::MAX)

@@ -50,6 +50,24 @@ impl SignedFile for [u8] {
     }
 }
 
+/// The bytes of `file` in `range`, held to being as many as were asked for: a
+/// caller's file that gives others, saying nothing, isn't read as if it had.
+pub(crate) fn read<F: SignedFile + ?Sized>(
+    file: &F,
+    range: Range<u64>,
+) -> Result<Cow<'_, [u8]>, FileError> {
+    let asked = range.end - range.start;
+    let bytes = file.read_at(range)?;
+    if bytes.len() as u64 != asked {
+        let words = format!(
+            "the file gave {} bytes of the {asked} asked for",
+            bytes.len()
+        );
+        return Err(FileError::new(words));
+    }
+    Ok(bytes)
+}
+
 /// Why a [`SignedFile`] didn't give the bytes asked of it, in its own words.
 ///
 /// It holds a message and not what failed, so that an [`Error`](crate::Error)

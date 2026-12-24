@@ -3,7 +3,8 @@
 //!
 //! [`check`] parses a catalog and objects 1, 2, … split on `0xFF`, reads its
 //! form and its signatures by each rules, and holds what the crate promises,
-//! the input itself the file they sign; [`over`] does the same of a PDF file
+//! the input itself the file they sign, or, where it starts as a SEQUENCE,
+//! the value of a signature of it; [`over`] does the same of a PDF file
 //! read by pdf-structure:
 //!
 //! 1. A read is the same whatever the sink, spends the same, and ends within
@@ -21,7 +22,11 @@
 //!    an exact gap is a string in the file, by one origin alone; an end is at
 //!    the mark or the revision named; what's covered is every byte up to the
 //!    end but the gap; and no byte past the file's end is asked for.
-//! 6. No `Debug` runs past what a bounded one prints, and a claim is no more
+//! 6. A signature's integrity is the same asked twice, gives back the memory it
+//!    took, and ends within the bounds or as [`Error::Budget`]; and where it's
+//!    told, every byte its range names is in the file, counted from the origin
+//!    it says.
+//! 7. No `Debug` runs past what a bounded one prints, and a claim is no more
 //!    than the budget's memory.
 
 use std::borrow::Cow;
@@ -35,11 +40,11 @@ use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::{Limits, Parser};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value, dict};
 
 use crate::{
-    Access, Covered, End, Error, Fault, FileError, Gap, Layout, Lock, Origin, Permits, RevisionEnd,
-    SeedValue, Shape, Signature, Signatures, SignedFile, Unplaced, Unproven,
+    Access, Covered, End, Error, Fault, FileError, Gap, Integrity, Layout, Lock, Origin, Permits,
+    RevisionEnd, SeedValue, Shape, Signature, Signatures, SignedFile, Unplaced, Unproven,
 };
 
 /// What each call of the body may spend.
@@ -83,6 +88,9 @@ pub const SEEDS: &[&[u8]] = &[
 /// Reads the signatures of a catalog and objects split on `0xFF`, and checks
 /// what the module's docs list.
 pub fn check(data: &[u8]) {
+    if data.first() == Some(&0x30) {
+        return value(data);
+    }
     let mut start = 0;
     let mut parts = data.split(|&b| b == 0xFF).map(|part| {
         let at = start..start + part.len();
@@ -125,6 +133,23 @@ pub fn check(data: &[u8]) {
     };
     read(&resolver, &catalog, data, &layout);
 }
+
+/// Reads `contents` as the value of a signature of a few bytes: past a
+/// `/Contents`' own syntax, which hides a value's from a change of a byte.
+fn value(contents: &[u8]) {
+    let range = [0, 5, 5, 3].map(Object::from).to_vec();
+    let signature = dict! { "ByteRange" => range, "Contents" => Object::hex(contents) };
+    let field = dict! {
+        "T" => Object::text("a"),
+        "FT" => Object::name("Sig"),
+        "V" => signature,
+    };
+    let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(field)] } };
+    read(&BTreeMap::new(), &catalog, SIGNED, &Layout::default());
+}
+
+/// What the seeds that are a signature's value sign.
+const SIGNED: &[u8] = b"%PDF-2.0";
 
 /// Where `data`'s header is and its revisions end, taken as a file: every
 /// other mark a revision's.
@@ -217,6 +242,7 @@ fn read<'o, R: Resolve<'o> + Copy>(
             claims(objects, signature, rules);
             permits(objects, signature, &signatures, rules);
             shape(signature, file, layout);
+            integrity(signature, file, layout);
         }
         // Half of what it took runs out, and as that.
         let mut half = ROOM.with_work(budget.work_used() / 2).budget();
@@ -319,8 +345,9 @@ fn permits<'o, R: Resolve<'o> + Copy>(
     }
 }
 
-/// A file that gives no byte it wasn't to be asked for.
-struct Held<'a>(&'a [u8]);
+/// A file that gives no byte it wasn't to be asked for, and no more than so
+/// many at once.
+struct Held<'a>(&'a [u8], u64);
 
 impl SignedFile for Held<'_> {
     fn len(&self) -> u64 {
@@ -329,7 +356,7 @@ impl SignedFile for Held<'_> {
 
     fn read_at(&self, range: Range<u64>) -> Result<Cow<'_, [u8]>, FileError> {
         assert!(range.start <= range.end && range.end <= self.len());
-        assert!(range.end - range.start <= 9);
+        assert!(range.end - range.start <= self.1);
         self.0.read_at(range)
     }
 }
@@ -345,7 +372,7 @@ fn line_end(bytes: &[u8]) -> usize {
 
 /// A signature's shape by itself and by each origin, and that each is so.
 fn shape(signature: &Signature<'_>, file: &[u8], layout: &Layout<'_>) {
-    let held = Held(file);
+    let held = Held(file, 9);
     let Ok(own) = signature.shape(&held, layout, &mut ROOM.budget()) else {
         assert!(layout.revisions.len() as u64 >= ROOM.work);
         return;
@@ -370,6 +397,33 @@ fn shape(signature: &Signature<'_>, file: &[u8], layout: &Layout<'_>) {
             header
         };
         assert_eq!(own, expected);
+    }
+}
+
+/// A signature's integrity, the same twice, and what it says of its range.
+fn integrity(signature: &Signature<'_>, file: &[u8], layout: &Layout<'_>) {
+    let held = Held(file, 256 << 10);
+    let read = |budget: &mut Budget| {
+        let read = signature.integrity(&held, layout, budget);
+        assert_eq!(budget.memory_used(), 0);
+        read
+    };
+    let mut budget = ROOM.budget();
+    let own = read(&mut budget);
+    assert_eq!(own, read(&mut ROOM.budget()));
+    match &own {
+        Ok(Integrity::Intact(checked) | Integrity::Broken(checked)) => {
+            let origin = signature.shape_at(checked.origin, &held, layout, &mut ROOM.budget());
+            let shape = origin.expect("few revisions");
+            assert!(shape.same_bytes(checked));
+            assert!(!matches!(shape.end, End::PastEnd | End::Unknown(_)));
+            // A unit less is less than it takes.
+            let work = budget.work_used();
+            let short = read(&mut ROOM.with_work(work - 1).budget());
+            assert!(matches!(short, Err(Error::Budget(_))), "{short:?}");
+        }
+        Ok(Integrity::Unknown(why)) => assert!(why.to_string().len() < 200),
+        Err(error) => assert!(matches!(error, Error::Budget(_)), "{error}"),
     }
 }
 
@@ -505,8 +559,6 @@ fn locks(permits: &Permits) {
 mod tests {
     use pdf_structure::read::{Options, Reading};
 
-    use pdf_objects::dict;
-
     use super::*;
     use crate::GapFault;
 
@@ -515,6 +567,9 @@ mod tests {
     fn the_seeds_keep_every_promise() {
         for seed in SEEDS {
             check(seed);
+        }
+        for value in crate::tests::integrity::values(SIGNED) {
+            check(&value);
         }
         for file in crate::tests::files() {
             check(&file);
@@ -575,9 +630,11 @@ mod tests {
     #[test]
     fn mutated_seeds_keep_every_promise() {
         let mut state = 0x2545_F491_4F6C_DD1D_u64;
-        for seed in SEEDS.iter().filter(|seed| !seed.is_empty()) {
+        let values = crate::tests::integrity::values(SIGNED);
+        let seeds = SEEDS.iter().map(|seed| seed.to_vec()).chain(values);
+        for seed in seeds.filter(|seed| !seed.is_empty()) {
             for _ in 0..400 {
-                let mut input = seed.to_vec();
+                let mut input = seed.clone();
                 for _ in 0..3 {
                     state ^= state << 13;
                     state ^= state >> 7;
@@ -602,6 +659,9 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         for (i, seed) in SEEDS.iter().enumerate() {
             std::fs::write(dir.join(format!("seed-{i}")), seed).unwrap();
+        }
+        for (i, value) in crate::tests::integrity::values(SIGNED).iter().enumerate() {
+            std::fs::write(dir.join(format!("seed-value-{i}")), value).unwrap();
         }
         for (i, file) in crate::tests::files().iter().enumerate() {
             std::fs::write(dir.join(format!("seed-file-{i}")), file).unwrap();
