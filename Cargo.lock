@@ -1270,6 +1270,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-signatures"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "pdf-fixtures",
+ "pdf-forms",
+ "pdf-objects",
+ "pdf-structure",
+ "thiserror",
+]
+
+[[package]]
 name = "pdf-structure"
 version = "0.1.0-alpha.1"
 dependencies = [

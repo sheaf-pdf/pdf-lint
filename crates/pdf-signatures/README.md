@@ -1,0 +1,81 @@
+# pdf-signatures
+
+PDF digital signatures (ISO 32000-2, §12.8): which signatures a file has, and what each one's dictionary says, read under ISO 32000-2's rules or as PDFium reads the same objects.
+
+**Nothing here says a signature is valid, or whom to trust.** A signature dictionary is words in a file anyone can write: this crate reads them, and names what it reads as what the file says. Whether the signed bytes still match, whose certificate signed them, and whether you trust it are questions the crate doesn't answer yet.
+
+It works over borrowed `pdf-objects` values and any `pdf_objects::Resolve` provider, on a form `pdf-forms` has read. It does no file I/O, uses no network, and takes no private key.
+
+## What It Does
+
+- **Finds a file's signatures (`Signatures::read`):** the form's signature fields that have a value, their own or inherited, in the order of its fields; then a certification `/Perms /DocMDP` names and no field holds; and usage rights (`/Perms /UR3`, or the older `/UR`) apart from them (`Signatures::usage_rights`).
+  - **A signature that doesn't read is one still.** A field whose `/V` is there and damaged, in a loop of references, or no dictionary is listed with none (`Signature::dict`), whatever value it would inherit, and told (`Fault::UnreadableSignature`). `null`, and a reference to no object, is no value.
+  - **None found isn't told as none where the file says otherwise.** `Signatures::missing` says where the form's `/SigFlags` says it has a signature field and it has none, or its `/AcroForm` is there and doesn't read; and a file that takes a password is `Error::Unreadable`.
+  - A field on a page and in no `/Fields` is found where the form was read with its pages (`pdf_forms::Form::read_on`) under `Rules::Pdfium`, which makes it the form's. Under `Rules::Iso` it's no field of the form: that read tells it, and `missing` says so where `/SigFlags` does.
+- **Says what a signature is:** its field and its object's number, whether it's a signature or a document timestamp (`SignatureKind`), how its value is encoded (`SubFilter`), and whether this revision has it as a certification (`Signature::certifies`).
+- **Gives what the signer wrote, as a claim (`Signature::claims`):** `/Name`, `/Reason`, `/Location`, `/ContactInfo` and `/M`. Nothing checks them: who signed is what the signer's certificate says, once it's checked.
+- **Tells what departs from the standard (`Fault`)** to a `pdf_objects::fault::Sink`, a value of a signature dictionary written as a reference among it (ISO 32000-2, §12.8.1 wants each direct, as an update can put another object at that number and leave the signed bytes as they were). `&mut ()` collects none and reads the same.
+
+Every read ends within the caller's `pdf_objects::limits::Budget`, a dictionary many fields hold read once and a value many inherit climbed to once; no input makes one panic.
+
+## Example
+
+```rust
+use std::collections::BTreeMap;
+
+use pdf_signatures::pdf_forms::Form;
+use pdf_signatures::pdf_objects::limits::Budget;
+use pdf_signatures::pdf_objects::pdf_tokenizer::Rules;
+use pdf_signatures::pdf_objects::{Object, ObjectId, dict};
+use pdf_signatures::{Signatures, SubFilter};
+
+let (field, signature) = (ObjectId::new(2, 0), ObjectId::new(3, 0));
+let mut objects = BTreeMap::new();
+objects.insert(
+    field,
+    Object::from(dict! {
+        "T" => Object::text("approval"),
+        "FT" => Object::name("Sig"),
+        "V" => signature,
+    }),
+);
+objects.insert(
+    signature,
+    Object::from(dict! {
+        "Type" => Object::name("Sig"),
+        "SubFilter" => Object::name("adbe.pkcs7.detached"),
+        "Reason" => Object::text("I approve"),
+    }),
+);
+let catalog = dict! {
+    "AcroForm" => dict! { "Fields" => vec![Object::from(field)], "SigFlags" => 3 },
+};
+
+// What the reads may spend: the defaults of `pdf_objects::limits::Bounds`.
+let mut budget = Budget::default();
+let rules = Rules::Iso;
+let form = Form::read(&objects, &catalog, rules, &mut budget).unwrap();
+let signatures =
+    Signatures::read(&objects, &catalog, form.as_ref(), rules, &mut budget, &mut ()).unwrap();
+
+let [approval] = signatures.signed() else { panic!("one field is signed") };
+assert_eq!(approval.id(), Some(signature));
+assert_eq!(approval.sub_filter(), Some(SubFilter::Pkcs7Detached));
+assert!(!approval.certifies());
+
+// The signer's own words, which nothing has checked.
+let claims = approval.claims(&objects, rules, &mut budget, &mut ()).unwrap();
+assert_eq!(claims.reason.as_deref(), Some("I approve"));
+```
+
+## Reading as PDFium Does
+
+Under `Rules::Pdfium` each entry is read as PDFium's getters read it as of chromium/8152 (`pdf_objects::access`), and a field's value as `pdf-forms` holds it: a `null` stops the inheritance, and a `/V` that's a reference to a reference is a signature that doesn't read, as the form gives it no value. What a signature is stays the same under both.
+
+## Minimum supported Rust version
+
+Rust 1.92.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/sheaf-pdf/pdf-lint/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/sheaf-pdf/pdf-lint/blob/main/LICENSE-MIT) at your option.

@@ -70,6 +70,7 @@ pdf-gfx,pdf-forms	--no-default-features --features embed,text-layout	clippy,doc
 pdf-fonts	--features predefined-cmaps,tracing,embed	clippy,test,msrv
 pdf-gfx,pdf-annots,pdf-forms	--features predefined-cmaps,tracing	clippy,test-tracing,msrv
 pdf-gfx,pdf-forms	--features embed	msrv
+pdf-signatures	-	clippy,test,doctest,doc,msrv
 pdf-raster	-	clippy,doc,msrv
 pdf-raster	--no-default-features	clippy,test,doc,msrv
 pdf-raster	--no-default-features --features programs	clippy

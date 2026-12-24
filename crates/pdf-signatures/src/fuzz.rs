@@ -1,0 +1,267 @@
+//! Fuzz body and seeds for the `signatures` target, compiled for tests and
+//! under `--cfg fuzzing`.
+//!
+//! [`check`] parses a catalog and objects 1, 2, … split on `0xFF`, reads its
+//! form and its signatures by each rules, and holds what the crate promises;
+//! [`over`] does the same of a PDF file read by pdf-structure:
+//!
+//! 1. A read is the same whatever the sink, spends the same, and ends within
+//!    the bounds, small ones, or as [`Error::Budget`].
+//! 2. A signature at a field is one of the form's signature fields, at the
+//!    fields' order, and one that doesn't read is told; none is missing where
+//!    one was found; and one held by no field certifies.
+//! 3. No `Debug` runs past what a bounded one prints, and a claim is no more
+//!    than the budget's memory.
+
+use std::collections::BTreeMap;
+
+use pdf_forms::pdf_objects;
+use pdf_forms::{FieldType, Form};
+use pdf_objects::access;
+use pdf_objects::fault::Place;
+use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::parse::{Limits, Parser};
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value};
+
+use crate::{Error, Fault, Signature, Signatures};
+
+/// What each call of the body may spend.
+const ROOM: Bounds = Bounds::DEFAULT
+    .with_stream_bytes(1 << 16)
+    .with_memory(1 << 20)
+    .with_work(1 << 16);
+
+/// Built-in seed inputs: a catalog, then objects 1, 2, … split on `0xFF`.
+/// Whole files are written beside them by a test (`the_seeds_are_written`).
+pub const SEEDS: &[&[u8]] = &[
+    b"",
+    // A signature of each part, a certification by its reference and by
+    // `/Perms`, and usage rights.
+    b"<< /AcroForm << /Fields [1 0 R] /SigFlags 3 >> /Perms << /DocMDP 2 0 R /UR3 3 0 R >> >>\xff<< /T (sig) /FT /Sig /V 2 0 R >>\xff<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <3000> /Name (Ada) /Reason (I approve) /Location (Trenton) /ContactInfo (ada@example.com) /M (D:20261224120000Z) /Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P 2 /V /1.2 >> >>] >>\xff<< /Type /Sig /ByteRange [0 1 2 3] /Contents <30> /Reference [<< /TransformMethod /UR3 /TransformParams << /V /2.2 /Form [/FillIn] >> >>] >>",
+    // A value inherited, one two fields share, one damaged, one no
+    // dictionary, one a reference to nothing, and one to `null`.
+    b"<< /AcroForm << /Fields [1 0 R 3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] >> >>\xff<< /T (top) /V 8 0 R /Kids [2 0 R] >>\xff<< /T (kid) /Parent 1 0 R /FT /Sig >>\xff<< /T (a) /FT /Sig /V 8 0 R >>\xff<< /T (b) /FT /Sig /V 9 0 R >>\xff<< /T (c) /FT /Sig /V 7 >>\xff<< /T (d) /FT /Sig /V 20 0 R >>\xff<< /T (e) /FT /Sig /V 10 0 R >>\xff<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 >>\xff<< /Broken\xffnull",
+    // A flag with nothing to show for it; a certification no field holds.
+    b"<< /AcroForm << /Fields [] /SigFlags 1 >> >>",
+    b"<< /Perms << /DocMDP 1 0 R >> /AcroForm 2 0 R >>\xff<< /SubFilter /adbe.x509.rsa_sha1 /Reference 3 0 R >>\xff3 0 R\xff2 0 R",
+];
+
+/// Reads the signatures of a catalog and objects split on `0xFF`, and checks
+/// what the module's docs list.
+pub fn check(data: &[u8]) {
+    let mut parts = data.split(|&b| b == 0xFF);
+    let mut limits = Limits::DEFAULT;
+    limits.nesting = 16;
+    limits.values = 512;
+    let parse = |bytes: &[u8]| {
+        Parser::at(bytes, 0)
+            .rules(Rules::Pdfium)
+            .limits(limits)
+            .value(&mut ())
+            .ok()
+    };
+    let Some(Value::Dict(catalog)) = parts.next().and_then(parse).map(Object::into_value) else {
+        return;
+    };
+    let mut objects = BTreeMap::new();
+    let mut damaged = Vec::new();
+    for (index, chunk) in parts.take(24).enumerate() {
+        let id = ObjectId::new(index as u32 + 1, 0);
+        match parse(chunk) {
+            Some(object) => {
+                objects.insert(id, object);
+            }
+            None => damaged.push(id),
+        }
+    }
+    let resolver = Damaged {
+        objects: &objects,
+        damaged: &damaged,
+    };
+    read(&resolver, &catalog);
+}
+
+/// Reads the signatures of the file whose trailer is `trailer`, and checks
+/// what the module's docs list.
+pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
+    let root = access::dict_for_with(objects, trailer, None, b"Root", Rules::Iso, &mut ());
+    if let Ok(Some((catalog, _))) = root {
+        read(objects, catalog);
+    }
+}
+
+/// Objects, and those that don't parse, which are damaged and not absent.
+struct Damaged<'a> {
+    objects: &'a BTreeMap<ObjectId, Object>,
+    damaged: &'a [ObjectId],
+}
+
+impl<'a> Resolve<'a> for &Damaged<'a> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        if self.damaged.contains(&id) {
+            let why = pdf_objects::Why::Damaged;
+            return Err(Unreadable::new(id, why, format!("{id} R doesn't parse")));
+        }
+        Ok(self.objects.get(&id))
+    }
+}
+
+fn read<'o, R: Resolve<'o> + Copy>(objects: R, catalog: &'o Dict) {
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        let Ok(form) = Form::read(objects, catalog, rules, &mut ROOM.budget()) else {
+            continue;
+        };
+        let mut told: Vec<(Place, Fault)> = Vec::new();
+        let mut budget = ROOM.budget();
+        let read = Signatures::read(
+            objects,
+            catalog,
+            form.as_ref(),
+            rules,
+            &mut budget,
+            &mut told,
+        );
+        let mut quiet = ROOM.budget();
+        let again = Signatures::read(objects, catalog, form.as_ref(), rules, &mut quiet, &mut ());
+        assert_eq!(budget.work_used(), quiet.work_used());
+        assert_eq!(budget.memory_used(), quiet.memory_used());
+        let signatures = match (read, again) {
+            (Ok(read), Ok(again)) => {
+                assert_eq!(
+                    format!("{:?}", read.signed()),
+                    format!("{:?}", again.signed())
+                );
+                assert_eq!(format!("{read:?}"), format!("{again:?}"));
+                read
+            }
+            (read, again) => {
+                assert_eq!(read.unwrap_err(), again.unwrap_err());
+                continue;
+            }
+        };
+        listed(&signatures, form.as_ref(), &told);
+        for signature in signatures.signed().iter().chain(signatures.usage_rights()) {
+            assert!(format!("{signature:?}").len() < 1 << 10);
+            claims(objects, signature, rules);
+        }
+        // Half of what it took runs out, and as that.
+        let mut half = ROOM.with_work(budget.work_used() / 2).budget();
+        let short = Signatures::read(objects, catalog, form.as_ref(), rules, &mut half, &mut ());
+        if budget.work_used() > 1 {
+            assert!(matches!(short, Err(Error::Budget(_))), "{short:?}");
+        }
+    }
+}
+
+/// Where each signature is, and that one that doesn't read is told.
+fn listed(signatures: &Signatures<'_>, form: Option<&Form<'_>>, told: &[(Place, Fault)]) {
+    let signed = signatures.signed();
+    assert!(!signatures.missing() || signed.is_empty());
+    let tells = |fault: &Fault| told.iter().any(|(_, said)| said == fault);
+    assert_eq!(signatures.missing(), tells(&Fault::MissingSignatures));
+    let fields: Vec<usize> = signed.iter().filter_map(Signature::field).collect();
+    assert!(fields.is_sorted_by(|a, b| a < b), "{fields:?}");
+    for (at, signature) in signed.iter().enumerate() {
+        match (signature.field(), form) {
+            (Some(index), Some(form)) => {
+                let field = &form.fields()[index];
+                assert_eq!(field.field_type(), Some(FieldType::Signature));
+                assert_eq!(field.id(), signature.field_id());
+            }
+            (Some(_), None) => panic!("a field of no form"),
+            (None, _) => {
+                assert!(signature.certifies());
+                assert_eq!(at, signed.len() - 1);
+            }
+        }
+        if signature.dict().is_none() {
+            assert!(tells(&Fault::UnreadableSignature));
+            assert_eq!(signature.sub_filter(), None);
+        }
+    }
+}
+
+/// What a signature claims, the same whatever the sink, within the memory
+/// charged for it.
+fn claims<'o, R: Resolve<'o> + Copy>(objects: R, signature: &Signature<'o>, rules: Rules) {
+    let read = |budget: &mut Budget, told: &mut Vec<(Place, Fault)>| {
+        signature.claims(objects, rules, budget, told)
+    };
+    let mut budget = ROOM.budget();
+    let claims = read(&mut budget, &mut Vec::new());
+    assert_eq!(
+        claims,
+        signature.claims(objects, rules, &mut ROOM.budget(), &mut ())
+    );
+    if let Ok(claims) = claims {
+        let texts = [
+            &claims.name,
+            &claims.reason,
+            &claims.location,
+            &claims.contact,
+            &claims.date,
+        ];
+        let bytes: usize = texts.into_iter().flatten().map(String::len).sum();
+        assert_eq!(bytes, budget.memory_used());
+        assert!(format!("{claims:?}").len() < 1 << 12);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_structure::read::{Options, Reading};
+
+    use super::*;
+
+    /// The seeds, and the whole files the crate's tests read.
+    #[test]
+    fn the_seeds_keep_every_promise() {
+        for seed in SEEDS {
+            check(seed);
+        }
+        for file in crate::tests::files() {
+            check(&file);
+            let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
+            over(&reading, reading.trailer().dict());
+        }
+    }
+
+    /// Each seed with its bytes changed, one place at a time, by a fixed
+    /// walk.
+    #[test]
+    fn mutated_seeds_keep_every_promise() {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        for seed in SEEDS.iter().filter(|seed| !seed.is_empty()) {
+            for _ in 0..400 {
+                let mut input = seed.to_vec();
+                for _ in 0..3 {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let at = state as usize % input.len();
+                    let from = (state >> 20) as usize % input.len();
+                    input[at] = input[from];
+                }
+                check(&input);
+            }
+        }
+    }
+
+    /// `PDF_SIGNATURES_FUZZ_SEEDS` names a folder: writes the seed inputs
+    /// there for `just fuzz signatures` to begin from.
+    #[test]
+    #[ignore = "needs PDF_SIGNATURES_FUZZ_SEEDS, a folder to write the seeds to"]
+    fn the_seeds_are_written() {
+        let dir = std::env::var_os("PDF_SIGNATURES_FUZZ_SEEDS")
+            .expect("PDF_SIGNATURES_FUZZ_SEEDS names a folder");
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        for (i, seed) in SEEDS.iter().enumerate() {
+            std::fs::write(dir.join(format!("seed-{i}")), seed).unwrap();
+        }
+        for (i, file) in crate::tests::files().iter().enumerate() {
+            std::fs::write(dir.join(format!("seed-file-{i}")), file).unwrap();
+        }
+    }
+}

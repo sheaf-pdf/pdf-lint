@@ -1,0 +1,103 @@
+//! PDF digital signatures (ISO 32000-2, 12.8): which signatures a file has,
+//! and what each one's dictionary says.
+//!
+//! **Nothing here says a signature is valid, or whom to trust.** A signature
+//! dictionary is words in a file anyone can write. This crate reads them, and
+//! names what it reads as what the file says.
+//!
+//! [`Signatures::read`] takes a document's catalog and its form, already read
+//! ([`pdf_forms::Form`]), and gives each [`Signature`]: the fields that are
+//! signed, and a certification no field holds. It works over any
+//! [`pdf_objects::Resolve`] provider, does no file I/O, and never asks the
+//! network for anything.
+//!
+//! - **A signature that doesn't read is one still.** A field whose value is
+//!   there and damaged, or no dictionary, is listed with no dictionary
+//!   ([`Signature::dict`]) and told.
+//! - **None found isn't told as none** where the file says otherwise: a file
+//!   that takes a password is an error, and [`Signatures::missing`] says where
+//!   the form has signature fields by its flags and none by its tree.
+//! - **What a signer wrote is a claim** ([`Signature::claims`]): a name, a
+//!   reason, a date, none of them checked.
+//! - Objects are read under ISO 32000-2's rules or as PDFium reads them
+//!   (`Rules`), as the form was. Every read ends within the caller's
+//!   `pdf_objects::limits::Budget`. Recoverable departures go to a
+//!   [`pdf_objects::fault::Sink`] as [`Fault`]s; `&mut ()` collects none and
+//!   reads the same.
+//! - `Debug` output is bounded: a dictionary prints as its count of entries,
+//!   and a text as its first 64 bytes, escaped. A fault's message is one line
+//!   and quotes nothing of the file.
+//!
+//! # Example
+//!
+//! ```
+//! use std::collections::BTreeMap;
+//!
+//! use pdf_signatures::pdf_forms::Form;
+//! use pdf_signatures::pdf_objects::limits::Budget;
+//! use pdf_signatures::pdf_objects::pdf_tokenizer::Rules;
+//! use pdf_signatures::pdf_objects::{Object, ObjectId, dict};
+//! use pdf_signatures::{Signatures, SubFilter};
+//!
+//! let (field, signature) = (ObjectId::new(2, 0), ObjectId::new(3, 0));
+//! let mut objects = BTreeMap::new();
+//! objects.insert(
+//!     field,
+//!     Object::from(dict! {
+//!         "T" => Object::text("approval"),
+//!         "FT" => Object::name("Sig"),
+//!         "V" => signature,
+//!     }),
+//! );
+//! objects.insert(
+//!     signature,
+//!     Object::from(dict! {
+//!         "Type" => Object::name("Sig"),
+//!         "SubFilter" => Object::name("adbe.pkcs7.detached"),
+//!         "Reason" => Object::text("I approve"),
+//!     }),
+//! );
+//! let catalog = dict! {
+//!     "AcroForm" => dict! { "Fields" => vec![Object::from(field)], "SigFlags" => 3 },
+//! };
+//!
+//! // What the reads may spend: the defaults of `pdf_objects::limits::Bounds`.
+//! let mut budget = Budget::default();
+//! let rules = Rules::Iso;
+//! let form = Form::read(&objects, &catalog, rules, &mut budget).unwrap();
+//! let signatures =
+//!     Signatures::read(&objects, &catalog, form.as_ref(), rules, &mut budget, &mut ()).unwrap();
+//!
+//! let [approval] = signatures.signed() else { panic!("one field is signed") };
+//! assert_eq!(approval.id(), Some(signature));
+//! assert_eq!(approval.sub_filter(), Some(SubFilter::Pkcs7Detached));
+//! assert!(!approval.certifies());
+//!
+//! // The signer's own words, which nothing has checked.
+//! let claims = approval.claims(&objects, rules, &mut budget, &mut ()).unwrap();
+//! assert_eq!(claims.reason.as_deref(), Some("I approve"));
+//! ```
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
+mod error;
+mod fault;
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
+mod read;
+mod signature;
+mod signatures;
+#[cfg(test)]
+mod tests;
+
+pub use error::Error;
+pub use fault::Fault;
+pub use signature::{Claims, Signature, SignatureKind, SubFilter};
+pub use signatures::Signatures;
+
+pub use {pdf_forms, pdf_objects};

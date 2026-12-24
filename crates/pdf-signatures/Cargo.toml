@@ -1,0 +1,32 @@
+[package]
+name = "pdf-signatures"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/sheaf-pdf/pdf-lint"
+documentation = "https://docs.rs/pdf-signatures"
+description = "PDF digital signatures: which a file has and what each says of itself, read and never taken for valid"
+keywords = ["pdf", "signature", "docmdp", "pades", "iso-32000"]
+categories = ["parser-implementations"]
+# Only what users need, so local tooling files can't end up in the package.
+include = ["/src", "/README.md", "/CHANGELOG.md"]
+
+[dependencies]
+# The form's fields alone, not their appearances.
+pdf-forms = { workspace = true, default-features = false }
+pdf-objects.workspace = true
+thiserror = "2"
+
+[lib]
+bench = false
+
+[dev-dependencies]
+# Path-only dev-dependencies omitted from the published package manifest so
+# `pdf-signatures` packages cleanly over its zero-I/O library dependencies
+# alone.
+pdf-fixtures = { path = "../pdf-fixtures" }
+pdf-structure = { path = "../pdf-structure" }
+
+[lints]
+workspace = true
