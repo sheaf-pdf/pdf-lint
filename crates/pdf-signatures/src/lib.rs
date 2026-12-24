@@ -127,6 +127,7 @@ mod signatures;
 mod signed;
 #[cfg(test)]
 mod tests;
+mod value;
 
 pub use error::Error;
 pub use fault::Fault;

@@ -6,9 +6,10 @@ use std::cell::RefCell;
 
 use pdf_fixtures::signed::der;
 use pdf_objects::limits::{BudgetExhausted, WORK_BYTES};
+use rsa::{BoxedUint, PublicKey};
 use sha2::{Sha256, Sha512};
 
-use super::openssl::{DATA, DETACHED, TOKEN};
+use super::openssl::{DATA, DETACHED, MODULUS, NO_ATTRIBUTES, PRIVATE, STREAMED, TOKEN};
 use super::*;
 use crate::ber::Header;
 use crate::{
@@ -30,6 +31,9 @@ const SHA512: &str = "2.16.840.1.101.3.4.2.3";
 /// Of 32 bytes, as SHA-256 is, and not computed here.
 const GOST: &str = "1.2.643.7.1.1.2.2";
 const RSA: &str = "1.2.840.113549.1.1.1";
+const RSA_PSS: &str = "1.2.840.113549.1.1.10";
+const ECDSA_SHA256: &str = "1.2.840.10045.4.3.2";
+const EC_KEY: &str = "1.2.840.10045.2.1";
 
 pub(super) fn hex(digits: &str) -> Vec<u8> {
     let nibble = |b: u8| char::from(b).to_digit(16).expect("hexadecimal") as u8;
@@ -82,6 +86,13 @@ struct Cms {
     /// attributes.
     digests: Option<Vec<Vec<Vec<u8>>>>,
     signers: usize,
+    /// How the signer names its certificate.
+    signer: Vec<u8>,
+    /// The certificates, one after another.
+    certificates: Vec<u8>,
+    /// The signature's algorithm, and its value.
+    signed_by: &'static str,
+    signature: Vec<u8>,
 }
 
 impl Cms {
@@ -93,6 +104,10 @@ impl Cms {
             digest,
             digests: Some(vec![vec![der(OCTETS, value)]]),
             signers: 1,
+            signer: seq(&[seq(&[]), der(0x02, &[1])]),
+            certificates: seq(&[]),
+            signed_by: RSA,
+            signature: vec![0; 64],
         }
     }
 
@@ -106,6 +121,17 @@ impl Cms {
         }
     }
 
+    /// A signature of no signed attributes, whose value is `signature` by the
+    /// key of `certificate`.
+    fn valued(signature: Vec<u8>, certificate: Vec<u8>) -> Self {
+        Self {
+            digests: None,
+            certificates: certificate,
+            signature,
+            ..Self::new(SHA256, &[])
+        }
+    }
+
     fn der(&self) -> Vec<u8> {
         let attributes = self.digests.as_ref().map(|digests| {
             let one =
@@ -114,11 +140,11 @@ impl Cms {
         });
         let signer = seq(&[
             der(0x02, &[1]),
-            seq(&[seq(&[]), der(0x02, &[1])]),
+            self.signer.clone(),
             algorithm(self.digest),
             attributes.unwrap_or_default(),
-            algorithm(RSA),
-            der(OCTETS, &[0; 64]),
+            algorithm(self.signed_by),
+            der(OCTETS, &self.signature),
         ]);
         let content = self.content.as_ref();
         let content = content.map(|content| der(0xA0, &der(OCTETS, content)));
@@ -126,13 +152,64 @@ impl Cms {
             der(0x02, &[1]),
             der(SET, &algorithm(self.digest)),
             seq(&[oid(self.content_type), content.unwrap_or_default()]),
-            // Certificates and a revocation list, which nothing here reads.
-            der(0xA0, &seq(&[])),
+            // Certificates, and a revocation list, which nothing reads.
+            der(0xA0, &self.certificates),
             der(0xA1, &seq(&[])),
             der(SET, &signer.repeat(self.signers)),
         ]);
         seq(&[oid("1.2.840.113549.1.7.2"), der(0xA0, &signed)])
     }
+}
+
+/// A positive INTEGER's DER.
+fn integer(bytes: &[u8]) -> Vec<u8> {
+    der(
+        0x02,
+        &[&[0], bytes].concat()[usize::from(bytes[0] < 0x80)..],
+    )
+}
+
+/// A certificate of the key `modulus` and `exponent`, by the algorithm `key`,
+/// with the issuer and the serial number [`Cms::new`]'s signer has. Nothing
+/// signed it.
+fn certificate(key: &str, modulus: &[u8], exponent: &[u8]) -> Vec<u8> {
+    let key_bits = seq(&[integer(modulus), integer(exponent)]);
+    let time = der(0x17, b"261224120000Z");
+    let held = seq(&[
+        der(0xA0, &der(0x02, &[2])),
+        der(0x02, &[1]),
+        algorithm(SHA256),
+        seq(&[]),
+        seq(&[time.clone(), time]),
+        seq(&[]),
+        seq(&[algorithm(key), der(0x03, &[&[0][..], &key_bits].concat())]),
+    ]);
+    seq(&[held, algorithm(SHA256), der(0x03, &[0; 9])])
+}
+
+/// The test key's certificate.
+fn own_certificate() -> Vec<u8> {
+    certificate(RSA, &hex(MODULUS), &[1, 0, 1])
+}
+
+/// `block`, as many bytes as the test key's modulus, to the power of the test
+/// key's private exponent.
+fn raised(block: &[u8]) -> Vec<u8> {
+    let number = |bytes: &[u8]| BoxedUint::from_be_slice(bytes, 1024).unwrap();
+    let key = PublicKey::new_unchecked(number(&hex(MODULUS)), number(&hex(PRIVATE)));
+    let raised = rsa::hazmat::rsa_encrypt(&key, &number(block)).unwrap();
+    raised.to_be_bytes().to_vec()
+}
+
+/// The test key's signature of `info`, a DigestInfo.
+fn value(info: &[u8]) -> Vec<u8> {
+    let padding = vec![0xFF; 128 - 3 - info.len()];
+    raised(&[&[0, 1][..], &padding, &[0], info].concat())
+}
+
+/// A DigestInfo of `digest`, by `named`.
+fn info(named: &str, digest: &[u8]) -> Vec<u8> {
+    seq(&[algorithm(named), der(OCTETS, digest)])
 }
 
 /// A TSTInfo whose messageImprint is `value`, by `digest`.
@@ -184,6 +261,7 @@ pub(crate) fn values(signed: &[u8]) -> Vec<Vec<u8>> {
         ..Cms::new(SHA256, &sha256(&sha256(signed)))
     };
     vec![
+        Cms::valued(value(&info(SHA256, &sha256(signed))), own_certificate()).der(),
         detached(signed),
         indefinite(&detached(signed)),
         indefinite(&token),
@@ -363,14 +441,28 @@ fn each_digest_is_computed() {
             let broken = Integrity::Broken(checked(digest));
             assert_eq!(of(&Cms::new(name, &other).der()), broken, "{name}");
         }
+        // Signed with no attributes, by its own name: rsa's writing of it.
+        let signed = |digest| self::value(&info(names[0], digest));
+        let valued = |digest| Cms::valued(signed(digest), own_certificate()).der();
+        assert_eq!(of(&valued(&value)), Integrity::Intact(checked(digest)));
+        let mut other = value.clone();
+        other[0] ^= 1;
+        assert_eq!(of(&valued(&other)), Integrity::Broken(checked(digest)));
         assert_eq!(digest.is_weak(), matches!(digest.name(), "MD5" | "SHA-1"));
     }
 }
 
-/// What openssl signed is as it signed it, and broken by a byte changed.
+/// What openssl signed is as it signed it, and broken by a byte changed; or,
+/// where it holds the bytes it signed, is still its own content's.
 #[test]
 fn what_openssl_signed_is_intact() {
-    for value in [DETACHED, TOKEN] {
+    let encapsulated = unknown(Unchecked::Encapsulated);
+    for (value, once_changed) in [
+        (DETACHED, BROKEN),
+        (NO_ATTRIBUTES, BROKEN),
+        (TOKEN, BROKEN),
+        (STREAMED, encapsulated),
+    ] {
         let value = hex(value);
         assert_eq!(of(&value), INTACT);
         let mut changed = DATA.to_vec();
@@ -378,7 +470,202 @@ fn what_openssl_signed_is_intact() {
         let range = [0, DATA.len() as i64];
         let budget = &mut Budget::default();
         let read = over(made(&range, &value), &changed[..], 0, budget);
-        assert_eq!(read, Ok(BROKEN));
+        assert_eq!(read, Ok(once_changed));
+    }
+}
+
+/// A signature of no attributes is opened with the key of the certificate it
+/// names, by its issuer and number or by its key's identifier, whichever of
+/// its certificates that is.
+#[test]
+fn a_value_is_opened_with_the_certificate_it_names() {
+    let signed = value(&info(SHA256, &sha256(DATA)));
+    let own = own_certificate();
+    // One that doesn't read, an attribute certificate, another's.
+    let others = [
+        seq(&[]),
+        der(0xA2, &seq(&[])),
+        hex(DETACHED)[58..58 + 567].to_vec(),
+        own.clone(),
+    ];
+    assert_eq!(
+        of(&Cms::valued(signed.clone(), others.concat()).der()),
+        INTACT
+    );
+    for name in ["1.2.840.113549.1.1.5", "1.2.840.113549.1.1.11"] {
+        let cms = Cms {
+            signed_by: name,
+            ..Cms::valued(signed.clone(), own.clone())
+        };
+        assert_eq!(of(&cms.der()), INTACT, "{name}");
+    }
+
+    // openssl's certificate, of the same key, by its identifier.
+    let theirs = &others[2];
+    let at = find(theirs, &[0x04, 0x16, 0x04, 0x14]) + 4;
+    let identifier = |bytes: &[u8]| Cms {
+        signer: der(0x80, bytes),
+        ..Cms::valued(signed.clone(), others[..3].concat())
+    };
+    assert_eq!(of(&identifier(&theirs[at..at + 20]).der()), INTACT);
+    assert_eq!(of(&identifier(&[7; 20]).der()), unknown(Unchecked::Key));
+    // It names no certificate there is by its issuer, nor one by its number.
+    let mut numbered = own;
+    let at = find(&numbered, &[0x02, 1, 2, 0x02, 1, 1]) + 5;
+    numbered[at] = 2;
+    for certificates in [others[..3].concat(), numbered] {
+        let absent = Cms::valued(signed.clone(), certificates);
+        assert_eq!(of(&absent.der()), unknown(Unchecked::Key));
+    }
+}
+
+/// A value that isn't its key's of a digest is unknown, and so is one whose
+/// key isn't read, whatever the bytes are.
+#[test]
+fn a_value_that_does_not_open_is_unknown() {
+    let digest = sha256(DATA);
+    let signed = value(&info(SHA256, &digest));
+    let modulus = hex(MODULUS);
+    let e = [1, 0, 1];
+    let own = own_certificate();
+    let key = |modulus: &[u8], exponent: &[u8]| certificate(RSA, modulus, exponent);
+    let long = |bytes: usize| [&[0x80][..], &vec![0; bytes - 2], &[1]].concat();
+    let mut even = modulus.clone();
+    even[127] ^= 1;
+    let mut other = modulus.clone();
+    other[60] ^= 1;
+    let short = &long(63);
+    let keys = [
+        ("none", vec![]),
+        ("one that isn't RSA's", certificate(EC_KEY, &modulus, &e)),
+        ("one of 504 bits", key(short, &e)),
+        ("one of 8200 bits", key(&long(1_025), &e)),
+        ("an even modulus", key(&even, &e)),
+        ("an even exponent", key(&modulus, &[1, 0, 0])),
+        ("an exponent of one", key(&modulus, &[1])),
+        ("an exponent past 33 bits", key(&modulus, &[2, 0, 0, 0, 1])),
+        ("an exponent past 64 bits", key(&modulus, &long(9))),
+    ];
+    for (what, certificate) in keys {
+        let read = of(&Cms::valued(signed.clone(), certificate).der());
+        assert_eq!(read, unknown(Unchecked::Key), "{what}");
+    }
+
+    let padded = |ones: usize, start: &[u8], info: &[u8]| {
+        let mut block = [start, &vec![0xFF; ones], &[0], info].concat();
+        block.resize(128, 0);
+        raised(&block)
+    };
+    // A DigestInfo of so many bytes in all, its algorithm's parameters long.
+    let long_info = |len: usize| {
+        let parameters = der(OCTETS, &vec![0; len - 51]);
+        let info = seq(&[seq(&[oid(SHA256), parameters]), der(OCTETS, &digest)]);
+        assert_eq!(info.len(), len);
+        info
+    };
+    let own_info = info(SHA256, &digest);
+    let no_null = seq(&[seq(&[oid(SHA256)]), der(OCTETS, &digest)]);
+    let values = [
+        ("zeros", vec![0; 128]),
+        ("a byte short", signed[..127].to_vec()),
+        ("a byte long", [&[0][..], &signed].concat()),
+        ("the modulus", modulus.clone()),
+        (
+            "seven bytes of padding",
+            padded(7, &[0, 1], &long_info(118)),
+        ),
+        ("another block's type", padded(74, &[0, 2], &own_info)),
+        ("bytes after its digest", padded(73, &[0, 1], &own_info)),
+        ("no digest", value(&digest)),
+    ];
+    // Nor are other bytes broken by one: it says nothing of any.
+    let mut changed = DATA.to_vec();
+    changed[3] ^= 1;
+    let both = |value: Vec<u8>| {
+        let value = made(
+            &[0, DATA.len() as i64],
+            &Cms::valued(value, own.clone()).der(),
+        );
+        [DATA, &changed].map(|file| {
+            let budget = &mut Budget::default();
+            over(value.clone(), file, 0, budget).unwrap()
+        })
+    };
+    for (what, value) in values {
+        let neither = [unknown(Unchecked::Value), unknown(Unchecked::Value)];
+        assert_eq!(both(value), neither, "{what}");
+    }
+    // These open to a digest, by an algorithm written as `rsa` doesn't have
+    // it: enough to say that other bytes aren't it, and no more.
+    for value in [value(&no_null), padded(8, &[0, 1], &long_info(117))] {
+        assert_eq!(both(value), [unknown(Unchecked::Value), BROKEN]);
+    }
+    // Another key's certificate, of the same name.
+    let read = of(&Cms::valued(signed.clone(), key(&other, &e)).der());
+    assert_eq!(read, unknown(Unchecked::Value));
+
+    let digests = [(GOST, &digest[..], Unchecked::Algorithm(GOST.into()))];
+    let digests = digests
+        .into_iter()
+        .chain([(SHA256, &digest[1..], Unchecked::NoDigest)]);
+    for (named, digest, why) in digests {
+        let read = of(&Cms::valued(value(&info(named, digest)), own.clone()).der());
+        assert_eq!(read, unknown(why));
+    }
+    for named in [RSA_PSS, ECDSA_SHA256] {
+        let cms = Cms {
+            signed_by: named,
+            ..Cms::valued(signed.clone(), own.clone())
+        };
+        assert_eq!(of(&cms.der()), unknown(Unchecked::Algorithm(named.into())));
+    }
+}
+
+/// A value as long as its key's modulus and past it is no signature, though
+/// it's another's once the modulus is taken from it: nothing's said of the
+/// bytes by it.
+#[test]
+fn a_value_past_its_modulus_is_unknown() {
+    let modulus = hex(MODULUS);
+    let past = (0..100_u32).find_map(|n| {
+        let mut sum = value(&info(SHA256, &sha256(&n.to_be_bytes())));
+        let mut carry = 0;
+        for (byte, more) in sum.iter_mut().zip(&modulus).rev() {
+            let added = u16::from(*byte) + u16::from(*more) + carry;
+            (*byte, carry) = (added as u8, added >> 8);
+        }
+        (carry == 0).then_some(sum)
+    });
+    let cms = Cms::valued(past.expect("one is short enough"), own_certificate());
+    assert_eq!(of(&cms.der()), unknown(Unchecked::Value));
+}
+
+/// Each time a key opens or checks a value its work is charged first: 64 units
+/// a byte of its modulus.
+#[test]
+fn a_key_is_charged_for() {
+    let cms = Cms::valued(value(&info(SHA256, &sha256(DATA))), own_certificate()).der();
+    let range = [0, DATA.len() as i64];
+    let read = |work: u64| {
+        let budget = &mut Bounds::DEFAULT.with_work(work).budget();
+        let read = over(made(&range, &cms), DATA, 0, budget);
+        assert_eq!(budget.memory_used(), 0);
+        (read, budget.work_used())
+    };
+    let hashed = (DATA.len() as u64).div_ceil(WORK_BYTES);
+    let opened = 1 + cms.len() as u64 + 64 * 128;
+    let whole = opened + hashed + 64 * 128;
+    assert_eq!(read(whole), (Ok(INTACT), whole));
+    for (work, used) in [
+        (whole - 1, opened + hashed),
+        (opened - 1, 1 + cms.len() as u64),
+    ] {
+        let (read, spent) = read(work);
+        assert!(matches!(
+            read,
+            Err(Error::Budget(BudgetExhausted::Work { .. }))
+        ));
+        assert_eq!(spent, used);
     }
 }
 
@@ -835,7 +1122,10 @@ fn the_seeds_are_of_what_they_sign() {
     let read: Vec<Integrity> = values(DATA).iter().map(|value| of(value)).collect();
     let sha512 = Integrity::Intact(checked(Digest::Sha512));
     let encapsulated = unknown(Unchecked::Encapsulated);
-    assert_eq!(read, [INTACT, INTACT, sha512.clone(), sha512, encapsulated]);
+    assert_eq!(
+        read,
+        [INTACT, INTACT, INTACT, sha512.clone(), sha512, encapsulated]
+    );
 }
 
 /// Bytes made to share their SHA-1 digest with others are neither intact nor
@@ -884,7 +1174,7 @@ fn hostile_values_are_unknown_not_a_crash() {
     assert_eq!(of(&token.der()), unknown(Unchecked::Malformed));
 
     let token = indefinite(&Cms::token(SHA256, &sha256(DATA)).der());
-    for value in [token, detached(DATA)] {
+    for value in [token, detached(DATA), hex(STREAMED)] {
         for cut in 0..value.len() {
             assert_eq!(of(&value[..cut]), unknown(Unchecked::Malformed), "{cut}");
         }

@@ -26,7 +26,8 @@ const PARSED: usize = 48;
 /// question of several, and leaves these unasked:
 ///
 /// - whether the signer's key made the signature over that digest: anyone can
-///   change a file and write the new digest in it;
+///   change a file and write the new digest in it, or sign it anew with a key
+///   of their own;
 /// - who signed, and whether their certificate was good, or anyone's you
 ///   trust;
 /// - whether the range covers the file: `/ByteRange [0 0 0 0]` names no byte,
@@ -145,6 +146,15 @@ pub enum Unchecked {
     /// signature has one (ISO 32000-2, 12.8.3.4.3).
     #[error("the signature hasn't one signer")]
     Signers,
+    /// It signs no attributes, so that the digest is in its value alone, and
+    /// that takes its signer's RSA key: the certificate it names isn't in it,
+    /// or holds no such key of 512 to 8192 bits.
+    #[error("the signature's own RSA key isn't there, or isn't one that's read")]
+    Key,
+    /// Its value isn't an RSA PKCS#1 v1.5 signature by the key its certificate
+    /// holds, of any digest.
+    #[error("the signature's value isn't one its certificate's key makes")]
+    Value,
     /// It holds no digest, more than one, or one of another length than its
     /// algorithm's.
     #[error("the signature hasn't one digest of its algorithm's length")]
@@ -212,7 +222,10 @@ impl Signature<'_> {
     /// **It doesn't say the signature is valid** ([`Integrity`]).
     ///
     /// The digest is the one the signature's signed attributes hold (RFC
-    /// 5652, 11.2), or a timestamp token's imprint (RFC 3161, 2.4.2). Where
+    /// 5652, 11.2), or a timestamp token's imprint (RFC 3161, 2.4.2). A
+    /// signature that signs no attributes has it in its value alone, which is
+    /// opened with the RSA key of the certificate it names: whose that is, it
+    /// doesn't say, and anyone could have put it there. Where
     /// bytes come before the file's header the range is counted from the
     /// header, then from the first byte ([`Origin`]), and either that matches
     /// is intact.
@@ -241,7 +254,8 @@ impl Signature<'_> {
     /// # Errors
     ///
     /// [`Error::Budget`] where the bytes to hash, a unit of work each 64, or
-    /// the value to parse, a unit each byte, are past what's left of the
+    /// the value to parse, a unit each byte, or to open with an RSA key, 128
+    /// for each byte of it, are past what's left of the
     /// budget; and [`Error::File`] where the file doesn't give its bytes.
     pub fn integrity<F: SignedFile + ?Sized>(
         &self,
@@ -283,6 +297,11 @@ impl Signature<'_> {
                     };
                     let hash = hashed(claim.digest, file, &spans, budget)?;
                     if hash == claim.value {
+                        if let Some(value) = &claim.opened
+                            && !value.signs(claim.digest, &hash, budget)?
+                        {
+                            return Err(Unchecked::Value.into());
+                        }
                         return Ok(Integrity::Intact(checked));
                     }
                     if claim.encapsulated {
@@ -316,7 +335,7 @@ impl Signature<'_> {
         }
         budget.charge_work(contents.len() as u64)?;
         budget.charge_memory(memory)?;
-        let claim = Signed::read(contents).and_then(|signed| signed.claim());
+        let claim = Signed::read(contents).and_then(|signed| signed.claim(budget));
         budget.release_memory(memory);
         claim
     }

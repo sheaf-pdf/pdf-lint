@@ -58,6 +58,8 @@ fn each_message_is_one_line() {
         Unchecked::Signers,
         Unchecked::NoDigest,
         Unchecked::Algorithm("1.2.643.7.1.1.2.2".into()),
+        Unchecked::Key,
+        Unchecked::Value,
         Unchecked::Encapsulated,
         Unchecked::Collision,
     ];

@@ -6,12 +6,14 @@
 //! with no signed attributes alone, one at a time, and revocation lists never.
 
 use cms::content_info::ContentInfo;
-use cms::signed_data::{EncapsulatedContentInfo, SignerInfo};
+use cms::signed_data::{EncapsulatedContentInfo, SignedAttributes, SignerInfo};
 use der::asn1::{ObjectIdentifier, OctetString};
-use der::{Any, AnyRef, Decode, EncodingRules, Reader as _, SliceReader, Tag, Tagged};
+use der::{Any, AnyRef, EncodingRules, Reader as _, SliceReader, Tag, TagNumber, Tagged};
+use pdf_objects::limits::Budget;
 
 use crate::ber;
 use crate::integrity::{Digest, Stop, Unchecked};
+use crate::value::Value;
 
 /// id-signedData (RFC 5652, 5.1).
 const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
@@ -60,6 +62,9 @@ pub(crate) struct Claim {
     pub(crate) value: Vec<u8>,
     /// It holds content of its own, which the digest may be of.
     pub(crate) encapsulated: bool,
+    /// The signature's value it was opened from, where no signed attribute
+    /// holds the digest.
+    pub(crate) opened: Option<Value>,
 }
 
 impl Claim {
@@ -71,6 +76,7 @@ impl Claim {
             digest,
             value: value.to_vec(),
             encapsulated: false,
+            opened: None,
         })
     }
 }
@@ -78,6 +84,8 @@ impl Claim {
 /// A SignedData, as far as it's read.
 pub(crate) struct Signed {
     content: EncapsulatedContentInfo,
+    /// Its certificates, as they're written.
+    certificates: Option<Any>,
     signer: SignerInfo,
 }
 
@@ -85,7 +93,7 @@ impl Signed {
     /// The first value in `contents`, a signature's `/Contents`: the zeros a
     /// signer that reserved room for it leaves after it are passed over.
     pub(crate) fn read(contents: &[u8]) -> Result<Self, Stop> {
-        let whole = ContentInfo::decode(&mut reader(contents)?)?;
+        let whole: ContentInfo = reader(contents)?.decode()?;
         if whole.content_type != SIGNED_DATA || whole.content.tag() != Tag::Sequence {
             return Err(Unchecked::Malformed.into());
         }
@@ -94,8 +102,12 @@ impl Signed {
         let _: (AnyRef<'_>, AnyRef<'_>) = (parts.decode()?, parts.decode()?);
         let content = parts.decode()?;
         // The certificates and the revocation lists.
+        let mut certificates = None;
         while Tag::peek(&parts)?.is_context_specific() {
-            let _: AnyRef<'_> = parts.decode()?;
+            let set: Any = parts.decode()?;
+            if set.tag().number() == TagNumber(0) {
+                certificates = Some(set);
+            }
         }
         let signers: Any = parts.decode()?;
         signers.tag().assert_eq(Tag::Set)?;
@@ -108,26 +120,42 @@ impl Signed {
         if !signers.is_finished() {
             return Err(Unchecked::Signers.into());
         }
-        Ok(Self { content, signer })
+        Ok(Self {
+            content,
+            certificates,
+            signer,
+        })
     }
 
     /// The digest it says the file's bytes have.
-    pub(crate) fn claim(&self) -> Result<Claim, Stop> {
+    pub(crate) fn claim(&self, budget: &mut Budget) -> Result<Claim, Stop> {
         if self.content.econtent_type == TST_INFO {
             let info = self.content.econtent.as_ref();
             return imprint(info.ok_or(Unchecked::Malformed)?);
         }
+        let claim = match &self.signer.signed_attrs {
+            Some(attributes) => self.message_digest(attributes)?,
+            None => self.opened(budget)?,
+        };
         Ok(Claim {
             encapsulated: self.content.econtent.is_some(),
-            ..self.message_digest()?
+            ..claim
+        })
+    }
+
+    /// The digest its value is of, where it signs no attributes: it signs the
+    /// content's own then (RFC 5652, 5.4).
+    fn opened(&self, budget: &mut Budget) -> Result<Claim, Stop> {
+        let value = Value::of_signer(&self.signer, self.certificates.as_ref())?;
+        let (named, digest) = value.opened(budget)?;
+        Ok(Claim {
+            opened: Some(value),
+            ..Claim::new(digest_named(&named)?, &digest)?
         })
     }
 
     /// The digest its signed attributes hold.
-    fn message_digest(&self) -> Result<Claim, Stop> {
-        let Some(attributes) = &self.signer.signed_attrs else {
-            return Err(Unchecked::NoDigest.into());
-        };
+    fn message_digest(&self, attributes: &SignedAttributes) -> Result<Claim, Stop> {
         let digest = digest_named(&self.signer.digest_alg.oid)?;
         let mut held = attributes.iter().filter(|a| a.oid == MESSAGE_DIGEST);
         let (Some(attribute), None) = (held.next(), held.next()) else {
@@ -142,7 +170,7 @@ impl Signed {
 }
 
 /// `ber`, walked before anything reads it.
-fn reader(ber: &[u8]) -> Result<SliceReader<'_>, Stop> {
+pub(crate) fn reader(ber: &[u8]) -> Result<SliceReader<'_>, Stop> {
     if !ber.is_empty() && !ber::is_shallow(ber) {
         return Err(Unchecked::Malformed.into());
     }
@@ -169,7 +197,9 @@ fn imprint(content: &Any) -> Result<Claim, Stop> {
 }
 
 /// A digest beside its algorithm: a MessageImprint, or a DigestInfo.
-fn digest_info(info: &mut SliceReader<'_>) -> der::Result<(ObjectIdentifier, OctetString)> {
+pub(crate) fn digest_info(
+    info: &mut SliceReader<'_>,
+) -> der::Result<(ObjectIdentifier, OctetString)> {
     let named = info.sequence(|algorithm| {
         let named = algorithm.decode()?;
         // Its parameters, which no digest's change.
