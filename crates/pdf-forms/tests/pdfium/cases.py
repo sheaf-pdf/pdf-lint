@@ -963,6 +963,11 @@ def press_cases():
         },
     )
     as_kind("forms-press", press=b"1")
+    # An on state is the first name but Off whatever it holds: a check box
+    # with a number and one with null at A, before Yes, each pressed.
+    odd = [(b"Off", b"A 4 /Yes"), (b"Off", b"A null /Yes")]
+    press("press-state-of-no-stream", 0, odd, presses=b"0 1")
+    press("press-state-of-no-stream-on", 0, [(b"Yes", b"A 4 /Yes")], b"/V /Yes ", presses=b"0")
 
 
 def at(i, w=12, h=12, cols=8):

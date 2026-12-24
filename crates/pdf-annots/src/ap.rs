@@ -102,10 +102,11 @@ impl AppearanceEntry {
 /// draws of each state dictionary, which [`Self::stream`] gives and no field
 /// shows. It's worked out as the appearances are read: setting a field
 /// afterwards doesn't change it, but for a [`state`](Self::state) that isn't
-/// empty, which is then the one drawn. It takes part in `==`, so appearances
-/// read under the two rules can differ in it alone.
+/// empty, which is then the one drawn. So is the name of the on state
+/// ([`Self::on_state`]), whether there's an `/AS` or not. Both take part in
+/// `==`, so appearances read under the two rules can differ in them alone.
 ///
-/// Its `Debug` implementation omits raw state-name bytes, and that state.
+/// Its `Debug` implementation omits raw state-name bytes, and those two.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Appearances {
@@ -121,6 +122,9 @@ pub struct Appearances {
     /// [`AppearanceMode`]) that is a state dictionary, where `/AS` is absent
     /// or empty ([`Self::stream`]): none under ISO's.
     implied: [Option<Box<[u8]>>; 3],
+    /// The name PDFium's rules give a button's on state
+    /// ([`Self::on_state`]): none under ISO's.
+    on: Option<Box<[u8]>>,
 }
 
 impl fmt::Debug for Appearances {
@@ -235,6 +239,27 @@ impl Appearances {
         None
     }
 
+    /// The name of a check box's or a radio button's on state, by its normal
+    /// appearance's states; `None` where that's no state dictionary, or has
+    /// no state but `Off`.
+    ///
+    /// Read under [`Rules::Pdfium`], it's the first key of the dictionary by
+    /// name but `Off`, as PDFium has it (`GetOnStateName`, as of
+    /// chromium/8152), whatever the key holds: one that holds no stream is no
+    /// state [`AppearanceEntry::States`] lists, and is the on state still.
+    /// Read under [`Rules::Iso`], or not read from a dictionary, it's the
+    /// first state listed but `Off`. An empty name is none by either.
+    #[must_use]
+    pub fn on_state(&self) -> Option<&[u8]> {
+        let listed = || match &self.normal {
+            Some(AppearanceEntry::States(states)) => {
+                (states.iter().map(|(name, _)| &**name)).find(|name| is_on(name))
+            }
+            _ => None,
+        };
+        self.on.as_deref().or_else(listed)
+    }
+
     /// The name of the state drawn of `mode`'s slot: `/AS`, and where it's
     /// absent or empty the one implied, if any is.
     fn state_drawn(&self, mode: AppearanceMode) -> Option<&[u8]> {
@@ -261,12 +286,19 @@ pub(crate) fn read_appearances<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             down: None,
             state: Some(s),
             implied: Default::default(),
+            on: None,
         }));
     };
     let (normal, normal_states) = read_ap_slot(reader, ap, ap_id, "N")?;
     let (rollover, rollover_states) = read_ap_slot(reader, ap, ap_id, "R")?;
     let (down, down_states) = read_ap_slot(reader, ap, ap_id, "D")?;
 
+    let on = normal_states
+        .filter(|_| reader.rules == Rules::Pdfium)
+        .and_then(|states| {
+            let names = states.entries().iter().map(|entry| entry.key());
+            names.filter(|name| is_on(name)).min().map(Box::from)
+        });
     let slots = [normal_states, rollover_states, down_states];
     let implied = if reader.rules == Rules::Pdfium
         && state.as_deref().is_none_or(<[u8]>::is_empty)
@@ -288,7 +320,13 @@ pub(crate) fn read_appearances<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         down,
         state,
         implied,
+        on,
     }))
+}
+
+/// Whether a state named `name` may be a button's on state.
+fn is_on(name: &[u8]) -> bool {
+    !name.is_empty() && name != b"Off"
 }
 
 /// The value that names the state PDFium draws of an annotation with no

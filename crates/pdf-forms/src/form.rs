@@ -547,7 +547,7 @@ impl<'o> Walk<'o> {
 /// held, which is one place however many entries name it. None for one of no
 /// elements, which is nowhere.
 pub(crate) fn array_key(entries: &[Object]) -> Option<usize> {
-    (!entries.is_empty()).then(|| entries.as_ptr() as usize)
+    (!entries.is_empty()).then_some(entries.as_ptr() as usize)
 }
 
 /// A form as it's read: its own entries, and the walk over its fields, which

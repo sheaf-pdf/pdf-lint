@@ -846,7 +846,7 @@ impl<'o> Widget<'o> {
     ) -> Result<WidgetStates, Error> {
         let mut lifted = Lift(sink);
         let appearances = Appearances::read_with(objects, self.dict, self.id, rules, &mut lifted)?;
-        Ok(WidgetStates::of(appearances, rules))
+        Ok(WidgetStates::of(appearances))
     }
 }
 
@@ -927,10 +927,12 @@ impl fmt::Debug for FieldOption {
 #[non_exhaustive]
 pub struct WidgetStates {
     /// The name of the on state of the widget's normal appearance (`/AP
-    /// /N`): of its state dictionary's names with a stream, the first that
-    /// isn't `Off` or empty, or under [`Rules::Pdfium`] the least by its
-    /// bytes, as PDFium as of chromium/8152 keeps a dictionary's names in
-    /// order. None where `/N` is a single stream or there is none.
+    /// /N`), as pdf-annots has it
+    /// ([`Appearances::on_state`](pdf_annots::Appearances::on_state)): of its
+    /// state dictionary's names with a stream, the first that isn't `Off` or
+    /// empty, or under [`Rules::Pdfium`] the least by its bytes of all its
+    /// names, with a stream or without, as PDFium as of chromium/8152 takes
+    /// it. None where `/N` is a single stream or there is none.
     pub on_state: Option<Box<[u8]>>,
     /// The widget's appearance state (`/AS`).
     pub state: Option<Box<[u8]>>,
@@ -940,25 +942,20 @@ pub struct WidgetStates {
 }
 
 impl WidgetStates {
-    pub(crate) fn of(appearances: Option<Appearances>, rules: Rules) -> Self {
+    pub(crate) fn of(appearances: Option<Appearances>) -> Self {
         let Some(appearances) = appearances else {
             return Self::default();
         };
-        let names: &[(Box<[u8]>, ObjectId)] = match &appearances.normal {
-            Some(AppearanceEntry::States(states)) => states,
-            _ => &[],
-        };
-        let mut on = (names.iter())
-            .map(|(name, _)| name)
-            .filter(|name| !name.is_empty() && ***name != *b"Off");
-        let on_state = match rules {
-            Rules::Pdfium => on.min(),
-            _ => on.next(),
+        let has_off = match &appearances.normal {
+            Some(AppearanceEntry::States(states)) => {
+                states.iter().any(|(name, _)| **name == *b"Off")
+            }
+            _ => false,
         };
         Self {
-            on_state: on_state.cloned(),
+            on_state: appearances.on_state().map(Box::from),
             state: appearances.state,
-            has_off: names.iter().any(|(name, _)| **name == *b"Off"),
+            has_off,
         }
     }
 

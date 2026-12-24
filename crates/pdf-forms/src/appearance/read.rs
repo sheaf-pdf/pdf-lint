@@ -279,7 +279,7 @@ where
     };
     let (annot, look, _) = read_look(objects, field, widget, rules, budget, sink)?;
     let caption = mk_of(&annot).and_then(|mk| mk.normal_caption.clone());
-    let states = WidgetStates::of(annot.appearances().cloned(), rules);
+    let states = WidgetStates::of(annot.appearances().cloned());
     let has_opt = field.option_count(objects, rules)?.is_some();
     let on_state = group::on_state_name(states.on_state.as_deref(), has_opt, widget.index());
     Ok(WidgetToggle {
