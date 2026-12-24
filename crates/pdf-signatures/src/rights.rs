@@ -216,12 +216,7 @@ impl<'o> Signature<'o> {
         budget: &mut Budget,
         sink: &mut S,
     ) -> Result<UsageRights, Error> {
-        let mut reader = Reader {
-            objects,
-            rules,
-            budget,
-            sink,
-        };
+        let mut reader = Reader::new(objects, rules, budget, sink);
         let found = match self.found_in(signed.usage_rights(), reader.budget)? {
             Ok(found) => found,
             Err(why) => return Ok(UsageRights::none(why)),
@@ -232,7 +227,7 @@ impl<'o> Signature<'o> {
             reader.references(read.dict, read.within, |reader, method, params| {
                 match (method, params) {
                     (Some(b"UR3" | b"UR"), Found::Read((params, at))) => {
-                        match reader.rights(params, at)? {
+                        match reader.by_iso(|reader| reader.rights(params, at))? {
                             Some(rights) => {
                                 granted = Some(granted.map_or(rights, |held| held & rights));
                             }

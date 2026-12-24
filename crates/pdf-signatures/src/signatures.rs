@@ -60,12 +60,7 @@ impl<'o> Signatures<'o> {
         sink: &mut S,
     ) -> Result<Self, Error> {
         let mut finder = Finder {
-            reader: Reader {
-                objects,
-                rules,
-                budget,
-                sink,
-            },
+            reader: Reader::new(objects, rules, budget, sink),
             form,
             climbed: HashMap::new(),
             dicts: HashMap::new(),
@@ -249,6 +244,20 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
         })
     }
 
+    /// What `raw`, `/Perms`' `key`, names ([`signature`](Self::signature)):
+    /// by ISO's rules, as PDFium reads no `/Perms`.
+    fn named(
+        &mut self,
+        raw: &'o Object,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Held<'o>, Error> {
+        let rules = std::mem::replace(&mut self.reader.rules, Rules::Iso);
+        let held = self.signature(raw, within, key);
+        self.reader.rules = rules;
+        held
+    }
+
     /// The signature `held` is at `field`, where it's one.
     fn made(
         &mut self,
@@ -309,12 +318,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
     /// signature `/DocMDP` names as a certification, listing one no field
     /// holds, and gives the usage rights.
     fn perms(&mut self, catalog: &'o Dict) -> Result<Option<Signature<'o>>, Error> {
-        let Found::Read((perms, within)) = self.reader.dict(catalog, None, "Perms")? else {
+        let perms = (self.reader).by_iso(|reader| reader.dict(catalog, None, "Perms"))?;
+        let Found::Read((perms, within)) = perms else {
             return Ok(None);
         };
         self.reader.open(perms)?;
         if let Some(raw) = perms.get("DocMDP") {
-            let named = self.signature(raw, within, "DocMDP")?;
+            let named = self.named(raw, within, "DocMDP")?;
             (self.reader.budget).charge_work(self.signed.len() as u64)?;
             let mut held = false;
             for signature in &mut self.signed {
@@ -336,7 +346,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
         }
         for key in ["UR3", "UR"] {
             if let Some(raw) = perms.get(key) {
-                let named = self.signature(raw, within, key)?;
+                let named = self.named(raw, within, key)?;
                 if let Some(rights) = self.made(None, [None; 2], named, false)? {
                     return Ok(Some(rights));
                 }

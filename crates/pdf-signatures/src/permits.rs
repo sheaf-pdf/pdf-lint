@@ -170,12 +170,7 @@ impl<'o> Signature<'o> {
         budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Permits, Error> {
-        let mut reader = Reader {
-            objects,
-            rules,
-            budget,
-            sink,
-        };
+        let mut reader = Reader::new(objects, rules, budget, sink);
         let found = match self.found_in(signed.signed(), reader.budget)? {
             Ok(found) => found,
             Err(why) => return Ok(Permits::nothing(why)),
@@ -202,12 +197,12 @@ impl<'o> Signature<'o> {
                     continue;
                 }
                 reader.open(field)?;
-                match reader.dict(field, within, "Lock")? {
+                match reader.by_iso(|reader| reader.dict(field, within, "Lock"))? {
                     Found::Absent => {}
                     Found::Unread => permits.unread(),
                     Found::Read((lock, at)) => {
                         if reader.first(&mut seen, "Lock", lock)? {
-                            let read = reader.field_lock(lock, at)?;
+                            let read = reader.by_iso(|reader| reader.field_lock(lock, at))?;
                             permits.locks.push(read.lock);
                             if let Some(access) = read.access {
                                 permits.hold_to(access);
@@ -295,7 +290,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
                 }
                 (Some(b"FieldMDP"), Found::Read((params, at))) => {
                     reader.tell_references(params, at, &["Action", "Fields", "V"]);
-                    permits.locks.push(reader.lock(params, at)?);
+                    let lock = reader.by_iso(|reader| reader.lock(params, at))?;
+                    permits.locks.push(lock);
                 }
                 (Some(b"FieldMDP"), Found::Absent | Found::Unread) => {
                     permits.locks.push(Lock::All);

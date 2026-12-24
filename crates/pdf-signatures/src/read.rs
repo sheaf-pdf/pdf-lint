@@ -69,12 +69,36 @@ fn told(fault: access::Fault, wrong: &Fault) -> Fault {
 
 pub(crate) struct Reader<'s, R, S: ?Sized> {
     pub(crate) objects: R,
+    /// How entries are read: the caller's, or ISO's for a key PDFium never
+    /// reads ([`by_iso`](Self::by_iso)).
     pub(crate) rules: Rules,
+    /// How a text string is decoded: the caller's whatever the key, as the
+    /// form's names are.
+    text: Rules,
     pub(crate) budget: &'s mut Budget,
     pub(crate) sink: &'s mut S,
 }
 
-impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
+impl<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'s, R, S> {
+    pub(crate) fn new(objects: R, rules: Rules, budget: &'s mut Budget, sink: &'s mut S) -> Self {
+        Self {
+            objects,
+            rules,
+            text: rules,
+            budget,
+            sink,
+        }
+    }
+
+    /// Reads by [`Rules::Iso`] what no getter of PDFium's reads, as nothing
+    /// says how it would.
+    pub(crate) fn by_iso<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let rules = std::mem::replace(&mut self.rules, Rules::Iso);
+        let value = read(self);
+        self.rules = rules;
+        value
+    }
+
     pub(crate) fn say(&mut self, within: Option<ObjectId>, span: Option<Span>, fault: Fault) {
         if self.sink.wants() {
             self.sink.fault(Place::new(within, span), fault);
@@ -225,7 +249,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         Ok(match self.string_of(value, within, key)? {
             Found::Read(bytes) => {
                 self.budget.charge_work(bytes.len() as u64 / WORK_BYTES)?;
-                let text = text::decode_str(bytes, self.rules);
+                let text = text::decode_str(bytes, self.text);
                 self.budget.charge_memory(text.len())?;
                 Found::Read(text)
             }

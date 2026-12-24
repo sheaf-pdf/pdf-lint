@@ -74,7 +74,7 @@ assert_eq!(claims.reason.as_deref(), Some("I approve"));
 
 ## Reading as PDFium Does
 
-Under `Rules::Pdfium` each entry is read as PDFium's getters read it as of chromium/8152 (`pdf_objects::access`), and a field's value as `pdf-forms` holds it: a `null` stops the inheritance, and a `/V` that's a reference to a reference is a signature that doesn't read, as the form gives it no value. What a signature is stays the same under both.
+Under `Rules::Pdfium` each entry that PDFium reads of a signature (`/SubFilter`, `/Contents`, `/ByteRange`, `/Reason`, `/M`, and a DocMDP reference) is read as its getters read it as of chromium/8152 (`pdf_objects::access`), one it never reads as ISO 32000-2 has it, and a field's value as `pdf-forms` holds it: a `null` stops the inheritance, and a `/V` that's a reference to a reference is a signature that doesn't read, as the form gives it no value. What a signature is stays the same under both.
 
 ## Minimum supported Rust version
 

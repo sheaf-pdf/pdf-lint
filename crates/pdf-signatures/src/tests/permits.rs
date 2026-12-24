@@ -645,3 +645,53 @@ fn what_permits_cost_is_bounded() {
     };
     assert_eq!(spent(30) - spent(31), 1_024);
 }
+
+/// What PDFium never reads, `/Lock`, a FieldMDP reference's parameters and
+/// `/Perms`, is read as ISO 32000-2 has it by either rules, through a chain
+/// of references; and a DocMDP reference's `/P` as PDFium's getter reads it
+/// by PDFium's.
+#[test]
+fn what_pdfium_never_reads_is_read_as_the_standard_has_it() {
+    let lock = dict! { "Action" => reference(8), "Fields" => names(&["a"]), "P" => 2.5 };
+    let parts = [
+        (4, reference(5)),
+        (5, lock.into()),
+        (6, reference(2)),
+        (8, reference(9)),
+        (9, Object::name("Include")),
+    ];
+    for rules in RULES {
+        let certified = reference_dict("DocMDP", dict! { "P" => 3.5 });
+        let own = dict! { "V" => reference(2), "Lock" => reference(4) };
+        let mut store = Store::new([
+            (1, field("a", own)),
+            (
+                2,
+                sig(vec![reference_dict(
+                    "FieldMDP",
+                    dict! { "Action" => reference(8) },
+                )])
+                .into(),
+            ),
+            (3, sig(vec![certified]).into()),
+            (7, field("b", dict! { "V" => reference(3) })),
+        ]);
+        store.objects.extend(parts.clone());
+        let mut root = catalog(&[1], 3);
+        root.set("Perms", dict! { "DocMDP" => reference(6) });
+        let (first, _) = permits(&store, &root, rules);
+        assert!(first.certifies);
+        // Its `/P` is no integer; its names are read, and FieldMDP's aren't
+        // there.
+        assert_eq!(first.access, Some(Access::Nothing));
+        let expected = [Lock::All, Lock::All, Lock::Include(listed_names(&["a"]))];
+        assert_eq!(first.locks, expected);
+
+        let (second, _) = permits(&store, &catalog(&[7], 3), rules);
+        let access = match rules {
+            Rules::Pdfium => Access::Annotate,
+            _ => Access::Nothing,
+        };
+        assert_eq!(second.access, Some(access));
+    }
+}

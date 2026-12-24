@@ -125,18 +125,13 @@ impl<'o> Signature<'o> {
         let Some(SigDict { dict, within, .. }) = self.read else {
             return Ok(Claims::default());
         };
-        let mut reader = Reader {
-            objects,
-            rules,
-            budget,
-            sink,
-        };
+        let mut reader = Reader::new(objects, rules, budget, sink);
         reader.open(dict)?;
         Ok(Claims {
-            name: reader.text(dict, within, "Name")?.ok(),
+            name: (reader.by_iso(|reader| reader.text(dict, within, "Name"))?).ok(),
             reason: reader.text(dict, within, "Reason")?.ok(),
-            location: reader.text(dict, within, "Location")?.ok(),
-            contact: reader.text(dict, within, "ContactInfo")?.ok(),
+            location: (reader.by_iso(|reader| reader.text(dict, within, "Location"))?).ok(),
+            contact: (reader.by_iso(|reader| reader.text(dict, within, "ContactInfo"))?).ok(),
             date: reader.text(dict, within, "M")?.ok(),
         })
     }
@@ -312,7 +307,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<SigDict<'o>, Error> {
         self.open(dict)?;
         self.tell_references(dict, within, &KEYS);
-        let kind = match self.name(dict, within, "Type")? {
+        let kind = match self.by_iso(|reader| reader.name(dict, within, "Type"))? {
             Found::Read(b"DocTimeStamp") => SignatureKind::DocTimeStamp,
             _ => SignatureKind::Signature,
         };
