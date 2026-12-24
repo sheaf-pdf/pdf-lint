@@ -15,7 +15,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::field::Widget;
-use crate::form::{Node, Walk, enter, node, type_from};
+use crate::form::{Node, Walk, array_key, enter, node, type_from};
 use crate::pages::Key;
 use crate::read::{ArrayAt, DictAt, Reader};
 
@@ -288,6 +288,10 @@ pub(crate) struct Widgets {
     names: Option<HashMap<String, usize>>,
     /// What's been loaded, each once.
     tried: HashSet<Key>,
+    /// How many elements of a `/Kids` array ([`array_key`]) were loaded, and
+    /// how deep they are: loaded again so deep, each would change nothing, so
+    /// a widget that has the array too goes on from there.
+    loaded: HashMap<(usize, usize), usize>,
 }
 
 /// Whether `dict` is a widget annotation as PDFium asks it: a `/Subtype`
@@ -317,6 +321,7 @@ impl Widgets {
             at,
             names: None,
             tried: HashSet::new(),
+            loaded: HashMap::new(),
         })
     }
 
@@ -360,16 +365,40 @@ impl Widgets {
             Some((first, _)) if !is_field(first) => {
                 self.terminal(reader, walk, (dict, id), within, kids, level)
             }
-            Some(_) => {
-                for raw in entries {
-                    reader.budget.charge_work(1)?;
-                    if let Some(kid) = reader.dict_element(raw, kids_within)? {
-                        self.load(reader, walk, kid, kids_within, level + 1)?;
-                    }
+            Some(_) => self.each_kid(entries, level, |widgets, raw| {
+                reader.budget.charge_work(1)?;
+                match reader.dict_element(raw, kids_within)? {
+                    Some(kid) => widgets.load(reader, walk, kid, kids_within, level + 1),
+                    None => Ok(()),
                 }
-                Ok(())
-            }
+            }),
         }
+    }
+
+    /// Loads by `load` each element of `entries`, a `/Kids` array `level`
+    /// deep, that wasn't loaded so deep before, for another widget that has
+    /// the array. One that fails is loaded again by the next, which finds
+    /// what was loaded of it.
+    fn each_kid<'o>(
+        &mut self,
+        entries: &'o [Object],
+        level: usize,
+        mut load: impl FnMut(&mut Self, &'o Object) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Some(key) = array_key(entries).map(|key| (key, level)) else {
+            return Ok(());
+        };
+        let mut done = self.loaded.get(&key).copied().unwrap_or(0);
+        let mut result = Ok(());
+        for raw in &entries[done..] {
+            result = load(self, raw);
+            if result.is_err() {
+                break;
+            }
+            done += 1;
+        }
+        self.loaded.insert(key, done);
+        result
     }
 
     /// Finds or makes the field `dict` is a terminal field or a widget of,
@@ -418,17 +447,18 @@ impl Widgets {
         };
 
         if let Some((entries, kids_within)) = kids {
-            for raw in entries {
+            self.each_kid(entries, level, |widgets, raw| {
                 reader.budget.charge_work(1)?;
-                let Some(kid) = reader.dict_element(raw, kids_within)? else {
-                    continue;
-                };
-                if is_field(kid.0) {
-                    self.load(reader, walk, kid, kids_within, level + 1)?;
-                } else if is_widget(kid.0) {
-                    self.attach(reader, walk, field, kid, kids_within, false)?;
+                match reader.dict_element(raw, kids_within)? {
+                    Some(kid) if is_field(kid.0) => {
+                        widgets.load(reader, walk, kid, kids_within, level + 1)
+                    }
+                    Some(kid) if is_widget(kid.0) => {
+                        widgets.attach(reader, walk, field, kid, kids_within, false)
+                    }
+                    _ => Ok(()),
                 }
-            }
+            })?;
         }
         if is_widget(dict) {
             self.attach(reader, walk, field, (dict, id), within, kids.is_some())?;
