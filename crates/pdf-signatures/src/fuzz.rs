@@ -10,7 +10,10 @@
 //! 2. A signature at a field is one of the form's signature fields, at the
 //!    fields' order, and one that doesn't read is told; none is missing where
 //!    one was found; and one held by no field certifies.
-//! 3. No `Debug` runs past what a bounded one prints, and a claim is no more
+//! 3. Given the revision it's in, a signature with a range and a value is
+//!    found there; one that permits nothing for want of proof permits none
+//!    of it; and a lock answers for a name as each it lists would.
+//! 4. No `Debug` runs past what a bounded one prints, and a claim is no more
 //!    than the budget's memory.
 
 use std::collections::BTreeMap;
@@ -24,7 +27,7 @@ use pdf_objects::parse::{Limits, Parser};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value};
 
-use crate::{Error, Fault, Signature, Signatures};
+use crate::{Access, Error, Fault, Lock, Permits, Signature, Signatures, Unproven};
 
 /// What each call of the body may spend.
 const ROOM: Bounds = Bounds::DEFAULT
@@ -42,6 +45,9 @@ pub const SEEDS: &[&[u8]] = &[
     // A value inherited, one two fields share, one damaged, one no
     // dictionary, one a reference to nothing, and one to `null`.
     b"<< /AcroForm << /Fields [1 0 R 3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] >> >>\xff<< /T (top) /V 8 0 R /Kids [2 0 R] >>\xff<< /T (kid) /Parent 1 0 R /FT /Sig >>\xff<< /T (a) /FT /Sig /V 8 0 R >>\xff<< /T (b) /FT /Sig /V 9 0 R >>\xff<< /T (c) /FT /Sig /V 7 >>\xff<< /T (d) /FT /Sig /V 20 0 R >>\xff<< /T (e) /FT /Sig /V 10 0 R >>\xff<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 >>\xff<< /Broken\xffnull",
+    // What's permitted by a reference and by fields' `/Lock`s: names in and
+    // out of order, one under another, and a `/P` of no meaning.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R] >> >>\xff<< /T (a) /FT /Sig /V 3 0 R /Lock << /Type /SigFieldLock /Action /Include /Fields [(b) (a.b) (a) (a-b)] /P 3 >> >>\xff<< /T (b) /FT /Sig /V 3 0 R /Lock 4 0 R >>\xff<< /Type /Sig /ByteRange [0 1 2 3] /Contents <30> /Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /Exclude /Fields [(b) (a.b)] >> >> << /TransformMethod /DocMDP /TransformParams << /P 3 >> >>] >>\xff<< /Action /All /P 9 >>",
     // A flag with nothing to show for it; a certification no field holds.
     b"<< /AcroForm << /Fields [] /SigFlags 1 >> >>",
     b"<< /Perms << /DocMDP 1 0 R >> /AcroForm 2 0 R >>\xff<< /SubFilter /adbe.x509.rsa_sha1 /Reference 3 0 R >>\xff3 0 R\xff2 0 R",
@@ -144,6 +150,7 @@ fn read<'o, R: Resolve<'o> + Copy>(objects: R, catalog: &'o Dict) {
         for signature in signatures.signed().iter().chain(signatures.usage_rights()) {
             assert!(format!("{signature:?}").len() < 1 << 10);
             claims(objects, signature, rules);
+            permits(objects, signature, &signatures, rules);
         }
         // Half of what it took runs out, and as that.
         let mut half = ROOM.with_work(budget.work_used() / 2).budget();
@@ -205,6 +212,77 @@ fn claims<'o, R: Resolve<'o> + Copy>(objects: R, signature: &Signature<'o>, rule
         let bytes: usize = texts.into_iter().flatten().map(String::len).sum();
         assert_eq!(bytes, budget.memory_used());
         assert!(format!("{claims:?}").len() < 1 << 12);
+    }
+}
+
+/// What a signature permits and grants by the revision it's in, the same
+/// whatever the sink.
+fn permits<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    signature: &Signature<'o>,
+    signatures: &Signatures<'o>,
+    rules: Rules,
+) {
+    let told: &mut Vec<(Place, Fault)> = &mut Vec::new();
+    let read = signature.permits_in(objects, signatures, rules, &mut ROOM.budget(), told);
+    let quiet = signature.permits_in(objects, signatures, rules, &mut ROOM.budget(), &mut ());
+    assert_eq!(read, quiet);
+    if let Ok(read) = read {
+        let at_a_field = signature.field().is_some();
+        let found = !matches!(read.why_nothing, Some(Unproven::NotInRevision));
+        assert!(found || !at_a_field && !signature.certifies());
+        assert_eq!(
+            signature.dict().is_none(),
+            read.why_nothing == Some(Unproven::Unreadable)
+        );
+        if read.why_nothing.is_some() {
+            assert_eq!(read.access, Some(Access::Nothing));
+            assert!(read.locks.contains(&Lock::All));
+        }
+        locks(&read);
+        assert!(format!("{read:?}").len() < 1 << 12 || read.locks.len() > 20);
+    }
+
+    let rights = signature.rights_in(objects, signatures, rules, &mut ROOM.budget(), told);
+    let quiet = signature.rights_in(objects, signatures, rules, &mut ROOM.budget(), &mut ());
+    assert_eq!(rights, quiet);
+    if let Ok(rights) = rights {
+        assert!(rights.why_none.is_none() || rights.granted.is_empty());
+    }
+}
+
+/// That each lock answers for the names it lists, the nodes about them, and
+/// one it doesn't, as going through its names one by one would.
+fn locks(permits: &Permits) {
+    let within = |name: &str, of: &str| {
+        (name.strip_prefix(of)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    for lock in permits.locks.iter().take(8) {
+        let (names, include) = match lock {
+            Lock::All => continue,
+            Lock::Include(names) => (names, true),
+            Lock::Exclude(names) => (names, false),
+        };
+        let names: Vec<&str> = names.iter().collect();
+        let mut asked = vec![String::new(), "a.b".to_owned()];
+        for name in names.iter().take(16) {
+            asked.push((*name).to_owned());
+            asked.push(format!("{name}.a"));
+            asked.push(format!("{name}a"));
+            asked.push(
+                name.rsplit_once('.')
+                    .map_or("", |(over, _)| over)
+                    .to_owned(),
+            );
+        }
+        for name in &asked {
+            let held = names.iter().any(|of| within(name, of));
+            let under = names.iter().any(|of| within(of, name));
+            assert_eq!(
+                lock.locks(name),
+                if include { held || under } else { !held }
+            );
+        }
     }
 }
 

@@ -22,6 +22,7 @@ fn each_message_is_one_line() {
         Fault::ReferenceLoop,
         Fault::DamagedObject(id),
         Fault::WrongType { key: "Reference" },
+        Fault::BadValue { key: "P" },
         Fault::NamesNothing { key: "V" },
         Fault::NotDirect { key: "Reference" },
         Fault::UnreadableSignature,

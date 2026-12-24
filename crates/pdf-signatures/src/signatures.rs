@@ -11,7 +11,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Value, access};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::read::{Found, Reader};
+use crate::read::{DictAt, Found, Reader};
 use crate::signature::{SigDict, Signature};
 
 /// `/SigFlags`' bit 1: the form has a signature field (ISO 32000-2, Table
@@ -136,8 +136,8 @@ struct Finder<'a, 's, 'o, R, S: ?Sized> {
     reader: Reader<'s, R, S>,
     form: Option<&'a Form<'o>>,
     /// What the nearest `/V` over each field gone through is, by the field's
-    /// index, so a deep tree is climbed once.
-    climbed: HashMap<usize, Held<'o>>,
+    /// index, and the field that has it, so a deep tree is climbed once.
+    climbed: HashMap<usize, (Held<'o>, Option<usize>)>,
     /// Each signature dictionary read, by where it is, so one that many
     /// fields hold is read once.
     dicts: HashMap<*const Dict, SigDict<'o>>,
@@ -159,14 +159,18 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
             // ancestor's, where the field's own is damaged or no dictionary.
             // What the form inherited from over the fields it lists is its
             // value alone.
-            let held = match (self.held(form, index)?, field.value()) {
+            let (held, holder) = self.held(form, index)?;
+            let held = match (held, field.value()) {
                 (Held::Unreadable(id), _) => Held::Unreadable(id),
                 (_, Some(FieldValue::Dict(dict, id))) => Held::Dict(dict, *id),
                 (Held::Dict(_, id), _) => Held::Unreadable(id),
                 (_, Some(_)) => Held::Unreadable(None),
                 (Held::Nothing | Held::Null, None) => continue,
             };
-            self.list(Some(index), field.id(), held, false)?;
+            let over = holder.filter(|&over| over != index);
+            let over = over.and_then(|over| form.fields().get(over));
+            let holders = [Some(field), over].map(|field| Some((field?.dict(), field?.id())));
+            self.list(Some(index), holders, held, false)?;
         }
         Ok(())
     }
@@ -174,30 +178,31 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
     /// What field `index` holds as its `/V`: its own, or the nearest
     /// ancestor's. By ISO's rules `null` is no entry (7.3.9), and by PDFium's
     /// it's one with no value, which stops the inheritance.
-    fn held(&mut self, form: &Form<'o>, index: usize) -> Result<Held<'o>, Error> {
+    /// With the field that has it.
+    fn held(&mut self, form: &Form<'o>, index: usize) -> Result<(Held<'o>, Option<usize>), Error> {
         let mut path = Vec::new();
         let mut at = Some(index);
         let held = loop {
             let Some(node) = at else {
-                break Held::Nothing;
+                break (Held::Nothing, None);
             };
             if let Some(&held) = self.climbed.get(&node) {
                 break held;
             }
             let Some(field) = form.fields().get(node) else {
-                break Held::Nothing;
+                break (Held::Nothing, None);
             };
-            let entry = size_of::<(usize, Held<'_>)>();
+            let entry = size_of::<(usize, (Held<'_>, Option<usize>))>();
             self.reader.budget.charge_memory(entry)?;
             // Marked as it's come to, should the parents loop.
-            self.climbed.insert(node, Held::Nothing);
+            self.climbed.insert(node, (Held::Nothing, None));
             path.push(node);
             self.reader.open(field.dict())?;
             if let Some(raw) = field.dict().get("V") {
                 match self.signature(raw, field.id(), "V")? {
                     Held::Nothing => {}
                     Held::Null if self.reader.rules == Rules::Iso => {}
-                    held => break held,
+                    held => break (held, Some(node)),
                 }
             }
             at = field.parent();
@@ -248,10 +253,11 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
     fn made(
         &mut self,
         field: Option<usize>,
-        field_id: Option<ObjectId>,
+        holders: [Option<DictAt<'o>>; 2],
         held: Held<'o>,
         certifies: bool,
     ) -> Result<Option<Signature<'o>>, Error> {
+        let field_id = holders[0].and_then(|(_, id)| id);
         let (read, id) = match held {
             Held::Nothing | Held::Null => return Ok(None),
             Held::Unreadable(id) => {
@@ -279,6 +285,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
             field_id,
             id,
             read,
+            holders,
             certifies: certifies || read.is_some_and(|read| read.doc_mdp),
         }))
     }
@@ -287,11 +294,11 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
     fn list(
         &mut self,
         field: Option<usize>,
-        field_id: Option<ObjectId>,
+        holders: [Option<DictAt<'o>>; 2],
         held: Held<'o>,
         certifies: bool,
     ) -> Result<(), Error> {
-        if let Some(signature) = self.made(field, field_id, held, certifies)? {
+        if let Some(signature) = self.made(field, holders, held, certifies)? {
             (self.reader.budget).charge_memory(size_of::<Signature<'_>>())?;
             self.signed.push(signature);
         }
@@ -324,13 +331,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
                 held |= same;
             }
             if !held {
-                self.list(None, None, named, true)?;
+                self.list(None, [None; 2], named, true)?;
             }
         }
         for key in ["UR3", "UR"] {
             if let Some(raw) = perms.get(key) {
                 let named = self.signature(raw, within, key)?;
-                if let Some(rights) = self.made(None, None, named, false)? {
+                if let Some(rights) = self.made(None, [None; 2], named, false)? {
                     return Ok(Some(rights));
                 }
             }

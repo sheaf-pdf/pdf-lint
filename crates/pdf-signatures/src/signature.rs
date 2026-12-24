@@ -5,7 +5,7 @@ use std::fmt;
 use pdf_objects::fault::{Sink, quote_max};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, ObjectId, Resolve};
+use pdf_objects::{Dict, Object, ObjectId, Resolve};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -28,6 +28,9 @@ pub struct Signature<'o> {
     pub(crate) field_id: Option<ObjectId>,
     pub(crate) id: Option<ObjectId>,
     pub(crate) read: Option<SigDict<'o>>,
+    /// The field, and the one over it whose `/V` it inherits: each may have a
+    /// `/Lock`.
+    pub(crate) holders: [Option<DictAt<'o>>; 2],
     pub(crate) certifies: bool,
 }
 
@@ -40,6 +43,10 @@ pub(crate) struct SigDict<'o> {
     pub(crate) within: Option<ObjectId>,
     kind: SignatureKind,
     sub_filter: Option<SubFilter<'o>>,
+    /// `/ByteRange`, where it's an array of integers written in place.
+    pub(crate) range: Option<&'o [Object]>,
+    /// `/Contents`.
+    pub(crate) contents: Option<&'o [u8]>,
     /// It has a reference dictionary whose transform method is DocMDP.
     pub(crate) doc_mdp: bool,
 }
@@ -310,6 +317,19 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             _ => SignatureKind::Signature,
         };
         let sub_filter = self.name(dict, within, "SubFilter")?.ok();
+        let range = self.array(dict, within, "ByteRange")?.ok();
+        let range = range.and_then(|(items, owner)| {
+            let stray = items.iter().find(|item| item.as_integer().is_none());
+            if let Some(stray) = stray {
+                self.say(owner, stray.at(), Fault::WrongType { key: "ByteRange" });
+                return None;
+            }
+            Some(items)
+        });
+        let contents = match dict.get("Contents") {
+            Some(raw) => self.string_of(raw, within, "Contents")?.ok(),
+            None => None,
+        };
         let mut doc_mdp = false;
         self.references(dict, within, |_, method, _| {
             doc_mdp |= method == Some(b"DocMDP");
@@ -320,6 +340,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             within,
             kind,
             sub_filter: sub_filter.map(SubFilter::from_name),
+            range,
+            contents,
             doc_mdp,
         })
     }

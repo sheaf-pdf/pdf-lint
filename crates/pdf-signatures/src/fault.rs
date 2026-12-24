@@ -20,6 +20,13 @@ pub enum Fault {
         /// The entry's key.
         key: &'static str,
     },
+    /// An entry has the type ISO 32000-2 gives it and not a value it gives it:
+    /// a `/P` past 1 to 3, an `/Action` of none of the three, a right by
+    /// another name; or is required and isn't there.
+    BadValue {
+        /// The entry's key.
+        key: &'static str,
+    },
     /// An entry is a reference to no object, or to `null`: it's read as
     /// absent (ISO 32000-2, 7.3.10).
     NamesNothing {
@@ -49,6 +56,7 @@ impl fmt::Display for Fault {
             Self::ReferenceLoop => f.write_str("indirect reference loop"),
             Self::DamagedObject(id) => write!(f, "object {id} is damaged"),
             Self::WrongType { key } => write!(f, "a signature's /{key} has an unexpected type"),
+            Self::BadValue { key } => write!(f, "a signature's /{key} has no value it may have"),
             Self::NamesNothing { key } => write!(f, "/{key} is a reference to no object"),
             Self::NotDirect { key } => {
                 write!(f, "a signature dictionary's /{key} is a reference")

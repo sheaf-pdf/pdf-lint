@@ -8,4 +8,6 @@ First release. Until `0.1.0` stabilizes, alpha releases may include breaking API
 
 - `Signatures` and `Signatures::read`: a file's signatures, from its catalog and its form as `pdf-forms` read it: the signature fields that have a value, their own or inherited, a certification `/Perms /DocMDP` names and no field holds, and the usage rights apart (`Signatures::usage_rights`). A value that's there and doesn't read is a signature still, with no dictionary, and `Signatures::missing` says where the file says it has signatures and none was found.
 - `Signature`: its field, its object's number, its dictionary, `SignatureKind`, `SubFilter`, and whether it certifies; and `Signature::claims`, what the signer wrote beside it (`Claims`), which nothing checks.
+- `Signature::permits_in` and `Permits`: what a signature permits after it, `Access` by its DocMDP references and its fields' `/Lock`, and the fields it locks (`Lock`, `Names`), the strictest of all that hold it, read from the revision it signed, where it's found by its `/ByteRange` and `/Contents`. Where that can't be known it permits nothing, and `Unproven` says why.
+- `Signature::rights_in`, `UsageRights` and `Rights`: what a usage rights signature grants, read from the revision it signed.
 - `Fault`, told to a `pdf_objects::fault::Sink`, and `Error`.

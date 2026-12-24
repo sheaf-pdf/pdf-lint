@@ -1,6 +1,6 @@
 # pdf-signatures
 
-PDF digital signatures (ISO 32000-2, §12.8): which signatures a file has, and what each one's dictionary says, read under ISO 32000-2's rules or as PDFium reads the same objects.
+PDF digital signatures (ISO 32000-2, §12.8): which signatures a file has, what each one's dictionary says, and what it permits after it, read under ISO 32000-2's rules or as PDFium reads the same objects.
 
 **Nothing here says a signature is valid, or whom to trust.** A signature dictionary is words in a file anyone can write: this crate reads them, and names what it reads as what the file says. Whether the signed bytes still match, whose certificate signed them, and whether you trust it are questions the crate doesn't answer yet.
 
@@ -13,6 +13,10 @@ It works over borrowed `pdf-objects` values and any `pdf_objects::Resolve` provi
   - **None found isn't told as none where the file says otherwise.** `Signatures::missing` says where the form's `/SigFlags` says it has a signature field and it has none, or its `/AcroForm` is there and doesn't read; and a file that takes a password is `Error::Unreadable`.
   - A field on a page and in no `/Fields` is found where the form was read with its pages (`pdf_forms::Form::read_on`) under `Rules::Pdfium`, which makes it the form's. Under `Rules::Iso` it's no field of the form: that read tells it, and `missing` says so where `/SigFlags` does.
 - **Says what a signature is:** its field and its object's number, whether it's a signature or a document timestamp (`SignatureKind`), how its value is encoded (`SubFilter`), and whether this revision has it as a certification (`Signature::certifies`).
+- **Says what a signature permits after it (`Signature::permits_in`):** the document's access by its DocMDP reference (`Access`: nothing, filling in, annotations too; ISO 32000-2, Table 257), and the fields its FieldMDP references and its field's `/Lock` lock (`Lock`, whose names are looked up and not held to each). The strictest of all that apply holds.
+  - **It's read from the revision that was signed.** An update can write a signature's dictionary again with its `/ByteRange` and `/Contents` and looser permissions, replace the object its field's `/Lock` names, or hang it on another field, and the signed bytes still match. So the caller gives that revision's own signatures, and the signature is found among them by its `/ByteRange` and `/Contents`, never by a number.
+  - **Without that revision it permits nothing** (`Permits::nothing`, `Unproven`), as it does where it doesn't read or its terms don't. The caller says which revision that is, and has the signed bytes checked: the crate does neither.
+- **Says what usage rights grant (`Signature::rights_in`, `Rights`)**, read from the revision they signed in the same way (ISO 32000-2, §12.8.2.3; deprecated in PDF 2.0).
 - **Gives what the signer wrote, as a claim (`Signature::claims`):** `/Name`, `/Reason`, `/Location`, `/ContactInfo` and `/M`. Nothing checks them: who signed is what the signer's certificate says, once it's checked.
 - **Tells what departs from the standard (`Fault`)** to a `pdf_objects::fault::Sink`, a value of a signature dictionary written as a reference among it (ISO 32000-2, §12.8.1 wants each direct, as an update can put another object at that number and leave the signed bytes as they were). `&mut ()` collects none and reads the same.
 

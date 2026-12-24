@@ -14,6 +14,8 @@ use pdf_structure::read::{Options, Reading};
 
 use crate::{Error, Fault, Signature, SignatureKind, Signatures, SubFilter};
 
+mod permits;
+
 const RULES: [Rules; 2] = [Rules::Iso, Rules::Pdfium];
 
 /// Objects by number, those that don't read among them.

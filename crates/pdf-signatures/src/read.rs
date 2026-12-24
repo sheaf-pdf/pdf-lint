@@ -184,6 +184,22 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         })
     }
 
+    /// `key`'s entry as an integer of 32 bits (`access::integer_of_with`):
+    /// under [`Rules::Pdfium`] as `GetIntegerFor` reads it.
+    pub(crate) fn integer(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Found<i32>, Error> {
+        let Some(raw) = dict.get(key) else {
+            return Ok(Found::Absent);
+        };
+        self.found(raw, within, key, |objects, rules, sink| {
+            access::integer_of_with(objects, raw, within, rules, sink)
+        })
+    }
+
     /// `value`'s bytes as a string (`access::string_of_with`): under
     /// [`Rules::Pdfium`] a name's too. An encrypted one is
     /// [`Error::Unreadable`], for the password it takes.

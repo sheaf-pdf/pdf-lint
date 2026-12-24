@@ -1,5 +1,5 @@
 //! PDF digital signatures (ISO 32000-2, 12.8): which signatures a file has,
-//! and what each one's dictionary says.
+//! what each one's dictionary says, and what it permits after it.
 //!
 //! **Nothing here says a signature is valid, or whom to trust.** A signature
 //! dictionary is words in a file anyone can write. This crate reads them, and
@@ -17,6 +17,12 @@
 //! - **None found isn't told as none** where the file says otherwise: a file
 //!   that takes a password is an error, and [`Signatures::missing`] says where
 //!   the form has signature fields by its flags and none by its tree.
+//! - **What a signature permits is read from the revision it signed**
+//!   ([`Signature::permits_in`]): the certification's DocMDP, the fields
+//!   FieldMDP and its field's `/Lock` lock ([`Permits`], [`Lock`]), and
+//!   likewise what usage rights grant ([`Signature::rights_in`]). A later
+//!   update can change any of them and leave the signed bytes as they were,
+//!   so without that revision a signature permits nothing.
 //! - **What a signer wrote is a claim** ([`Signature::claims`]): a name, a
 //!   reason, a date, none of them checked.
 //! - Objects are read under ISO 32000-2's rules or as PDFium reads them
@@ -89,7 +95,10 @@ mod fault;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+mod lock;
+mod permits;
 mod read;
+mod rights;
 mod signature;
 mod signatures;
 #[cfg(test)]
@@ -97,6 +106,9 @@ mod tests;
 
 pub use error::Error;
 pub use fault::Fault;
+pub use lock::{FieldLock, Lock, Names};
+pub use permits::{Access, Permits, Unproven};
+pub use rights::{Rights, UsageRights};
 pub use signature::{Claims, Signature, SignatureKind, SubFilter};
 pub use signatures::Signatures;
 
