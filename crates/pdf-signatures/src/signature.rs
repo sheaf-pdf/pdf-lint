@@ -5,7 +5,7 @@ use std::fmt;
 use pdf_objects::fault::{Sink, quote_max};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, access};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -43,7 +43,10 @@ pub(crate) struct SigDict<'o> {
     /// The object it's read within: its own, or its field's.
     pub(crate) within: Option<ObjectId>,
     kind: SignatureKind,
-    sub_filter: Option<SubFilter<'o>>,
+    pub(crate) sub_filter: Option<SubFilter<'o>>,
+    /// The signer's certificate in `/Cert`, of an `adbe.x509.rsa_sha1`
+    /// signature alone: any other has none there (ISO 32000-2, Table 255).
+    pub(crate) certificate: Option<&'o [u8]>,
     /// `/ByteRange`, where it's an array of integers written in place.
     pub(crate) range: Option<&'o [Object]>,
     /// It has `/ByteRange` more than once.
@@ -318,6 +321,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             _ => SignatureKind::Signature,
         };
         let sub_filter = self.name(dict, within, "SubFilter")?.ok();
+        let sub_filter = sub_filter.map(SubFilter::from_name);
+        let certificate = match sub_filter {
+            Some(SubFilter::X509RsaSha1) => {
+                self.by_iso(|reader| reader.certificate(dict, within))?
+            }
+            _ => None,
+        };
         let range = self.array(dict, within, "ByteRange")?.ok();
         let range = range.and_then(|(items, owner)| {
             let stray = items.iter().find(|item| item.as_integer().is_none());
@@ -340,13 +350,39 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             dict,
             within,
             kind,
-            sub_filter: sub_filter.map(SubFilter::from_name),
+            sub_filter,
+            certificate,
             range,
             range_twice: twice(dict, "ByteRange"),
             contents,
             contents_at: contents_at(dict, contents.is_some()),
             doc_mdp,
         })
+    }
+
+    /// `dict`'s `/Cert`, or the first of an array of them, which is the
+    /// signer's.
+    fn certificate(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+    ) -> Result<Option<&'o [u8]>, Error> {
+        const KEY: &str = "Cert";
+        let Some(raw) = dict.get(KEY) else {
+            return Ok(None);
+        };
+        // Looked at quietly, to know which it is: what's wrong with it is
+        // told as it's read.
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let reached = access::follow_with(objects, raw, within, &mut ())?;
+        if reached.is_some_and(|reached| reached.object.as_array().is_some()) {
+            let array = self.array(dict, within, KEY)?.ok();
+            let Some((Some(first), owner)) = array.map(|(items, at)| (items.first(), at)) else {
+                return Ok(None);
+            };
+            return Ok(self.string_of(first, owner, KEY)?.ok());
+        }
+        Ok(self.string_of(raw, within, KEY)?.ok())
     }
 
     /// Gives `each` every signature reference dictionary of `dict` (ISO

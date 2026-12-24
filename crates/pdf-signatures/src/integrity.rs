@@ -9,15 +9,18 @@ use sha2::Digest as _;
 use crate::error::Error;
 use crate::file::{Layout, SignedFile, read};
 use crate::shape::{Gap, Origin, Shape, Unplaced};
-use crate::signature::Signature;
+use crate::signature::{Signature, SubFilter};
 use crate::signed::{Claim, Signed};
+use crate::value::Value;
 
 /// How many bytes of a file are asked for at a time.
 const PIECE: u64 = 256 << 10;
 
 /// How many bytes parsing a `/Contents` may take in memory, for each of its
-/// own: a parsed value is up to 41 times as long as a hostile one's bytes.
-const PARSED: usize = 48;
+/// own. A hostile one takes 50: an attribute's values, of two bytes each at
+/// the least, are 32 each parsed, in a vector that's held at its old length
+/// and at twice that as it grows, beside two copies of the bytes.
+pub(crate) const PARSED: usize = 56;
 
 /// Whether the bytes a signature's `/ByteRange` names are the ones it signed
 /// ([`Signature::integrity`]), by the digest its value holds.
@@ -163,8 +166,9 @@ pub enum Unchecked {
     #[error("the signature's algorithm, {0}, isn't one that's checked here")]
     Algorithm(Box<str>),
     /// It holds content of its own, and its digest isn't the file's: it may
-    /// be that content's.
-    #[error("the signature holds content of its own, which its digest may be of")]
+    /// be that content's. Or, in an `adbe.pkcs7.sha1` signature, whose content
+    /// is the file's digest, it isn't that content's.
+    #[error("the signature holds content of its own, and its digest isn't told to be the file's")]
     Encapsulated,
     /// The bytes named, or some of them, were made to have the SHA-1 digest
     /// of others, by an attack that's known: a match would prove nothing.
@@ -225,7 +229,11 @@ impl Signature<'_> {
     /// 5652, 11.2), or a timestamp token's imprint (RFC 3161, 2.4.2). A
     /// signature that signs no attributes has it in its value alone, which is
     /// opened with the RSA key of the certificate it names: whose that is, it
-    /// doesn't say, and anyone could have put it there. Where
+    /// doesn't say, and anyone could have put it there. The two deprecated
+    /// encodings are read as they are ([`SubFilter`]): `adbe.pkcs7.sha1` holds
+    /// the bytes' SHA-1 digest as its content, which its own digest is of, and
+    /// `adbe.x509.rsa_sha1` is an RSA value alone, its certificate in `/Cert`.
+    /// Any other is read by what its value holds, not by its name. Where
     /// bytes come before the file's header the range is counted from the
     /// header, then from the first byte ([`Origin`]), and either that matches
     /// is intact.
@@ -329,13 +337,24 @@ impl Signature<'_> {
             return Err(Unchecked::Unplaced(why).into());
         }
         let contents = (read.contents).ok_or(Unchecked::Unplaced(Unplaced::NoContents))?;
-        let memory = contents.len().saturating_mul(PARSED);
-        if contents.len() > budget.stream_bytes() || memory > budget.memory_remaining() {
+        // Its certificate, which is beside it where it's an RSA value alone.
+        let certificate = read.certificate.unwrap_or_default();
+        let length = contents.len().saturating_add(certificate.len());
+        let memory = length.saturating_mul(PARSED);
+        if length > budget.stream_bytes() || memory > budget.memory_remaining() {
             return Err(Unchecked::Limit.into());
         }
-        budget.charge_work(contents.len() as u64)?;
+        budget.charge_work(length as u64)?;
         budget.charge_memory(memory)?;
-        let claim = Signed::read(contents).and_then(|signed| signed.claim(budget));
+        let claim = match read.sub_filter {
+            Some(SubFilter::X509RsaSha1) => Value::alone(contents, read.certificate)
+                .and_then(|value| Claim::opened(value, budget)),
+            Some(SubFilter::Pkcs7Sha1) => {
+                Signed::read(contents).and_then(|signed| signed.sha1_claim(budget))
+            }
+            // By what it holds, whatever name it goes by.
+            _ => Signed::read(contents).and_then(|signed| signed.claim(budget)),
+        };
         budget.release_memory(memory);
         claim
     }

@@ -12,6 +12,7 @@ use sha2::{Sha256, Sha512};
 use super::openssl::{DATA, DETACHED, MODULUS, NO_ATTRIBUTES, PRIVATE, STREAMED, TOKEN};
 use super::*;
 use crate::ber::Header;
+use crate::integrity::PARSED;
 use crate::{
     Checked, Covered, Digest, FileError, Integrity, Layout, Origin, SignedFile, Unchecked, Unplaced,
 };
@@ -253,6 +254,28 @@ fn indefinite(der: &[u8]) -> Vec<u8> {
     out
 }
 
+/// An `adbe.pkcs7.sha1` signature of `signed`: its content is the SHA-1
+/// digest of it, and its messageDigest is of that content.
+fn sha1_held(signed: &[u8]) -> Cms {
+    let content = sha1_checked::Sha1::digest(signed).to_vec();
+    Cms {
+        content: Some(content.clone()),
+        ..Cms::new(SHA256, &sha256(&content))
+    }
+}
+
+/// [`DATA`] signed whole by `contents`, encoded as `sub_filter`, with
+/// `/Cert` where there's one.
+fn encoded(sub_filter: &str, contents: &[u8], certificate: Option<Object>) -> Object {
+    let whole = made(&[0, DATA.len() as i64], contents);
+    let mut dict = whole.as_dict().unwrap().clone();
+    dict.set("SubFilter", Object::name(sub_filter));
+    if let Some(certificate) = certificate {
+        dict.set("Cert", certificate);
+    }
+    dict.into()
+}
+
 /// Values of a signature of `signed`, for the fuzz body to begin from.
 pub(crate) fn values(signed: &[u8]) -> Vec<Vec<u8>> {
     let token = Cms::token(SHA512, &Sha512::digest(signed)).der();
@@ -267,6 +290,16 @@ pub(crate) fn values(signed: &[u8]) -> Vec<Vec<u8>> {
         indefinite(&token),
         token,
         encapsulated.der(),
+        sha1_held(signed).der(),
+        // One alone, and the certificate the body gives it after it.
+        [
+            der(
+                OCTETS,
+                &value(&info(SHA1, &sha1_checked::Sha1::digest(signed))),
+            ),
+            own_certificate(),
+        ]
+        .concat(),
     ]
 }
 
@@ -638,6 +671,174 @@ fn a_value_past_its_modulus_is_unknown() {
     });
     let cms = Cms::valued(past.expect("one is short enough"), own_certificate());
     assert_eq!(of(&cms.der()), unknown(Unchecked::Value));
+}
+
+/// An `adbe.pkcs7.sha1` signature's content is the SHA-1 digest of the file's
+/// bytes, and its own digest, by any algorithm, is of that content (ISO
+/// 32000-2, 12.8.3.3.1): both hold where it's intact.
+#[test]
+fn a_digest_held_as_content_is_the_bytes() {
+    let of = |cms: &Cms, file: &[u8]| {
+        let value = encoded("adbe.pkcs7.sha1", &cms.der(), None);
+        over(value, file, 0, &mut Budget::default()).unwrap()
+    };
+    let intact = Integrity::Intact(checked(Digest::Sha1));
+    let broken = Integrity::Broken(checked(Digest::Sha1));
+    let held = sha1_held(DATA);
+    assert_eq!(of(&held, DATA), intact);
+    let mut changed = DATA.to_vec();
+    changed[3] ^= 1;
+    assert_eq!(of(&held, &changed), broken);
+
+    // With no signed attributes, the value signs the content's digest.
+    let content = held.content.clone().unwrap();
+    let valued = |digest: &[u8]| Cms {
+        content: Some(content.clone()),
+        ..Cms::valued(value(&info(SHA256, digest)), own_certificate())
+    };
+    assert_eq!(of(&valued(&sha256(&content)), DATA), intact);
+    assert_eq!(of(&valued(&sha256(&content)), &changed), broken);
+
+    // A digest that isn't its content's says nothing of the bytes.
+    let encapsulated = unknown(Unchecked::Encapsulated);
+    let apart = Cms {
+        content: Some(content.clone()),
+        ..Cms::new(SHA256, &sha256(DATA))
+    };
+    assert_eq!(of(&apart, DATA), encapsulated);
+    assert_eq!(of(&valued(&sha256(DATA)), DATA), encapsulated);
+    // Nor does a value of it that isn't its key's.
+    let unsigned = seq(&[seq(&[oid(SHA256)]), der(OCTETS, &sha256(&content))]);
+    let unsigned = Cms {
+        signature: value(&unsigned),
+        ..valued(&[])
+    };
+    assert_eq!(of(&unsigned, DATA), encapsulated);
+
+    // Content that's no SHA-1 digest is any signature's; none is detached.
+    let other = Cms {
+        content: Some(sha256(DATA)),
+        ..Cms::new(SHA256, &sha256(&sha256(DATA)))
+    };
+    assert_eq!(of(&other, DATA), encapsulated);
+    let beside = Cms {
+        content: Some(sha256(DATA)),
+        ..Cms::new(SHA256, &sha256(DATA))
+    };
+    assert_eq!(of(&beside, DATA), INTACT);
+    assert_eq!(of(&Cms::new(SHA256, &sha256(DATA)), DATA), INTACT);
+    // And by any other name the content is its own.
+    assert_eq!(super::integrity::of(&held.der()), encapsulated);
+}
+
+/// A held digest is read in the pieces BER may have it in, and one that starts
+/// as a piece would isn't taken for them.
+#[test]
+fn a_held_digest_is_read_whole_or_in_pieces() {
+    let starts_as_a_piece = (0..5_000_u32)
+        .map(u32::to_be_bytes)
+        .find(|bytes| sha1_checked::Sha1::digest(bytes)[0] == OCTETS);
+    let starts_as_a_piece = starts_as_a_piece.expect("one in 256 does");
+    for signed in [DATA, &starts_as_a_piece] {
+        let held = sha1_held(signed);
+        let content = held.content.as_ref().unwrap();
+        let ber = indefinite(&held.der());
+        let at = find(&ber, &der(OCTETS, content));
+        let (a, b) = content.split_at(7);
+        let pieces = [&[0x24, 0x80][..], &der(OCTETS, a), &der(OCTETS, b), &[0, 0]].concat();
+        let pieces = [&ber[..at], &pieces, &ber[at + 22..]].concat();
+        for ber in [ber, pieces] {
+            let mut dict = made(&[0, signed.len() as i64], &ber)
+                .as_dict()
+                .unwrap()
+                .clone();
+            dict.set("SubFilter", Object::name("adbe.pkcs7.sha1"));
+            let read = over(dict.into(), signed, 0, &mut Budget::default());
+            assert_eq!(read, Ok(Integrity::Intact(checked(Digest::Sha1))));
+        }
+    }
+}
+
+/// An `adbe.x509.rsa_sha1` signature is an RSA value alone, opened with the
+/// certificate in `/Cert`: the only one, or the first of an array (ISO
+/// 32000-2, 12.8.3.2, Table 255). Its digest needn't be SHA-1.
+#[test]
+fn a_value_alone_is_opened_with_the_certificate_beside_it() {
+    let of = |contents: &[u8], certificate: Option<Object>, file: &[u8]| {
+        let value = encoded("adbe.x509.rsa_sha1", contents, certificate);
+        over(value, file, 0, &mut Budget::default()).unwrap()
+    };
+    let sha1 = sha1_checked::Sha1::digest(DATA);
+    let alone = der(OCTETS, &value(&info(SHA1, &sha1)));
+    let padded = [&alone[..], &[0; 40]].concat();
+    let own = || Object::hex(own_certificate());
+    let intact = Integrity::Intact(checked(Digest::Sha1));
+    let broken = Integrity::Broken(checked(Digest::Sha1));
+    let mut changed = DATA.to_vec();
+    changed[3] ^= 1;
+    let theirs = Object::hex(&hex(DETACHED)[58..58 + 567]);
+    for certificate in [
+        own(),
+        vec![own()].into(),
+        vec![own(), 7.into()].into(),
+        theirs,
+    ] {
+        assert_eq!(of(&padded, Some(certificate.clone()), DATA), intact);
+        assert_eq!(of(&padded, Some(certificate), &changed), broken);
+    }
+    let sha256 = der(OCTETS, &value(&info(SHA256, &sha256(DATA))));
+    assert_eq!(of(&sha256, Some(own()), DATA), INTACT);
+
+    let none: Vec<Object> = vec![];
+    for certificate in [
+        None,
+        Some(7.into()),
+        Some(none.into()),
+        Some(vec![Object::from(7), own()].into()),
+        Some(Object::hex(b"0")),
+        Some(Object::hex([])),
+    ] {
+        assert_eq!(of(&alone, certificate, DATA), unknown(Unchecked::Key));
+    }
+    let malformed = unknown(Unchecked::Malformed);
+    for contents in [&alone[..40], &detached(DATA), &[0; 40]] {
+        assert_eq!(of(contents, Some(own()), DATA), malformed);
+    }
+    // The certificate is parsed within the same limits.
+    let value = encoded("adbe.x509.rsa_sha1", &alone, Some(own()));
+    let memory = PARSED * (alone.len() + own_certificate().len());
+    let read = |memory| {
+        let budget = &mut Bounds::DEFAULT.with_memory(memory).budget();
+        over(value.clone(), DATA, 0, budget).unwrap()
+    };
+    assert_eq!(read(memory - 1), unknown(Unchecked::Limit));
+    assert_eq!(read(memory), intact);
+}
+
+/// `/Cert` is read through references, in objects of their own.
+#[test]
+fn a_certificate_by_reference_is_read() {
+    let sha1 = sha1_checked::Sha1::digest(DATA);
+    let alone = der(OCTETS, &value(&info(SHA1, &sha1)));
+    let signature = encoded("adbe.x509.rsa_sha1", &alone, Some(reference(3)));
+    for third in [
+        Object::hex(own_certificate()),
+        vec![reference(4), reference(5)].into(),
+    ] {
+        let store = Store::new([
+            (1, field("a", dict! { "V" => reference(2) })),
+            (2, signature.clone()),
+            (3, third),
+            (4, Object::hex(own_certificate())),
+        ]);
+        let catalog = catalog(&[1], 3);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let (signatures, _) = read(&store, &catalog, rules);
+            let budget = &mut Budget::default();
+            let read = signatures.signed()[0].integrity(DATA, &Layout::default(), budget);
+            assert_eq!(read, Ok(Integrity::Intact(checked(Digest::Sha1))));
+        }
+    }
 }
 
 /// Each time a key opens or checks a value its work is charged first: 64 units
@@ -1080,14 +1281,26 @@ fn a_value_past_the_bounds_is_not_parsed() {
     let limit = (Ok(unknown(Unchecked::Limit)), 1);
     assert_eq!(read(Bounds::DEFAULT.with_stream_bytes(len - 1)), limit);
     assert_eq!(read(Bounds::DEFAULT.with_stream_bytes(len)).0, Ok(INTACT));
-    assert_eq!(read(Bounds::DEFAULT.with_memory(48 * len - 1)), limit);
-    assert_eq!(read(Bounds::DEFAULT.with_memory(48 * len)).0, Ok(INTACT));
+    assert_eq!(read(Bounds::DEFAULT.with_memory(PARSED * len - 1)), limit);
+    assert_eq!(
+        read(Bounds::DEFAULT.with_memory(PARSED * len)).0,
+        Ok(INTACT)
+    );
     let (past, used) = read(Bounds::DEFAULT.with_work(len as u64));
     assert!(matches!(
         past,
         Err(Error::Budget(BudgetExhausted::Work { .. }))
     ));
     assert_eq!(used, 1);
+}
+
+/// Parsing is charged past the most it's known to take: an attribute's values,
+/// two bytes each, in a vector of `n` as it grows to `2n`, beside two copies
+/// of the bytes.
+#[test]
+fn parsing_is_charged_past_what_its_least_values_take() {
+    let grown = 3 * size_of::<::der::Any>() / 2;
+    assert!(PARSED > grown + 2, "{PARSED} for {grown} and two copies");
 }
 
 /// Bytes whose SHA-1 digest others have too: the first of the two messages
@@ -1121,11 +1334,12 @@ const COLLIDES: &str = "\
 fn the_seeds_are_of_what_they_sign() {
     let read: Vec<Integrity> = values(DATA).iter().map(|value| of(value)).collect();
     let sha512 = Integrity::Intact(checked(Digest::Sha512));
-    let encapsulated = unknown(Unchecked::Encapsulated);
-    assert_eq!(
-        read,
-        [INTACT, INTACT, INTACT, sha512.clone(), sha512, encapsulated]
-    );
+    let encapsulated = || unknown(Unchecked::Encapsulated);
+    let mut expected = vec![INTACT, INTACT, INTACT, sha512.clone(), sha512];
+    // The last two are read by the names the body gives a value as well.
+    expected.extend([encapsulated(), encapsulated()]);
+    expected.push(unknown(Unchecked::Malformed));
+    assert_eq!(read, expected);
 }
 
 /// Bytes made to share their SHA-1 digest with others are neither intact nor

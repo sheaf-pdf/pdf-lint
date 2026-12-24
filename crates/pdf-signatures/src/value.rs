@@ -5,7 +5,7 @@
 use cms::cert::x509::Certificate;
 use cms::cert::x509::ext::pkix::SubjectKeyIdentifier;
 use cms::signed_data::{SignerIdentifier, SignerInfo};
-use der::asn1::{ObjectIdentifier, UintRef};
+use der::asn1::{ObjectIdentifier, OctetString, UintRef};
 use der::{Any, EncodingRules, Reader, SliceReader, Tag, Tagged};
 use pdf_objects::limits::Budget;
 use rsa::traits::PublicKeyParts;
@@ -56,6 +56,17 @@ impl Value {
         }
         let certificate = named(&signer.sid, certificates.ok_or(Unchecked::Key)?.value())?;
         Self::new(&certificate, signer.signature.as_bytes())
+    }
+
+    /// The value `contents`, an `adbe.x509.rsa_sha1` signature's, is: an OCTET
+    /// STRING alone, and its certificate beside it, in the signature's `/Cert`
+    /// (ISO 32000-2, 12.8.3.2).
+    pub(crate) fn alone(contents: &[u8], certificate: Option<&[u8]>) -> Result<Self, Stop> {
+        let signature: OctetString = reader(contents)?.decode()?;
+        let certificate = certificate.ok_or(Unchecked::Key)?;
+        let certificate = reader(certificate).and_then(|mut read| Ok(read.decode()?));
+        let certificate: Certificate = certificate.map_err(|_| Unchecked::Key)?;
+        Self::new(&certificate, signature.as_bytes())
     }
 
     /// `signature`, with `certificate`'s key.

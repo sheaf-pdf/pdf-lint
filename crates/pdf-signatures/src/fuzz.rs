@@ -3,8 +3,8 @@
 //!
 //! [`check`] parses a catalog and objects 1, 2, … split on `0xFF`, reads its
 //! form and its signatures by each rules, and holds what the crate promises,
-//! the input itself the file they sign, or, where it starts as a SEQUENCE,
-//! the value of a signature of it; [`over`] does the same of a PDF file
+//! the input itself the file they sign, or, where it starts as a SEQUENCE or
+//! an OCTET STRING, the value of a signature by each encoding; [`over`] does the same of a PDF file
 //! read by pdf-structure:
 //!
 //! 1. A read is the same whatever the sink, spends the same, and ends within
@@ -42,6 +42,7 @@ use pdf_objects::parse::{Limits, Parser};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value, dict};
 
+use crate::ber::Header;
 use crate::{
     Access, Covered, End, Error, Fault, FileError, Gap, Integrity, Layout, Lock, Origin, Permits,
     RevisionEnd, SeedValue, Shape, Signature, Signatures, SignedFile, Unplaced, Unproven,
@@ -88,7 +89,8 @@ pub const SEEDS: &[&[u8]] = &[
 /// Reads the signatures of a catalog and objects split on `0xFF`, and checks
 /// what the module's docs list.
 pub fn check(data: &[u8]) {
-    if data.first() == Some(&0x30) {
+    // A CMS SignedData, or an RSA value alone.
+    if let Some(0x30 | 0x04) = data.first() {
         return value(data);
     }
     let mut start = 0;
@@ -137,14 +139,30 @@ pub fn check(data: &[u8]) {
 /// Reads `contents` as the value of a signature of a few bytes: past a
 /// `/Contents`' own syntax, which hides a value's from a change of a byte.
 fn value(contents: &[u8]) {
-    let range = [0, 5, 5, 3].map(Object::from).to_vec();
-    let signature = dict! { "ByteRange" => range, "Contents" => Object::hex(contents) };
-    let field = dict! {
-        "T" => Object::text("a"),
-        "FT" => Object::name("Sig"),
-        "V" => signature,
+    // Of an RSA value alone, what comes after it is its certificate.
+    let end = Header::read(contents).and_then(|header| header.len.checked_add(header.length?));
+    let certificate = end.and_then(|end| contents.get(end..)).unwrap_or_default();
+    let field = |sub_filter: &str| {
+        let range = [0, 5, 5, 3].map(Object::from).to_vec();
+        let signature = dict! {
+            "SubFilter" => Object::name(sub_filter),
+            "ByteRange" => range,
+            "Contents" => Object::hex(contents),
+            "Cert" => Object::hex(certificate),
+        };
+        Object::from(dict! {
+            "T" => Object::text("a"),
+            "FT" => Object::name("Sig"),
+            "V" => signature,
+        })
     };
-    let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(field)] } };
+    let fields = [
+        "adbe.pkcs7.detached",
+        "adbe.pkcs7.sha1",
+        "adbe.x509.rsa_sha1",
+    ]
+    .map(field);
+    let catalog = dict! { "AcroForm" => dict! { "Fields" => fields.to_vec() } };
     read(&BTreeMap::new(), &catalog, SIGNED, &Layout::default());
 }
 

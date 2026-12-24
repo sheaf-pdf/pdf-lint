@@ -5,6 +5,8 @@
 //! in pieces), and only as far as the digest needs: a certificate for a signer
 //! with no signed attributes alone, one at a time, and revocation lists never.
 
+use std::slice;
+
 use cms::content_info::ContentInfo;
 use cms::signed_data::{EncapsulatedContentInfo, SignedAttributes, SignerInfo};
 use der::asn1::{ObjectIdentifier, OctetString};
@@ -12,7 +14,7 @@ use der::{Any, AnyRef, EncodingRules, Reader as _, SliceReader, Tag, TagNumber, 
 use pdf_objects::limits::Budget;
 
 use crate::ber;
-use crate::integrity::{Digest, Stop, Unchecked};
+use crate::integrity::{Digest, Stop, Unchecked, hashed};
 use crate::value::Value;
 
 /// id-signedData (RFC 5652, 5.1).
@@ -79,6 +81,15 @@ impl Claim {
             opened: None,
         })
     }
+
+    /// What `value` opens to with its own key.
+    pub(crate) fn opened(value: Value, budget: &mut Budget) -> Result<Self, Stop> {
+        let (named, digest) = value.opened(budget)?;
+        Ok(Self {
+            opened: Some(value),
+            ..Self::new(digest_named(&named)?, &digest)?
+        })
+    }
 }
 
 /// A SignedData, as far as it's read.
@@ -133,25 +144,53 @@ impl Signed {
             let info = self.content.econtent.as_ref();
             return imprint(info.ok_or(Unchecked::Malformed)?);
         }
-        let claim = match &self.signer.signed_attrs {
-            Some(attributes) => self.message_digest(attributes)?,
-            None => self.opened(budget)?,
-        };
         Ok(Claim {
             encapsulated: self.content.econtent.is_some(),
-            ..claim
+            ..self.content_digest(budget)?
         })
     }
 
-    /// The digest its value is of, where it signs no attributes: it signs the
-    /// content's own then (RFC 5652, 5.4).
-    fn opened(&self, budget: &mut Budget) -> Result<Claim, Stop> {
-        let value = Value::of_signer(&self.signer, self.certificates.as_ref())?;
-        let (named, digest) = value.opened(budget)?;
-        Ok(Claim {
-            opened: Some(value),
-            ..Claim::new(digest_named(&named)?, &digest)?
-        })
+    /// What an `adbe.pkcs7.sha1` signature says (ISO 32000-2, 12.8.3.3.1): its
+    /// content is the SHA-1 digest of the file's bytes, and its own digest is
+    /// of that content, which is held to it here. One whose content is
+    /// anything else is read as any other signature.
+    pub(crate) fn sha1_claim(&self, budget: &mut Budget) -> Result<Claim, Stop> {
+        let content = match &self.content.econtent {
+            Some(content) if content.tag() == Tag::OctetString => content,
+            _ => return self.claim(budget),
+        };
+        let length = Digest::Sha1.len();
+        // As it's written, or in pieces, which are longer than it is.
+        let content = match content.value() {
+            whole if whole.len() == length => whole.to_vec(),
+            _ => octets(content)?,
+        };
+        if content.len() != length {
+            return self.claim(budget);
+        }
+        let own = self.content_digest(budget)?;
+        let whole = 0..length as u64;
+        let hash = hashed(own.digest, &content[..], slice::from_ref(&whole), budget)?;
+        let signed = match &own.opened {
+            Some(value) => value.signs(own.digest, &hash, budget)?,
+            None => true,
+        };
+        if hash != own.value || !signed {
+            return Err(Unchecked::Encapsulated.into());
+        }
+        Ok(Claim::new(Digest::Sha1, &content)?)
+    }
+
+    /// The digest of its content: what its signed attributes hold, or, of one
+    /// that signs none, what its value is of (RFC 5652, 5.4).
+    fn content_digest(&self, budget: &mut Budget) -> Result<Claim, Stop> {
+        match &self.signer.signed_attrs {
+            Some(attributes) => self.message_digest(attributes),
+            None => Claim::opened(
+                Value::of_signer(&self.signer, self.certificates.as_ref())?,
+                budget,
+            ),
+        }
     }
 
     /// The digest its signed attributes hold.
