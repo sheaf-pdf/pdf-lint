@@ -7,6 +7,7 @@
 
 use chacha20::ChaCha20Rng;
 use pdf_linearize::family::{self, Error, Options, Rc4};
+use pdf_linearize::plan;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
 use pdf_objects::parse::Parser;
 use pdf_objects::serialize;
@@ -1334,6 +1335,47 @@ fn an_object_at_the_number_an_encryptor_writes_its_dictionary_at_is_refused() {
         "{refused}"
     );
     assert_eq!(out, [7]);
+}
+
+#[test]
+fn an_encryption_dictionary_that_s_a_page_or_the_catalog_is_refused() {
+    let dictionary = ObjectId::new(4, 0);
+    let named = |from: &str, to: &str, edit: fn(&mut Dict)| {
+        let edited = |dict: &mut Dict| {
+            in_hex(dict);
+            edit(dict);
+        };
+        let bytes = hand_made(KEYS[1].1, false, edited, &[]);
+        // As long as what they replace, so the offsets stand.
+        assert_eq!(from.len(), to.len());
+        let at = (bytes.windows(from.len()).position(|w| w == from.as_bytes())).unwrap();
+        let mut bytes = bytes;
+        bytes[at..at + from.len()].copy_from_slice(to.as_bytes());
+        bytes
+    };
+    let page = named("/Kids [3 0 R]", "/Kids [4 0 R]", |_| {});
+    let catalog = named("/Root 1 0 R", "/Root 4 0 R", |dict| {
+        dict.set("Type", Object::name("Catalog"));
+        dict.set("Pages", Object::reference(2));
+    });
+    let mut other = Vec::new();
+    for (bytes, why) in [
+        (&page, plan::Error::NoPage(dictionary)),
+        (&catalog, plan::Error::NoCatalog(dictionary)),
+    ] {
+        let new = created("new", true);
+        for options in kinds() {
+            other.push(own(bytes, "", &options).map(|(out, _)| out.len()));
+            other.push(under(bytes, "", None, &options).map(|(out, _)| out.len()));
+            other.push(under(bytes, "", Some(&new), &options).map(|(out, _)| out.len()));
+        }
+        for refused in other.drain(..) {
+            assert!(
+                matches!(&refused, Err(Error::Plan(said)) if *said == why),
+                "{refused:?}, not {why:?}"
+            );
+        }
+    }
 }
 
 #[test]

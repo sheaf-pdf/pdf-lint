@@ -25,6 +25,7 @@ First release. It's an alpha: any alpha may change the API, and each entry here 
 
 - Under RC4, a string or stream that would go at a keystream the file read used is refused (`family::Error::Write` of pdf-structure's `Unencryptable::Keystream`). A caller who accepts what that leaks tells the encryptor to reuse them, and `family::Linearized::keystreams_reused` lists each object so written. `family::Options::rc4` says the same for `linearize_bytes`.
 - Under an encryption, a direct `/Info` is written as an encrypted object that the trailer names, as a trailer isn't encrypted.
+- A file whose page tree lists its encryption dictionary as a page, or whose catalog is it, is refused (`plan::Error::NoPage`, `plan::Error::NoCatalog`), whatever it's written under.
 - What a file's object streams hid is in the clear once it's written unpacked, as only strings and streams are encrypted (7.6). A caller who minds packs, under an encryption that does.
 - The hint stream's data is encrypted with the rest. PDFium reads hints before a password is given, so it reads an encrypted file's pages without them.
 - A `Debug` of facts or of a layout holds no byte of the hint data or of the layout's bytes, as decrypted hint data is plaintext. A span's fields are numbers alone.
