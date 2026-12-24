@@ -4844,24 +4844,36 @@ fn a_square_or_circle_with_no_color_is_stroked_in_black() {
     }
 }
 
-/// A shape built with no stroke says so in its dictionary, by an empty `/C`:
-/// its appearance made from that is the one it was built with, and one with
+/// A shape or a line built with no stroke says so in its dictionary, by an
+/// empty `/C`: its appearance made from that is the one it was built with, and one with
 /// a stroke's is too.
 #[test]
 fn a_shape_built_with_no_stroke_is_read_as_one() {
     let rect = Rect::new(10.0, 10.0, 100.0, 60.0);
     let red = AnnotColor::Rgb([1.0, 0.0, 0.0]);
     let store = Store::default();
-    for kind in [ShapeKind::Square, ShapeKind::Circle] {
+    let shape = |kind| move |style: &PaintStyle| BuiltAnnot::shape(kind, rect, style);
+    let line = |style: &PaintStyle| {
+        let (start, end) = (Point::new(10.0, 10.0), Point::new(100.0, 60.0));
+        let endings = (LineEnding::OpenArrow, LineEnding::Circle);
+        BuiltAnnot::line(start, end, endings, style)
+    };
+    type Build<'b> = &'b dyn Fn(&PaintStyle) -> BuiltAnnot;
+    let kinds: [(&str, Build<'_>); 3] = [
+        ("square", &shape(ShapeKind::Square)),
+        ("circle", &shape(ShapeKind::Circle)),
+        ("line", &line),
+    ];
+    for (kind, build) in kinds {
         for (stroke, fill) in [(None, Some(red)), (None, None), (Some(red), None)] {
-            let built = BuiltAnnot::shape(kind, rect, &PaintStyle::new(stroke, fill));
+            let built = build(&PaintStyle::new(stroke, fill));
             for rules in [Rules::Iso, Rules::Pdfium] {
                 let budget = &mut Budget::default();
                 let read =
                     Annot::from_dict(&store.objects, &built.dict, None, rules, budget).unwrap();
                 assert_eq!(read.color(), stroke.or(Some(AnnotColor::Transparent)));
                 assert!(built.normal_ap.is_some());
-                assert!(synth_annot(&read) == built.normal_ap, "{kind:?} {stroke:?}");
+                assert!(synth_annot(&read) == built.normal_ap, "{kind} {stroke:?}");
             }
         }
     }
