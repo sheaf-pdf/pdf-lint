@@ -482,12 +482,12 @@ impl DestTable {
     }
 }
 
-/// A sink that marks where a walk of `/Names/Dests` stopped short: past
-/// its depth, or past its work.
-struct TreeSink<'a, S: ?Sized> {
-    inner: &'a mut S,
-    deep: &'a mut bool,
-    spent: &'a mut bool,
+/// A sink that marks where a walk of a name tree stopped short: past its
+/// depth, or past its work.
+pub(crate) struct TreeSink<'a, S: ?Sized> {
+    pub(crate) inner: &'a mut S,
+    pub(crate) deep: &'a mut bool,
+    pub(crate) spent: &'a mut bool,
 }
 
 impl<S: Sink<Fault> + ?Sized> Sink<Fault> for TreeSink<'_, S> {

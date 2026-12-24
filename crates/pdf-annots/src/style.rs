@@ -617,6 +617,13 @@ pub struct AppearanceChars {
     pub down_caption: Option<String>,
     /// Caption/icon layout position (`/TP`, `0..=6`).
     pub text_position: Option<i32>,
+    /// Normal icon (`/I`): the number of the stream a push button shows in
+    /// its normal appearance, which isn't read. `None` where there's none, or
+    /// none that's a stream.
+    /// [`AnnotMut::set_appearance_chars`](crate::AnnotMut::set_appearance_chars)
+    /// writes it in a `/MK` it makes, and leaves the `/I` of a direct one as it
+    /// is, whatever this says.
+    pub icon: Option<ObjectId>,
 }
 
 impl fmt::Debug for AppearanceChars {
@@ -638,6 +645,7 @@ impl fmt::Debug for AppearanceChars {
                 &self.down_caption.as_ref().map(String::len),
             )
             .field("text_position", &self.text_position)
+            .field("icon", &self.icon)
             .finish()
     }
 }
@@ -657,6 +665,7 @@ pub(crate) fn read_mk<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let rollover_caption = reader.text_entry(mk, mk_id, "RC")?;
     let down_caption = reader.text_entry(mk, mk_id, "AC")?;
     let text_position = reader.int_entry(mk, mk_id, "TP")?;
+    let icon = reader.stream_entry(mk, mk_id, "I")?;
     Ok(Some(AppearanceChars {
         rotation,
         border_color,
@@ -665,5 +674,6 @@ pub(crate) fn read_mk<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         rollover_caption,
         down_caption,
         text_position,
+        icon,
     }))
 }

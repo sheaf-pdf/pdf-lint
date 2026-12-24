@@ -14,9 +14,20 @@
 //!   nearest ancestor's, and for the default appearance and quadding the
 //!   form's after that; under PDFium's rules, a maximum length neither gives
 //!   is the first of the field's widgets' to hold one ([`Field::max_len`]).
-//! - A [`Widget`] is a kid with no partial name and no kids of its own, or the
-//!   field's own dictionary; [`Widget::annot`] reads it as a
-//!   [`pdf_annots::Annot`].
+//! - A [`Widget`] is a kid with no partial name and no kids of its own (beside
+//!   a kid that is a field, under PDFium's rules alone), or the field's own
+//!   dictionary; [`Form::terminals`] reaches each one, and [`Widget::annot`]
+//!   reads it as a [`pdf_annots::Annot`].
+//! - [`Form::read_on`] reads the form with its document's pages, and says
+//!   where each widget is on them ([`Form::placed`]), adopting under
+//!   PDFium's rules those no field of `/Fields` has
+//!   ([`Widget::is_adopted`], [`Field::is_adopted`]); [`Form::read`] reads no
+//!   page.
+//! - [`Form::calculation_order`] gives the fields `/CO` lists, in the order
+//!   their scripts calculate them, and [`Form::alternate_name`] a field's
+//!   name for a person (`/TU`). [`Form::additional_actions`] gives what a
+//!   field's events do (`/AA`), and [`Form::scripts`] where the scripts one
+//!   runs are, their text decoded when it's asked for.
 //! - A choice field's options and selection, and a button field's export
 //!   values ([`Field::options`], [`Field::selected`], [`Field::selection`]),
 //!   are found with the field and decoded when they're asked for
@@ -45,7 +56,9 @@
 //!   `FieldFont` reads, and `appearance::text_for_widget` makes a `Widget`'s from
 //!   what this crate reads. With `embed` too, `appearance::text_with_fallback`
 //!   draws what the field's font can't in a TrueType program the caller gives,
-//!   and returns the glyphs it drew, for the caller to embed.
+//!   and returns the glyphs it drew, for the caller to embed;
+//!   `appearance::combo_box_with_fallback`, `list_box_with_fallback`, and
+//!   `push_button_with_fallback` do so for a choice field and a push button.
 //! - [`default_resources::font_name`] gives the name a writer puts a font under
 //!   in the form's default resources, where no other font holds it, for a
 //!   default appearance string to name it by, and
@@ -143,9 +156,11 @@ pub use pdf_gfx;
 pub use pdf_objects;
 pub use pdf_semantics;
 
+mod adopt;
 #[cfg(feature = "text-layout")]
 pub mod appearance;
 pub mod default_resources;
+mod entries;
 mod error;
 mod fault;
 mod field;
@@ -158,6 +173,7 @@ pub mod group;
 mod hygiene;
 mod kind;
 mod limits;
+mod pages;
 mod phases;
 mod read;
 #[cfg(test)]
@@ -165,7 +181,11 @@ mod tests;
 #[cfg(test)]
 mod tests_buttons;
 #[cfg(test)]
+mod tests_entries;
+#[cfg(test)]
 mod tests_group;
+#[cfg(test)]
+mod tests_pages;
 #[cfg(test)]
 mod tests_register;
 
@@ -178,4 +198,5 @@ pub use field::{
 pub use form::Form;
 pub use kind::FormKind;
 pub use limits::{COMB_CELLS, Cap, FIELD_DEPTH};
+pub use pages::{FormPage, Placed};
 pub use pdf_annots::Quadding;

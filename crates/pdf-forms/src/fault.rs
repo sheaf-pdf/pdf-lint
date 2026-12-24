@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use pdf_objects::ObjectId;
+use pdf_objects::{ObjectId, Unreadable};
 
 /// Recoverable specification departure reported to a
 /// [`pdf_objects::fault::Sink`].
@@ -36,8 +36,8 @@ pub enum Fault {
     /// A field lies deeper than [`FIELD_DEPTH`](crate::FIELD_DEPTH); it and
     /// its descendants are left out.
     TooDeep,
-    /// A terminal field has no `/FT`, its own or inherited, or one that names no
-    /// field type.
+    /// A terminal field, or one with a widget among its kids, has no `/FT`, its
+    /// own or inherited, or one that names no field type.
     MissingFieldType,
     /// A field's `/Parent` is absent or doesn't name the field whose `/Kids`
     /// lists it.
@@ -45,7 +45,26 @@ pub enum Fault {
     /// A field without `/Kids` at the top of the tree has no partial name
     /// (`/T`).
     MissingName,
-    /// Underlying departure reported by `pdf-annots` while a widget was read.
+    /// A widget annotation of a page the form was read with
+    /// ([`Form::read_on`](crate::Form::read_on)) is no widget of a field
+    /// `/Fields` reaches, told once for a widget that's listed more than once,
+    /// and also of one [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules)
+    /// adopts ([`Widget::is_adopted`](crate::Widget::is_adopted)).
+    WidgetInNoField,
+    /// A page's `/Annots`, an element of it, or what makes one a field's
+    /// widget, doesn't read, for a reason that's its own (a cap, a bound, a
+    /// filter the reader doesn't take). The form is read without it: a widget
+    /// there is given no place, or, under
+    /// [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules), may not be
+    /// adopted ([`Form::read_on`](crate::Form::read_on)).
+    AnnotUnread(Unreadable),
+    /// An element of the form's `/CO` names no field of the form
+    /// ([`Form::calculation_order`](crate::Form::calculation_order)); it is
+    /// left out.
+    CalculationNoField,
+    /// Underlying departure reported by `pdf-annots` while a widget was read,
+    /// or of an action of a field's, which is told as a widget's own is
+    /// (`pdf_annots::Fault::Semantics`).
     Annot(pdf_annots::Fault),
     /// Underlying departure reported by `pdf-gfx` while a field's default
     /// appearance string (`/DA`), its own, inherited, or the form's, was
@@ -91,9 +110,18 @@ impl fmt::Display for Fault {
             Self::DirectField => f.write_str("a field is a direct dictionary"),
             Self::FieldLoop(id) => write!(f, "field {id} is reached more than once"),
             Self::TooDeep => f.write_str("the field tree is deeper than the depth limit"),
-            Self::MissingFieldType => f.write_str("a terminal field has no field type"),
+            Self::MissingFieldType => f.write_str("a field has no field type"),
             Self::ParentMismatch => f.write_str("a field's /Parent doesn't name its parent"),
             Self::MissingName => f.write_str("a top-level field has no partial name"),
+            Self::WidgetInNoField => {
+                f.write_str("a page's widget is in no field the form's /Fields reaches")
+            }
+            Self::AnnotUnread(unread) => {
+                write!(f, "a page's annotation is passed over: {unread}")
+            }
+            Self::CalculationNoField => {
+                f.write_str("an element of the form's /CO names no field of the form")
+            }
             Self::Annot(inner) => write!(f, "{inner}"),
             // Its `/DA` departures in `pdf_gfx::Fault`'s own words, as
             // `pdf-annots` words them in a widget's own.

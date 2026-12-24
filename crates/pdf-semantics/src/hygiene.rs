@@ -9,7 +9,7 @@ use crate::fault::Fault;
 use crate::fuzz::one_line;
 use crate::lim::{Lim, read_metadata, read_xmp};
 use crate::xmp::{self, ClaimError, Claims, XmpWhy};
-use crate::{action, date, dest, files, info, labels, ocg, outlines, pages, tree, viewer};
+use crate::{action, date, dest, files, info, labels, ocg, outlines, pages, script, tree, viewer};
 
 /// A word a file might give a message to quote: ESC and a terminal's
 /// sequence, CR, LF, `"`, `\`, a right-to-left override, and past 40
@@ -122,6 +122,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         .to_string(),
         chain(&dest::Error::Unreadable(unreadable.clone())).to_string(),
         chain(&action::Error::Unreadable(unreadable.clone())).to_string(),
+        chain(&script::Error::Unreadable(unreadable.clone())).to_string(),
         chain(&outlines::Error::Unreadable(unreadable.clone())).to_string(),
         chain(&pages::Error::Unreadable(unreadable.clone())).to_string(),
         chain(&crate::Error::from(dest::Error::Unreadable(unreadable))).to_string(),
@@ -319,6 +320,25 @@ fn each_debug_and_message_is_bounded() {
     debugs.push(("action::Action", format!("{actions:?}")));
     debugs.push(("action::AdditionalActions", format!("{additional:?}")));
     debugs.push(("action::OpenAction", format!("{opened:?}")));
+    // A script, a string and a stream, and the document's own by a name.
+    let scripts = [Object::bytes(bytes()), Object::from(ObjectId::new(5, 0))]
+        .map(|js| dict! { "S" => Object::name("JavaScript"), "JS" => js });
+    let held = std::collections::BTreeMap::from([(
+        ObjectId::new(5, 0),
+        Object::from(pdf_objects::Stream::new(dict! {}, data())),
+    )]);
+    let listed: Vec<Object> = (scripts.into_iter())
+        .flat_map(|action| [Object::bytes(bytes()), Object::from(action)])
+        .collect();
+    let catalog = dict! { "Names" => dict! { "JavaScript" => dict! { "Names" => listed } } };
+    let mut budget = pdf_objects::limits::Budget::default();
+    let rules = pdf_objects::Rules::Iso;
+    let read = script::document(&held, &catalog, rules, &mut budget, &mut ()).unwrap();
+    assert_eq!(read.len(), 2);
+    for own in &read {
+        debugs.push(("script::DocumentScript", format!("{own:?}")));
+        debugs.push(("script::Script", format!("{:?}", own.script)));
+    }
     let item = outlines::OutlineItem {
         id: Some(id),
         title: long.clone(),
@@ -481,6 +501,11 @@ fn each_debug_and_message_is_bounded() {
             "action::Error",
             format!("{:?}", action::Error::Unreadable(unreadable.clone())),
             action::Error::Unreadable(unreadable.clone()).to_string(),
+        ),
+        (
+            "script::Error",
+            format!("{:?}", script::Error::Unreadable(unreadable.clone())),
+            script::Error::Unreadable(unreadable.clone()).to_string(),
         ),
         (
             "outlines::Error",

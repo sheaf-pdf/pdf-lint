@@ -392,9 +392,7 @@ impl Program {
                 }
                 Op::Abs => match stack.pop() {
                     Some(Val::Int(i)) => {
-                        let v = i
-                            .checked_abs()
-                            .map_or_else(|| Val::Real(-(i as f32)), Val::Int);
+                        let v = i.checked_abs().map_or(Val::Real(-(i as f32)), Val::Int);
                         stack.push_within(v);
                     }
                     Some(Val::Real(r)) => stack.push_within(Val::Real(sanitize_f32(r.abs()))),
@@ -403,9 +401,7 @@ impl Program {
                 },
                 Op::Neg => match stack.pop() {
                     Some(Val::Int(i)) => {
-                        let v = i
-                            .checked_neg()
-                            .map_or_else(|| Val::Real(-(i as f32)), Val::Int);
+                        let v = i.checked_neg().map_or(Val::Real(-(i as f32)), Val::Int);
                         stack.push_within(v);
                     }
                     Some(Val::Real(r)) => stack.push_within(Val::Real(sanitize_f32(-r))),
@@ -420,7 +416,7 @@ impl Program {
                         (Val::Int(ia), Val::Int(ib)) => {
                             let v = ia
                                 .checked_add(ib)
-                                .map_or_else(|| Val::Real((ia as f32) + (ib as f32)), Val::Int);
+                                .map_or(Val::Real((ia as f32) + (ib as f32)), Val::Int);
                             stack.push_within(v);
                         }
                         _ => {
@@ -439,7 +435,7 @@ impl Program {
                         (Val::Int(ia), Val::Int(ib)) => {
                             let v = ia
                                 .checked_sub(ib)
-                                .map_or_else(|| Val::Real((ia as f32) - (ib as f32)), Val::Int);
+                                .map_or(Val::Real((ia as f32) - (ib as f32)), Val::Int);
                             stack.push_within(v);
                         }
                         _ => {
@@ -458,7 +454,7 @@ impl Program {
                         (Val::Int(ia), Val::Int(ib)) => {
                             let v = ia
                                 .checked_mul(ib)
-                                .map_or_else(|| Val::Real((ia as f32) * (ib as f32)), Val::Int);
+                                .map_or(Val::Real((ia as f32) * (ib as f32)), Val::Int);
                             stack.push_within(v);
                         }
                         _ => {

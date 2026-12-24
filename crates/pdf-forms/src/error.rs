@@ -16,13 +16,15 @@ use crate::limits::Cap;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// One of `pdf-annots`' constants was passed while a widget was read.
+    /// One of the constants [`Cap`] names was passed.
     #[error("exceeded cap on {0}")]
     Limit(Cap),
     /// What the read reaches or keeps is past what's left of the caller's
-    /// budget: a unit of work each field and widget of the tree and each item
-    /// of a value, of its options or of its selected indexes, and of memory
-    /// what's kept of them and what a field's font decompresses to.
+    /// budget: a unit of work each field and widget of the tree, each item
+    /// of a value, of its options or of its selected indexes, each element of
+    /// the form's `/CO` and of a page's `/Annots`, and each action gone
+    /// through; and of memory what's kept of them and what a field's font
+    /// decompresses to.
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),
     /// An object or stream could not be read for a caller-level reason (locked
@@ -30,8 +32,9 @@ pub enum Error {
     /// its `source()` are the resolver's.
     #[error(transparent)]
     Unreadable(#[from] Unreadable),
-    /// An error of `pdf-annots`, reading a widget, of a kind this crate
-    /// doesn't name: its words and its `source()` are that error's.
+    /// An error of `pdf-annots`, reading a widget or, as it wraps one, a
+    /// field's actions, of a kind this crate doesn't name: its words and its
+    /// `source()` are that error's.
     #[error(transparent)]
     Annots(pdf_annots::Error),
     /// An error of `pdf-fonts`, reading a field's font, of a kind this crate

@@ -584,6 +584,16 @@ fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
 /// flattening never removes the content under a mark, so drawing one would
 /// only make the page look redacted.
 ///
+/// An annotation that doesn't read, or whose appearance doesn't, stays on the
+/// page with its pop-up, and the plan lists it
+/// ([`unread`](pdf_annots::FlattenPlan::unread)): a caller that means to
+/// leave nothing interactive on the page looks there.
+///
+/// In a tagged document (its catalog has a `/StructTreeRoot`), ask for what's
+/// drawn to be marked as artifacts
+/// ([`with_artifact`](pdf_annots::FlattenOpts::with_artifact)): nothing here
+/// looks for one, nor changes the structure tree.
+///
 /// # Errors
 ///
 /// With nothing changed: [`Error::NoPageTree`] if `page_id` is not a

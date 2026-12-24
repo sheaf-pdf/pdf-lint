@@ -11,7 +11,9 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId, Unreadable, Why, chain, dict};
 
 use crate::tests::Store;
-use crate::{AnnotColor, AnnotMut, BuiltAnnot, Cap, Error, Fault, TextIcon, page_annots_with};
+use crate::{
+    AnnotColor, AnnotMut, BuiltAnnot, Cap, Error, Fault, TextIcon, UnreadAnnot, page_annots_with,
+};
 
 /// Panics unless `words` are one line for a person: no character Rust's `{:?}`
 /// escapes, as a quote escapes the file's text, but `"`, `'` and `\`: no
@@ -86,6 +88,10 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Error::NoPage(id),
     ];
     said.extend(errors.iter().map(|error| chain(error).to_string()));
+    said.extend(errors.map(|error| {
+        let (index, id) = (3, Some(id));
+        chain(&UnreadAnnot { index, id, error }).to_string()
+    }));
 
     // Reading a page whose annotations are named, dated, coloured and
     // given a default appearance in such words.

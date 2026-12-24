@@ -1,6 +1,8 @@
 //! The field tree read from arbitrary bytes (`pdf_forms::fuzz::check`),
 //! checking fault-sink invariance, the tree's shape, its caps, and `Debug`
-//! hygiene, reading its fields' options and selections, pressing each button
+//! hygiene, the form read with its pages and its widgets' places on them,
+//! reading its calculation order and its fields' alternate names, actions and
+//! scripts, reading its fields' options and selections, pressing each button
 //! field's widgets, and making the appearance of each widget of its text,
 //! button, and choice fields; the same bytes cut into a button group and its
 //! presses, and into a check box, a radio button, a push button, a combo

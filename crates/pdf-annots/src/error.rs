@@ -1,7 +1,7 @@
 //! Hard errors returned when reading, writing or flattening annotations.
 
 use pdf_objects::limits::BudgetExhausted;
-use pdf_objects::{ObjectId, Unreadable};
+use pdf_objects::{ObjectId, Unreadable, Why};
 
 use crate::limits::Cap;
 
@@ -46,10 +46,31 @@ pub enum Error {
     NoPage(ObjectId),
 }
 
+impl Error {
+    /// Whether it's of the one annotation it was met reading, which the rest
+    /// of a page is read without: a constant passed, or an object that
+    /// doesn't read for one of the reasons named here, the reading's own
+    /// bounds among them, which cut one object off and leave the others. A
+    /// password and the byte source, which any other object would meet too,
+    /// are the call's, as is the budget run out, and so is any reason added
+    /// since, which nothing here says is an annotation's own.
+    pub(crate) const fn is_one_annotation_s(&self) -> bool {
+        match self {
+            Self::Limit(_) => true,
+            Self::Unreadable(unreadable) => matches!(
+                unreadable.why,
+                Why::Damaged | Why::Limit | Why::Bounds | Why::Capped | Why::Filter | Why::Detached
+            ),
+            _ => false,
+        }
+    }
+}
+
 impl From<pdf_semantics::action::Error> for Error {
     fn from(err: pdf_semantics::action::Error) -> Self {
         match err {
             pdf_semantics::action::Error::TooLong => Self::Limit(Cap::ActionChain),
+            pdf_semantics::action::Error::Budget(spent) => Self::Budget(spent),
             pdf_semantics::action::Error::Unreadable(u) => Self::Unreadable(u),
             other => Self::Semantics(other.into()),
         }

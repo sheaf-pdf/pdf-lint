@@ -434,7 +434,8 @@ pub fn geom<'o, O: Resolve<'o> + Copy>(
 }
 
 /// Reads `page`'s `/Annots` array under `rules`, within `budget`, without
-/// collecting non-fatal faults.
+/// collecting non-fatal faults. One annotation that doesn't read fails it:
+/// [`annots_each`](fn@annots_each) gives the others.
 ///
 /// # Errors
 ///
@@ -474,6 +475,35 @@ where
     )?)
 }
 
+/// [`annots_with`](fn@annots_with), but reading on past an annotation that
+/// doesn't read, which is a [`pdf_annots::UnreadAnnot`] in its place
+/// ([`pdf_annots::page_annots_each`]): a page with one whose action chain is
+/// past a cap, say, gives the others.
+///
+/// # Errors
+///
+/// [`Error::Annots`] for what's no annotation's own: `/Annots` itself doesn't
+/// read, an object doesn't for a password or the byte source, or `budget` runs
+/// out.
+pub fn annots_each<'o, O, K>(
+    objects: O,
+    page: &pages::Page<'o>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut K,
+) -> Result<Vec<Result<pdf_annots::Annot<'o>, pdf_annots::UnreadAnnot>>, Error>
+where
+    O: Resolve<'o>,
+    K: Sink<pdf_annots::Fault> + ?Sized,
+{
+    let Some(dict) = page.dict else {
+        return Ok(Vec::new());
+    };
+    Ok(pdf_annots::page_annots_each(
+        objects, dict, page.id, rules, budget, sink,
+    )?)
+}
+
 /// Plans flattening of `page`'s annotations according to `opts`
 /// ([`pdf_annots::plan_flatten`]), its `/Annots` and each appearance's
 /// `/BBox` and `/Matrix` read under `rules`, within `budget`.
@@ -482,6 +512,11 @@ where
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
 /// flattening never removes the content under a mark, so drawing one would
 /// only make the page look redacted.
+///
+/// An annotation that doesn't read, or whose appearance doesn't, stays on the
+/// page with its pop-up, and the plan lists it
+/// ([`unread`](pdf_annots::FlattenPlan::unread)): a caller that means to
+/// leave nothing interactive on the page looks there.
 ///
 /// To write the plan ([`apply`](pdf_annots::FlattenPlan::apply),
 /// [`combine_with_page`](pdf_annots::FlattenPlan::combine_with_page)) takes the
@@ -493,7 +528,9 @@ where
 ///
 /// # Errors
 ///
-/// [`Error::Annots`] if `/Annots` or an appearance Form XObject fails to read.
+/// [`Error::Annots`] as [`pdf_annots::plan_flatten`] fails: the page's
+/// `/Annots` doesn't read, an object of an annotation doesn't for a password or
+/// the byte source, or `budget` runs out.
 pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
     objects: O,
     page: &pages::Page<'o>,

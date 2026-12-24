@@ -360,6 +360,120 @@ def cases():
         },
     )
 
+    # A nameless widget beside a named kid is its parent's, so its own /Ff and
+    # /V say nothing and the parent's hold, in either order of the kids.
+    named = b"<< /T (a) /Parent %d 0 R " + WIDGET + b" "
+    add(
+        "forms-mixed-kids-own-entries",
+        b"[5 0 R 8 0 R]",
+        b"[6 0 R 7 0 R 9 0 R 10 0 R]",
+        {
+            5: b"<< /T (top) /FT /Tx /Ff 4096 /V (top) /Kids [6 0 R 7 0 R] >>",
+            6: named % 5 + rect(0) + b" >>",
+            7: widget(5, 1, b"/Ff 0 /V (own)"),
+            8: b"<< /T (rev) /FT /Tx /Ff 4096 /V (rev) /Kids [10 0 R 9 0 R] >>",
+            9: named % 8 + rect(2) + b" >>",
+            10: widget(8, 3, b"/FT /Btn /Ff 32768 /V (own)"),
+        },
+    )
+    # A type only a nameless widget has is its parent's, with the widget's
+    # /Ff over the parent's own: the first widget's that has a type, by
+    # reference too, alone or beside a named kid (each here with a type and
+    # flags of its own); and none where the parent's /FT is there and names
+    # nothing.
+    typed = b"<< /T (a) /FT /Tx /Ff 0 /Parent %d 0 R " + WIDGET + b" "
+    radio = b"/FT /Btn /Ff 32768"
+    add(
+        "forms-type-on-widget",
+        b"[5 0 R 7 0 R 11 0 R 15 0 R 18 0 R 21 0 R]",
+        b"[6 0 R 8 0 R 9 0 R 10 0 R 12 0 R 13 0 R 14 0 R 16 0 R 17 0 R 19 0 R 20 0 R 22 0 R 23 0 R]",
+        {
+            5: b"<< /T (alone) /V (v) /Kids [6 0 R] >>",
+            6: widget(5, 0, b"/FT /Tx /Ff 4096"),
+            7: b"<< /T (second) /Ff 1 /V (v) /Kids [8 0 R 9 0 R 10 0 R] >>",
+            8: typed % 7 + rect(1) + b" >>",
+            9: widget(7, 2),
+            10: widget(7, 3, radio),
+            11: b"<< /T (two) /V (v) /Kids [12 0 R 13 0 R 14 0 R] >>",
+            12: typed % 11 + rect(4) + b" >>",
+            13: widget(11, 5, b"/FT 50 0 R /Ff 51 0 R"),
+            14: widget(11, 6, radio),
+            15: b"<< /T (flags) /Ff 4096 /V (v) /Kids [16 0 R 17 0 R] >>",
+            16: typed % 15 + rect(7) + b" >>",
+            17: widget(15, 8, b"/FT /Tx /V (own)"),
+            18: b"<< /T (null) /FT null /V (v) /Kids [19 0 R 20 0 R] >>",
+            19: typed % 18 + rect(9) + b" >>",
+            20: widget(18, 10, radio),
+            21: b"<< /T (dangling) /FT 99 0 R /V (v) /Kids [22 0 R 23 0 R] >>",
+            22: typed % 21 + rect(11) + b" >>",
+            23: widget(21, 12, radio),
+            50: b"/Tx",
+            51: b"4096",
+        },
+    )
+    # The parent beside a type its own parent has: the widget's is taken
+    # where the first kid is named, and the inherited one kept where the
+    # first is the widget.
+    add(
+        "forms-type-on-widget-over-inherited",
+        b"[4 0 R 8 0 R]",
+        b"[6 0 R 7 0 R 10 0 R 11 0 R]",
+        {
+            4: b"<< /T (g) /FT /Tx /Kids [5 0 R] >>",
+            5: b"<< /T (p) /V (v) /Parent 4 0 R /Kids [6 0 R 7 0 R] >>",
+            6: typed % 5 + rect(0) + b" >>",
+            7: widget(5, 1, radio),
+            8: b"<< /T (h) /FT /Tx /Kids [9 0 R] >>",
+            9: b"<< /T (p) /V (v) /Parent 8 0 R /Kids [11 0 R 10 0 R] >>",
+            10: typed % 9 + rect(2) + b" >>",
+            11: widget(9, 3, radio),
+        },
+    )
+    # What the parent takes, its named kid with no type of its own doesn't.
+    add(
+        "forms-type-on-widget-named-sibling",
+        b"[5 0 R 8 0 R]",
+        b"[6 0 R 7 0 R 10 0 R 11 0 R]",
+        {
+            5: b"<< /T (top) /Ff 4096 /V (top) /Kids [6 0 R 7 0 R] >>",
+            6: b"<< /T (a) /FT /Tx /Parent 5 0 R " + WIDGET + b" " + rect(0) + b" >>",
+            7: widget(5, 1, radio),
+            8: b"<< /T (g) /FT /Tx /Kids [9 0 R] >>",
+            9: b"<< /T (p) /V (v) /Parent 8 0 R /Kids [10 0 R 11 0 R] >>",
+            10: named % 9 + rect(2) + b" >>",
+            11: widget(9, 3, radio),
+        },
+    )
+
+    # A field's own dictionary that is a widget too and has /Kids: a widget
+    # alone, which PDFium still finds the field of by its name; a field alone,
+    # or no kid; and a /Kids that is null, which is none.
+    add(
+        "forms-merged-with-kids",
+        b"[5 0 R 7 0 R]",
+        b"[5 0 R 6 0 R 7 0 R]",
+        {
+            5: merged(b"m", b"/FT /Tx /V (v) /Kids [6 0 R]", 0),
+            6: widget(5, 1),
+            7: merged(b"null", b"/FT /Tx /V (v) /Kids null", 2),
+        },
+    )
+    add(
+        "forms-merged-with-field-kids",
+        b"[5 0 R]",
+        b"[5 0 R 6 0 R]",
+        {
+            5: merged(b"m", b"/FT /Tx /V (v) /Kids [6 0 R]", 0),
+            6: named % 5 + rect(1) + b" >>",
+        },
+    )
+    add(
+        "forms-merged-with-no-kids",
+        b"[5 0 R]",
+        b"[5 0 R]",
+        {5: merged(b"m", b"/FT /Tx /V (v) /Kids []", 0)},
+    )
+
     # Annotations that aren't a tree's widgets.
     add(
         "forms-widget-outside-the-tree",
@@ -385,11 +499,164 @@ def cases():
         {"pdf": build_doc(None, b"[5 0 R]", {5: merged(b"lone", b"/FT /Tx /V (v)", 0)})},
     ))
 
+    adopted_cases()
+
     ap_cases()
     written()
     button_choice_cases()
     kind_cases()
     return list(ROWS)
+
+
+def adopted_cases():
+    """The widgets PDFium makes fields of from the page that lists them
+    (`FixPageFields`), as /Fields doesn't reach them."""
+    text = b"/FT /Tx "
+
+    def kid(parent, rest, row):
+        return b"<< " + rest + b" /Parent %d 0 R " % parent + WIDGET + b" " + rect(row) + b" >>"
+
+    def top(kids):
+        return b"<< /T (top) /FT /Tx /Ff 4096 /V (top) /Kids [" + kids + b"] >>"
+
+    # What makes one a field: a type, its own or its parent's (and not one
+    # two up, though a value and flags from there are inherited); a name,
+    # which one /T that's a reference to a reference doesn't give; a /Subtype
+    # and an element of /Annots each read where it's written, the element
+    # through one reference; a widget written in place among them.
+    add(
+        "forms-orphans",
+        b"[]",
+        b"[5 0 R 6 0 R 7 0 R 8 0 R 9 0 R << /T (direct) /FT /Tx /V (d) " + WIDGET + b" " + rect(5)
+        + b" >> 10 0 R 11 0 R 12 0 R]",
+        {
+            5: merged(b"untyped", b"/V (u)", 0),
+            6: kid(20, b"/T (k)", 1),
+            7: kid(21, b"/T (k)", 2),
+            8: kid(23, b"/T (k)", 3),
+            9: b"<< " + text + b"/V (nameless) " + WIDGET + b" " + rect(4) + b" >>",
+            10: b"14 0 R",
+            11: b"<< /T (subtype) /FT /Tx /Type /Annot /Subtype 25 0 R " + rect(7) + b" >>",
+            12: b"<< /T 26 0 R " + text + WIDGET + b" " + rect(8) + b" >>",
+            14: merged(b"chained", text, 6),
+            20: b"<< /T (one) /FT /Tx /Ff 4096 /V (up) >>",
+            21: b"<< /T (two) /Parent 22 0 R >>",
+            22: b"<< /T (type) /FT /Tx /V (up) >>",
+            23: b"<< /T (value) /FT /Tx /Parent 24 0 R >>",
+            24: b"<< /T (two) /Ff 4096 /V (up) >>",
+            25: b"/Widget",
+            26: b"27 0 R",
+            27: b"(chained)",
+        },
+    )
+    add(
+        "forms-orphan-parent-loop",
+        b"[]",
+        b"[5 0 R]",
+        {5: merged(b"a", text + b"/V (v) /Parent 6 0 R", 0), 6: b"<< /T (b) /Parent 5 0 R >>"},
+    )
+
+    # Under a field of the tree that doesn't list it: a nameless one is the
+    # field's widget, a named one a field under it.
+    add(
+        "forms-orphan-of-the-tree",
+        b"[5 0 R]",
+        b"[6 0 R 7 0 R 8 0 R]",
+        {5: top(b"6 0 R"), 6: widget(5, 0), 7: kid(5, b"/V (mine) /Ff 0", 1), 8: kid(5, b"/T (k) /V (own)", 2)},
+    )
+
+    # A field of its full name takes it, whatever the widget says: one with a
+    # widget and one with none. A field that has kids and no widget doesn't,
+    # nor does one with no type.
+    add(
+        "forms-orphan-joins",
+        b"[5 0 R 7 0 R]",
+        b"[5 0 R 6 0 R 8 0 R]",
+        {
+            5: merged(b"n", text + b"/V (five)", 0),
+            6: merged(b"n", b"/FT /Ch /V (six)", 1),
+            7: b"<< /T (none) /FT /Tx /V (seven) >>",
+            8: merged(b"none", text + b"/V (eight)", 2),
+        },
+    )
+    add(
+        "forms-orphan-joins-no-parent",
+        b"[5 0 R]",
+        b"[6 0 R 7 0 R]",
+        {5: top(b"6 0 R"), 6: kid(5, b"/T (a)", 0), 7: merged(b"top", text + b"/V (mine)", 1)},
+    )
+    add(
+        "forms-orphan-joins-no-untyped",
+        b"[5 0 R]",
+        b"[5 0 R 6 0 R]",
+        {5: merged(b"n", b"/V (five)", 0), 6: merged(b"n", text + b"/V (six)", 1)},
+    )
+
+    # An entry of /Fields that isn't at the top of the tree, its parent not
+    # listed: the parent is read for what it gives, and its other kids are
+    # none of the form's until a page lists one. One on no page leaves its
+    # name to another widget, whichever the page lists first.
+    kids = {5: top(b"6 0 R 7 0 R"), 6: kid(5, b"/T (a)", 0), 7: kid(5, b"/T (k) /V (seven)", 1)}
+    own = {8: merged(b"top.k", text + b"/V (eight)", 2)}
+    add("forms-listed-kid", b"[6 0 R]", b"[6 0 R 8 0 R]", {**kids, **own})
+    add("forms-listed-kid-last", b"[6 0 R]", b"[8 0 R 6 0 R]", {**kids, **own})
+    add("forms-listed-kid-on-a-page", b"[6 0 R]", b"[6 0 R 7 0 R]", kids)
+    add("forms-listed-kid-and-parent", b"[5 0 R 6 0 R]", b"[6 0 R 8 0 R]", {**kids, **own})
+    # Listed after its kid, a parent that has one itself.
+    add(
+        "forms-listed-kid-then-parent",
+        b"[6 0 R 5 0 R]",
+        b"[6 0 R 7 0 R]",
+        {
+            5: b"<< /T (mid) /Parent 9 0 R /FT /Tx /V (mid) /Kids [6 0 R 7 0 R] >>",
+            6: kid(5, b"/T (a)", 0),
+            7: kid(5, b"/T (k) /V (seven)", 1),
+            9: b"<< /T (top) /Ff 4096 /Kids [5 0 R] >>",
+        },
+    )
+    # A nameless widget /Fields lists itself, beside a named kid, their parent
+    # with no /Kids: its parent's widget, which gives it a type it hasn't.
+    for name, parent, listed in (
+        ("typed", b"/FT /Tx ", b"[6 0 R 7 0 R]"),
+        ("untyped", b"", b"[6 0 R 7 0 R]"),
+        ("untyped-first", b"", b"[7 0 R 6 0 R]"),
+    ):
+        add(
+            "forms-listed-widget-" + name,
+            listed,
+            b"[6 0 R 7 0 R]",
+            {
+                5: b"<< /T (top) " + parent + b"/Ff 4096 /V (top) >>",
+                6: kid(5, b"/T (a) /FT /Tx /Ff 1", 0),
+                7: kid(5, b"/FT /Tx /Ff 2 /V (own)", 1),
+            },
+        )
+
+    # Its own /Kids are read as an entry of /Fields has its own read: widgets
+    # its field has, fields with none of it in them though a page lists it,
+    # and none, which makes no field.
+    owner = merged(b"m", text + b"/V (v) /Kids [%s]", 0)
+    add(
+        "forms-orphan-with-kids",
+        b"[]",
+        b"[5 0 R 6 0 R]",
+        {5: owner % b"6 0 R", 6: widget(5, 1)},
+    )
+    add(
+        "forms-orphan-with-field-kids",
+        b"[]",
+        b"[5 0 R 6 0 R]",
+        {5: owner % b"6 0 R", 6: kid(5, b"/T (k)", 1)},
+    )
+    add("forms-orphan-with-no-kids", b"[]", b"[5 0 R]", {5: owner % b""})
+
+    # A form with no /Fields, an empty one, and one that is null.
+    for name, form in (("no-fields", b"<< /Fields null >>"), ("empty-form", b"<< >>"), ("null-form", b"null")):
+        ROWS.append((
+            "forms-orphan-" + name,
+            "forms",
+            {"pdf": build_doc(form, b"[5 0 R]", {5: merged(b"m", text + b"/V (v)", 0)})},
+        ))
 
 
 # `forms-ap`: a text field with a value and no /AP, whose appearance PDFium
@@ -1020,6 +1287,36 @@ def choice_cases():
     ]
     ap("list-odd", [widget_of(b"/FT /Ch " + rest, place(i, 80, 40)) for i, rest in enumerate(lists)])
     as_kind("forms-ap-all")
+    # /Opt items that aren't text or a pair: a stream, and one for a pair's
+    # label and its export value; three strings, one, and none; a number
+    # after a pair, in the export value's place, and in the label's; and a
+    # reference to a reference to a string, an item and a pair's label.
+    text = stream(b"", b"stream")
+    objs = {50: text, 51: b"52 0 R", 52: b"(far)"}
+    opts = [
+        b"[(a) 50 0 R (c)]",
+        b"[(a) [(x) 50 0 R] [50 0 R (y)] (c)]",
+        b"[(a) [(x) (shown) (z)] (c)]",
+        b"[(a) [(x)] (c)]",
+        b"[(a) [] (c)]",
+        b"[(a) [(x) (shown) 3] [3 (lbl)] [(v) 3] (c)]",
+        b"[(a) 51 0 R [(x) 51 0 R] (c)]",
+    ]
+    ap("list-opt-odd", [widget_of(b"/FT /Ch " + ten + b" /Opt " + opt + b" /V (c)", place(i, 80, 70))
+                        for i, opt in enumerate(opts)], objs=objs)
+    as_kind("forms-ap-all")
+    # The same for the option a combo box's value selects: its label the
+    # second of three strings, a stream, and not there; and its export value
+    # a stream, its label the value.
+    opts = [
+        b"[[(x) (shown) (z)]] /V (x)",
+        b"[[(x) 50 0 R]] /V (x)",
+        b"[[(x)]] /V (x)",
+        b"[[50 0 R (y)]] /V (y)",
+    ]
+    ap("combo-opt-odd", [widget_of(b"/FT /Ch /Ff 131072 " + ten + b" /Opt " + opt, place(i, 100, 20))
+                         for i, opt in enumerate(opts)], objs=objs)
+    as_kind("forms-ap-all")
     # Combo boxes with no value: a default value alone, which PDFium
     # shows; /I alone, an array and a number; and one with a value whose /DA
     # size is below 0.
@@ -1271,6 +1568,43 @@ def ap_cases():
        fonts=[b"Helv"], fields=b"50 0 R",
        objs={50: b"<< /T (top) /FT /Tx /MaxLen 5 /DA (/Helv 12 Tf 0 g) /Q 2 /Kids [51 0 R 6 0 R] >>",
              51: b"<< /T (mid) /Parent 50 0 R /Kids [5 0 R] >>"})
+    # A nameless widget beside a named kid shows its parent's value, its own
+    # /V read by nothing, in either order of the kids.
+    ap("ap-mixed-kids",
+       [b"<< /T (a) /Parent 50 0 R /V (kid) " + WIDGET + b" /Rect " + BOX + b" >>",
+        b"<< /Parent 50 0 R /V (own) " + WIDGET + b" /Rect [10 40 110 60] >>",
+        b"<< /T (a) /Parent 51 0 R /V (kid) " + WIDGET + b" /Rect [10 70 110 90] >>",
+        b"<< /Parent 51 0 R /V (own) " + WIDGET + b" /Rect [10 100 110 120] >>"],
+       fonts=[b"Helv"], fields=b"50 0 R 51 0 R",
+       objs={50: b"<< /T (top) /FT /Tx /V (top) /DA (/Helv 12 Tf 0 g) /Kids [5 0 R 6 0 R] >>",
+             51: b"<< /T (rev) /FT /Tx /V (rev) /DA (/Helv 12 Tf 0 g) /Kids [8 0 R 7 0 R] >>"})
+    # A field's own dictionary that is a widget too and has /Kids, a widget,
+    # none, and a field: PDFium makes no appearance for it.
+    kids = [b"[6 0 R]", None, b"[]", b"[9 0 R]", None]
+    ap("ap-merged-with-kids",
+       [(tx(b"/T (m%d) /Kids " % i + entry, da=b"/Helv 12 Tf 0 g", rect=b"[10 %d 110 %d]" % (10 + 30 * i, 30 + 30 * i))
+         if entry else
+         b"<< " + (b"/T (k) " if i == 4 else b"") + b"/Parent %d 0 R " % (4 + i) + WIDGET
+         + b" /Rect [10 %d 110 %d] >>" % (10 + 30 * i, 30 + 30 * i))
+        for i, entry in enumerate(kids)],
+       fonts=[b"Helv"], fields=b"5 0 R 7 0 R 8 0 R")
+    # Widgets no field of /Fields has: of a name of their own, of a name a
+    # field of the tree has, which draws its value, and nameless under a
+    # field that doesn't list it; and those of a file with no form.
+    here = b"/DA (/Helv 12 Tf 0 g) " + WIDGET
+    ap("ap-orphans",
+       [b"<< /T (n) /FT /Tx /V (five) " + here + b" /Rect [10 10 110 30] >>",
+        b"<< /T (n) /FT /Tx /V (six) " + here + b" /Rect [10 40 110 60] >>",
+        b"<< /T (alone) /FT /Tx /V (seven) " + here + b" /Rect [10 70 110 90] >>",
+        b"<< /Parent 50 0 R /V (mine) " + WIDGET + b" /Rect [10 100 110 120] >>"],
+       fonts=[b"Helv"], fields=b"5 0 R 50 0 R",
+       objs={50: b"<< /T (top) /FT /Tx /V (top) /DA (/Helv 12 Tf 0 g) >>"})
+    ROWS.append((
+        "ap-no-form",
+        "forms-ap",
+        {"pdf": build_doc(None, b"[5 0 R << /T (direct) /FT /Tx /V (d) " + here + b" /Rect [10 40 110 60] >>]",
+                          {5: b"<< /T (lone) /FT /Tx /V (v) " + here + b" /Rect [10 10 110 30] >>"})},
+    ))
     # A comb field with no /MaxLen of its own takes its first widget's that
     # has one, for each of its widgets (PDFium's GetMaxLen): the second's
     # where the first has none, the first's before the second's, the

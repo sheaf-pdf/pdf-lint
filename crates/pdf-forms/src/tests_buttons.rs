@@ -132,15 +132,20 @@ fn options_are_strings_pairs_and_wrong_items_in_their_places() {
         FieldOption::default(),
         option("caf\u{e9}", None),
     ];
-    for rules in [Rules::Iso, Rules::Pdfium] {
+    // By PDFium's rules an array's first two items are the export value and
+    // the label, each of no text where it isn't one.
+    let mut by_pdfium = expected.clone();
+    by_pdfium[4] = option("one", Some(""));
+    by_pdfium[5] = option("a", Some(""));
+    for (rules, expected) in [(Rules::Iso, &expected), (Rules::Pdfium, &by_pdfium)] {
         let (options, faults) = options_told(&store, list, rules);
-        assert_eq!(options, expected);
+        assert_eq!(options, *expected);
         // Each wrong item told once, where it is; none without a sink.
         assert_eq!(faults, vec![Fault::WrongType { key: "Opt" }; 5]);
         let quiet = list
             .options(&store.objects, rules, &mut Budget::default())
             .unwrap();
-        assert_eq!(quiet, expected);
+        assert_eq!(quiet, *expected);
     }
     assert_eq!(expected[1].label(), "Label two");
     assert_eq!(expected[0].label(), "alpha");
@@ -158,6 +163,83 @@ fn options_are_strings_pairs_and_wrong_items_in_their_places() {
     let (options, faults) = options_told(&store, field(&form, "w"), Rules::Iso);
     assert_eq!(options, []);
     assert_eq!(faults, [Fault::WrongType { key: "Opt" }]);
+}
+
+/// A stream in `/Opt` keeps its place with no text and is told, by both
+/// rules; an array of more or fewer than two items is an option by PDFium's
+/// alone, and of a choice field alone, a button's export values being read as
+/// ISO's rules read them by both.
+#[test]
+fn an_item_of_opt_that_isnt_a_pair_is_an_option_by_pdfiums_rules_alone() {
+    let mut store = Store::default();
+    let stream = store.put(Object::stream(dict! {}));
+    let far = store.put(Object::text("far"));
+    let chained = store.put(Object::from(far));
+    let array = |items: &[Object]| Object::from(items.to_vec());
+    let (x, y, z) = (Object::text("x"), Object::text("y"), Object::text("z"));
+    let opt = store.put(Object::from(vec![
+        Object::from(stream),
+        array(&[x.clone(), Object::from(stream)]),
+        array(&[Object::from(stream), y.clone()]),
+        array(&[x.clone(), y.clone(), z]),
+        array(&[x.clone(), y.clone(), Object::from(3)]),
+        array(&[Object::from(3), y]),
+        array(&[]),
+        Object::from(chained),
+        array(&[x, Object::from(chained)]),
+        Object::text("last"),
+    ]));
+    let mut field_of = |name: &str, of: &str| {
+        store.put(dict! {
+            "T" => Object::text(name),
+            "FT" => Object::name(of),
+            "Opt" => opt,
+        })
+    };
+    let fields = [field_of("list", "Ch"), field_of("check", "Btn")];
+    let catalog = catalog_of(refs(&fields));
+    let form = read(&store, &catalog);
+
+    let none = FieldOption::default;
+    let iso = vec![
+        none(),
+        none(),
+        none(),
+        none(),
+        none(),
+        none(),
+        none(),
+        option("far", None),
+        option("x", Some("far")),
+        option("last", None),
+    ];
+    let pdfium = vec![
+        none(),
+        option("x", Some("")),
+        option("", Some("y")),
+        option("x", Some("y")),
+        option("x", Some("y")),
+        option("", Some("y")),
+        option("", Some("")),
+        // One reference is followed, which names another.
+        none(),
+        option("x", Some("")),
+        option("last", None),
+    ];
+    let wrong = |times: usize| vec![Fault::WrongType { key: "Opt" }; times];
+    let (list, check) = (field(&form, "list"), field(&form, "check"));
+    assert_eq!(
+        options_told(&store, list, Rules::Iso),
+        (iso.clone(), wrong(7))
+    );
+    assert_eq!(
+        options_told(&store, list, Rules::Pdfium),
+        (pdfium, wrong(9))
+    );
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        assert_eq!(options_told(&store, check, rules), (iso.clone(), wrong(7)));
+        assert_eq!(list.option_count(&store.objects, rules), Ok(Some(10)));
+    }
 }
 
 #[test]

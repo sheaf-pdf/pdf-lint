@@ -13,7 +13,7 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::ObjectStore;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
@@ -143,6 +143,11 @@ pub enum Error {
     /// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
     #[error("an outline item's /A chain exceeds the configured action_chain limit")]
     ActionTooLong,
+    /// An item's action chain is past what's left of the call's budget
+    /// ([`action::read_chain`]). Items past it aren't an error, but left out
+    /// and told ([`Fault::OutlineTooManyItems`]).
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
 }
 
 impl From<action::Error> for Error {
@@ -150,6 +155,7 @@ impl From<action::Error> for Error {
         match err {
             action::Error::Unreadable(u) => Self::Unreadable(u),
             action::Error::TooLong => Self::ActionTooLong,
+            action::Error::Budget(spent) => Self::Budget(spent),
         }
     }
 }
@@ -163,7 +169,7 @@ impl From<action::Error> for Error {
 /// # Errors
 ///
 /// Returns [`Error`] on reader caps, locked objects/strings, or action chains
-/// exceeding [`ACTION_CHAIN`](crate::ACTION_CHAIN).
+/// exceeding [`ACTION_CHAIN`](crate::ACTION_CHAIN) or what's left of `budget`.
 pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
@@ -243,7 +249,8 @@ struct Walk<'a, 's, R, S: ?Sized> {
     objects: &'a R,
     rules: Rules,
     caps: &'a Caps,
-    /// The call's, a unit of its work each item read.
+    /// The call's, a unit of its work each item read, and what its actions
+    /// cost.
     budget: &'a mut Budget,
     sink: &'s mut S,
     visited: HashSet<ObjectId>,
@@ -297,7 +304,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
                 break;
             }
 
-            // A unit is left, checked above, and nothing else spends it.
+            // A unit is left, checked above.
             let _ = self.budget.charge_work(1);
             self.items_read += 1;
             let (item, item_visible_under) = self.read_item(dict, item_id, depth)?;
@@ -376,6 +383,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
                 id,
                 self.rules,
                 self.caps,
+                self.budget,
                 self.sink,
             )?,
             None => Vec::new(),

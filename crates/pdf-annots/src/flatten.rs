@@ -1,6 +1,6 @@
 //! Zero-I/O page annotation flattening (`plan_flatten`, ISO 32000-2 §12.5.5).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use pdf_content_streams::{Balance, Res, ResBody, ResKind, Reserved};
@@ -9,7 +9,7 @@ use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Value};
 
-use crate::annot::{Annot, page_annots};
+use crate::annot::{Annot, UnreadAnnot, page_annots_each};
 use crate::ap::{AppearanceMode, stream_placement_matrix};
 use crate::error::Error;
 use crate::fault::Fault;
@@ -68,16 +68,30 @@ pub struct FlattenOpts {
     /// from it on purpose. Flattening is never redaction: under either
     /// setting the content beneath a mark is left in the file.
     pub include_redactions: bool,
+    /// Whether each appearance is drawn in a marked-content sequence of its
+    /// own that says it's an artifact, `/Artifact BMC` to `EMC` (`false` by
+    /// default).
+    ///
+    /// A tagged document tells its real content from its artifacts so (ISO
+    /// 32000-2 §14.8.2.2.2), and what's flattened is in no structure element,
+    /// so a caller sets this where the document's catalog has a
+    /// `/StructTreeRoot`: a page's flattening is given the page, not the
+    /// catalog. The structure tree is the caller's to change too: what in it
+    /// refers to the annotations taken off ([`FlattenPlan::removed_ids`]) is
+    /// left as it is.
+    pub artifact: bool,
 }
 
 impl FlattenOpts {
     /// Default flattening options (`Display`, `strict_state: true`,
-    /// `include_widgets: true`, `include_redactions: false`).
+    /// `include_widgets: true`, `include_redactions: false`, `artifact:
+    /// false`).
     pub const DEFAULT: Self = Self {
         target: FlattenTarget::Display,
         strict_state: true,
         include_widgets: true,
         include_redactions: false,
+        artifact: false,
     };
 
     /// Creates flattening options for `target`.
@@ -111,6 +125,14 @@ impl FlattenOpts {
         self.include_redactions = include_redactions;
         self
     }
+
+    /// Sets `artifact`: `true` marks each appearance drawn as an artifact, for
+    /// a page of a tagged document (see [`Self::artifact`]).
+    #[must_use]
+    pub const fn with_artifact(mut self, artifact: bool) -> Self {
+        self.artifact = artifact;
+        self
+    }
 }
 
 impl Default for FlattenOpts {
@@ -131,14 +153,20 @@ pub(crate) fn isolating(content: Balance) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// The overlay that draws each of `draws`, a form under a matrix, in order
-/// (`q`, `cm`, `Do`, `Q`), and each form's name in it, clear of `reserved`.
+/// (`q`, `cm`, `Do`, `Q`), each marked as an artifact where `artifact`, and
+/// each form's name in it, clear of `reserved`.
 pub(crate) fn overlay(
     draws: &[(ObjectId, Matrix)],
+    artifact: bool,
     reserved: &Reserved,
 ) -> (Vec<u8>, Vec<(Vec<u8>, ObjectId)>) {
     let mut canvas = Canvas::new();
     for &(form, matrix) in draws {
-        canvas.draw_xobject(Res::written(form), matrix);
+        let draw = |canvas: &mut Canvas| canvas.draw_xobject(Res::written(form), matrix);
+        match artifact {
+            true => canvas.with_tagged("Artifact", draw),
+            false => draw(&mut canvas),
+        }
     }
     let (content, needs) = canvas.finish(reserved);
     let mut bindings = Vec::with_capacity(needs.0.len());
@@ -190,14 +218,14 @@ enum When {
     Repeats { first: usize, of: ObjectId },
 }
 
-/// What `element` of `/Annots` names, read as [`page_annots`] reads it: none
-/// where that's no dictionary, else the dictionary's object, none for one
-/// that's the element itself.
-fn named<'o, R: Resolve<'o>>(
+/// The dictionary `element` of `/Annots` names, read as
+/// [`page_annots`](crate::page_annots) reads it, and its object, none for one
+/// that's the element itself; none where that's no dictionary.
+fn dict_named<'o, R: Resolve<'o>>(
     objects: R,
     element: &'o Object,
     rules: Rules,
-) -> Result<Option<Option<ObjectId>>, Error> {
+) -> Result<Option<(&'o Dict, Option<ObjectId>)>, Error> {
     let mut reader = Reader {
         objects,
         rules,
@@ -205,8 +233,85 @@ fn named<'o, R: Resolve<'o>>(
         sink: &mut (),
     };
     let (entry, _) = reader.element(element, None, Fault::AnnotNotDict)?;
-    let entry = entry.filter(|(object, _)| matches!(object.value(), Value::Dict(_)));
-    Ok(entry.map(|(_, id)| id))
+    Ok(entry.and_then(|(object, id)| match object.value() {
+        Value::Dict(dict) => Some((dict, id)),
+        _ => None,
+    }))
+}
+
+/// What `element` of `/Annots` names, as [`dict_named`] reads it: none where
+/// that's no dictionary, else the dictionary's object, none for one that's
+/// the element itself.
+fn named<'o, R: Resolve<'o>>(
+    objects: R,
+    element: &'o Object,
+    rules: Rules,
+) -> Result<Option<Option<ObjectId>>, Error> {
+    Ok(dict_named(objects, element, rules)?.map(|(_, id)| id))
+}
+
+/// Annotations a flattening leaves on the page, with their pop-ups: the ones
+/// their `/Popup`s name, and the ones whose `/Parent` is one of them.
+#[derive(Default)]
+struct WithPopups {
+    owners: HashSet<ObjectId>,
+    popups: HashSet<ObjectId>,
+}
+
+impl WithPopups {
+    /// The annotation of object `id`, `dict` its dictionary, where it reads.
+    fn add(&mut self, id: Option<ObjectId>, dict: Option<&Dict>) {
+        self.owners.extend(id);
+        let popup = dict.and_then(|dict| dict.get(b"Popup")?.as_reference());
+        self.popups.extend(popup);
+    }
+
+    /// Whether `annot` is the pop-up of one of them.
+    fn have(&self, annot: &Annot<'_>) -> bool {
+        let TypedAnnot::Popup(popup) = annot.typed() else {
+            return false;
+        };
+        annot.id().is_some_and(|id| self.popups.contains(&id))
+            || popup.parent.is_some_and(|id| self.owners.contains(&id))
+    }
+}
+
+/// What a flattening makes of an annotation.
+enum Fate {
+    /// It's left on the page.
+    Stays,
+    /// It's taken off the page, and nothing drawn for it.
+    Goes,
+    /// It's taken off the page, and this form drawn under this matrix.
+    Drawn(ObjectId, Matrix),
+}
+
+/// What `annot`, to be flattened by `opts`, comes to: what's drawn for it, if
+/// anything.
+fn drawn<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    annot: &Annot<'o>,
+    rules: Rules,
+    opts: FlattenOpts,
+) -> Result<Fate, Error> {
+    // `/Popup` UI windows never flatten visually onto page content.
+    if *annot.subtype() == AnnotSubtype::Popup {
+        return Ok(Fate::Goes);
+    }
+    let visible = match opts.target {
+        FlattenTarget::Display => annot.is_visible_on_screen(),
+        FlattenTarget::Print => annot.is_printable(),
+    };
+    if !visible || !annot.has_valid_rect() {
+        return Ok(Fate::Goes);
+    }
+    let form = (annot.appearances())
+        .and_then(|ap| ap.stream(AppearanceMode::Normal, opts.strict_state, false));
+    let Some(form) = form else {
+        return Ok(Fate::Goes);
+    };
+    let placed = stream_placement_matrix(objects, form, annot.rect(), rules)?;
+    Ok(placed.map_or(Fate::Goes, |(_, _, matrix)| Fate::Drawn(form, matrix)))
 }
 
 /// Result of planning annotation flattening for a single page.
@@ -218,7 +323,8 @@ fn named<'o, R: Resolve<'o>>(
 pub struct FlattenPlan {
     /// Content-stream bytes placing every flattened annotation's `/AP /N` Form
     /// XObject in `/Annots` order (`q <matrix> cm /<Name> Do Q` per drawn
-    /// appearance).
+    /// appearance, between `/Artifact BMC` and `EMC` with
+    /// [`FlattenOpts::artifact`]).
     ///
     /// Drawn after an existing page stream, it's isolated from that stream's
     /// graphics state by as many `q`s before the stream and `Q`s after it as
@@ -244,11 +350,20 @@ pub struct FlattenPlan {
     pub drawn_count: usize,
     /// Number of `/Annots` slots removed from the page.
     pub removed_count: usize,
+    /// The annotations that don't read, or whose appearance doesn't, in
+    /// `/Annots` order: each is left on the page, undrawn, in
+    /// [`Self::kept_annots`], with its pop-up, and the others are flattened.
+    ///
+    /// A caller that flattens a page so that nothing interactive is left on
+    /// it looks here: the page has these still.
+    pub unread: Vec<UnreadAnnot>,
     /// The elements of `/Annots` that aren't kept, in order.
     pub(crate) taken: Vec<Taken>,
     /// Each form `overlay_content` draws, and the matrix it's placed by, in
     /// order.
     pub(crate) draws: Vec<(ObjectId, Matrix)>,
+    /// Whether each is marked as an artifact, in an overlay made again too.
+    pub(crate) artifact: bool,
 }
 
 impl fmt::Debug for FlattenPlan {
@@ -260,6 +375,7 @@ impl fmt::Debug for FlattenPlan {
             .field("removed_ids", &self.removed_ids)
             .field("drawn_count", &self.drawn_count)
             .field("removed_count", &self.removed_count)
+            .field("unread", &self.unread.len())
             .finish_non_exhaustive()
     }
 }
@@ -377,17 +493,23 @@ impl FlattenPlan {
 
 /// Plans flattening of all eligible annotations on `page_dict` according to
 /// `opts`, the page's `/Annots` and each appearance's `/BBox` and `/Matrix`
-/// read as `rules` reads them ([`page_annots`], [`stream_placement_matrix`]).
+/// read as `rules` reads them ([`page_annots_each`], [`stream_placement_matrix`]).
 ///
 /// `/Redact` marks are kept on the page, undrawn, unless
 /// [`FlattenOpts::include_redactions`] is set: painting a mark over content
 /// that is still in the file would only make the page look redacted.
 /// Flattening never removes the content under a mark.
 ///
+/// An annotation that doesn't read, or whose appearance doesn't, is kept on
+/// the page with its pop-up, and listed in [`FlattenPlan::unread`]: the rest
+/// of the page is flattened without it.
+///
 /// # Errors
 ///
-/// Returns [`Error`] if reading `/Annots` or an appearance Form XObject stream
-/// fails.
+/// What's no annotation's own, as [`page_annots_each`] has it: an object that
+/// doesn't read for a password or the byte source, or a page's `/Annots` that
+/// doesn't read ([`Error::Unreadable`]), or `budget` run out
+/// ([`Error::Budget`]).
 pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
     objects: R,
     page_dict: &'o Dict,
@@ -414,8 +536,10 @@ pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
 ///
 /// `select` is not asked about a widget that [`FlattenOpts::include_widgets`]
 /// leaves out, nor about a `/Redact` mark or its pop-up unless
-/// [`FlattenOpts::include_redactions`] is set: those are kept whatever it
-/// would answer.
+/// [`FlattenOpts::include_redactions`] is set, nor about an annotation that
+/// doesn't read or its pop-up: those are kept whatever it would answer. So are
+/// one whose appearance doesn't read, and its pop-up, which it may have been
+/// asked about by then.
 ///
 /// # Errors
 ///
@@ -435,13 +559,21 @@ where
     R: Resolve<'o> + Copy,
     F: FnMut(&Annot<'o>) -> bool,
 {
-    let annots = page_annots(objects, page_dict, page_id, rules, budget)?;
-    phase!(DEBUG, "plan_flatten", annots = annots.len());
-    if annots.is_empty() {
+    let read = page_annots_each(objects, page_dict, page_id, rules, budget, &mut ())?;
+    phase!(DEBUG, "plan_flatten", annots = read.len());
+    if read.is_empty() {
         return Ok(FlattenPlan::default());
     }
+    let mut annots = Vec::with_capacity(read.len());
+    let mut unread = Vec::new();
+    for read in read {
+        match read {
+            Ok(annot) => annots.push(annot),
+            Err(one) => unread.push(one),
+        }
+    }
 
-    // The array `page_annots` read, read as it was, so each annotation's
+    // The array `page_annots_each` read, read as it was, so each annotation's
     // index is a slot of it.
     let mut reader = Reader {
         objects,
@@ -453,96 +585,86 @@ where
         .array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
         .map(|(items, ..)| items);
 
-    let mut draws = Vec::new();
-    let mut kept_slots = vec![true; raw_items.map_or(0, <[Object]>::len)];
-    let mut removed_ids = Vec::new();
-    let mut drawn_count = 0usize;
-    let mut removed_count = 0usize;
-
-    // The pop-ups of the redaction marks that are passed over: the ones a
-    // mark's `/Popup` names, and the ones whose `/Parent` is a mark.
-    let mut mark_ids = Vec::new();
-    let mut mark_popups = Vec::new();
+    // What's left on the page whatever `select` would answer, and its
+    // pop-ups, so its `/Popup` still names an annotation of the page: the
+    // annotations that don't read, and the redaction marks passed over.
+    let mut kept = WithPopups::default();
+    for one in &unread {
+        let element = raw_items.and_then(|items| items.get(one.index));
+        let dict = element.and_then(|element| dict_named(objects, element, rules).ok()?);
+        kept.add(one.id, dict.map(|(dict, _)| dict));
+    }
     if !opts.include_redactions {
         for annot in &annots {
             if *annot.subtype() == AnnotSubtype::Redact {
-                mark_ids.extend(annot.id());
-                mark_popups.extend(annot.markup().and_then(|m| m.popup));
+                kept.add(annot.id(), Some(annot.dict()));
             }
         }
     }
 
+    let mut fates = Vec::with_capacity(annots.len());
     for annot in &annots {
-        let is_widget = *annot.subtype() == AnnotSubtype::Widget;
-        if is_widget && !opts.include_widgets {
+        let passed_over = match annot.subtype() {
+            AnnotSubtype::Widget => !opts.include_widgets,
+            // An unapplied redaction mark stays a mark: drawn onto the page it
+            // would hide content that is still in the file.
+            AnnotSubtype::Redact => !opts.include_redactions,
+            _ => kept.have(annot),
+        };
+        if passed_over || !select(annot) {
+            fates.push(Fate::Stays);
             continue;
         }
-        // An unapplied redaction mark stays a mark: drawn onto the page it
-        // would hide content that is still in the file.
-        let is_redaction = *annot.subtype() == AnnotSubtype::Redact;
-        if is_redaction && !opts.include_redactions {
-            continue;
-        }
-        // A kept mark keeps its pop-up, so its `/Popup` still names an
-        // annotation of the page.
-        if let TypedAnnot::Popup(popup) = annot.typed()
-            && (annot.id().is_some_and(|id| mark_popups.contains(&id))
-                || popup.parent.is_some_and(|id| mark_ids.contains(&id)))
-        {
-            continue;
-        }
-        if !select(annot) {
-            continue;
-        }
+        fates.push(match drawn(objects, annot, rules, opts) {
+            Err(error) if error.is_one_annotation_s() => {
+                kept.add(annot.id(), Some(annot.dict()));
+                unread.push(UnreadAnnot {
+                    index: annot.index().unwrap_or_default(),
+                    id: annot.id(),
+                    error,
+                });
+                Fate::Stays
+            }
+            fate => fate?,
+        });
+    }
+    unread.sort_by_key(|one| one.index);
 
+    let mut draws = Vec::new();
+    let mut kept_slots = vec![true; raw_items.map_or(0, <[Object]>::len)];
+    let mut removed_ids = Vec::new();
+    let mut removed_count = 0usize;
+    for (annot, fate) in annots.iter().zip(fates) {
+        // A pop-up is decided before what it's of, where it's listed first.
+        if matches!(fate, Fate::Stays) || kept.have(annot) {
+            continue;
+        }
         if let Some(slot) = annot.index()
             && let Some(flag) = kept_slots.get_mut(slot)
         {
             *flag = false;
         }
         removed_count += 1;
-        if let Some(id) = annot.id() {
-            removed_ids.push(id);
+        removed_ids.extend(annot.id());
+        if let Fate::Drawn(form, matrix) = fate {
+            draws.push((form, matrix));
         }
-
-        // `/Popup` UI windows never flatten visually onto page content.
-        if *annot.subtype() == AnnotSubtype::Popup {
-            continue;
-        }
-        let visible = match opts.target {
-            FlattenTarget::Display => annot.is_visible_on_screen(),
-            FlattenTarget::Print => annot.is_printable(),
-        };
-        if !visible || !annot.has_valid_rect() {
-            continue;
-        }
-        let Some(ap) = annot.appearances() else {
-            continue;
-        };
-        let Some(form_id) = ap.stream(AppearanceMode::Normal, opts.strict_state, false) else {
-            continue;
-        };
-        let Some((_, _, place_mat)) =
-            stream_placement_matrix(objects, form_id, annot.rect(), rules)?
-        else {
-            continue;
-        };
-        draws.push((form_id, place_mat));
-        drawn_count += 1;
     }
 
     let reserved = Reserved::read(objects, page_resources);
-    let (overlay_content, xobject_bindings) = overlay(&draws, &reserved);
+    let (overlay_content, xobject_bindings) = overlay(&draws, opts.artifact, &reserved);
 
-    // The slots an annotation was read from, and the first each object is at.
+    // The slots an annotation is at, one that didn't read among them, and the
+    // first each object is at.
     let mut read_slots = vec![false; kept_slots.len()];
     let mut first_slots = HashMap::new();
-    for annot in &annots {
-        let Some(slot) = annot.index().filter(|&slot| slot < read_slots.len()) else {
+    let read = annots.iter().map(|annot| (annot.index(), annot.id()));
+    for (slot, id) in read.chain(unread.iter().map(|one| (Some(one.index), one.id))) {
+        let Some(slot) = slot.filter(|&slot| slot < read_slots.len()) else {
             continue;
         };
         read_slots[slot] = true;
-        if let Some(id) = annot.id() {
+        if let Some(id) = id {
             first_slots.entry(id).or_insert(slot);
         }
     }
@@ -582,9 +704,11 @@ where
         xobject_bindings,
         kept_annots,
         removed_ids,
-        drawn_count,
+        drawn_count: draws.len(),
         removed_count,
+        unread,
         taken,
         draws,
+        artifact: opts.artifact,
     })
 }

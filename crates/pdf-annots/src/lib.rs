@@ -9,13 +9,19 @@
 //!
 //! # Core Concepts
 //!
-//! - **Page `/Annots` & `&Dict` inspection ([`Annot`], [`page_annots`], [`page_annots_with`], [`page_tabs`]):**
+//! - **Page `/Annots` & `&Dict` inspection ([`Annot`], [`page_annots`], [`page_annots_with`],
+//!   [`page_annots_each`], [`page_tabs`]):**
 //!   - Walks page `/Annots` arrays under [`Rules::Iso`](pdf_objects::pdf_tokenizer::Rules::Iso)
 //!     or [`Rules::Pdfium`](pdf_objects::pdf_tokenizer::Rules::Pdfium), decoding `/Subtype`
 //!     ([`AnnotSubtype`]), `/Rect`, [`AnnotFlags`], [`AnnotColor`] (`/C`, `/IC`), [`Border`]
 //!     (`/BS`, legacy `/Border`, `/BE`), [`AppearanceChars`] (`/MK`), [`DefaultAppearance`]
-//!     (`/DA`, `pdf-gfx`'s shared parser and serializer, re-exported), and [`MarkupInfo`] (`/T`,
-//!     `/Subj`, `/CA`, `/CreationDate`, `/IRT`, `/Popup`).
+//!     (`/DA`, `pdf-gfx`'s shared parser and serializer, re-exported), and [`MarkupInfo`] (`/Subj`,
+//!     `/CA`, `/CreationDate`, `/IRT`, `/Popup`); and, on any subtype, since files put them on
+//!     others than the standard does, an author ([`Annot::author`], `/T`) and a review state
+//!     ([`Annot::state`], `/StateModel` and `/State`).
+//!   - [`page_annots_each`] reads on past an annotation that doesn't read, an [`UnreadAnnot`] in
+//!     its place, where the other two fail with it; flattening reads so too
+//!     ([`FlattenPlan::unread`]).
 //!   - [`Annot::from_dict`] and [`Annot::from_dict_with`] inspect any `&Dict` directly (including
 //!     merged Field+Widget dictionaries).
 //!   - [`Border::read`] reads an annotation's border (`/BS`, legacy `/Border`, `/BE`) and nothing
@@ -36,7 +42,9 @@
 //! - **Destinations, actions & reply threads ([`Dest`], [`DestTable`], [`Action`], [`resolve_threads`]):**
 //!   - Re-exports [`pdf_semantics::dest`] and [`pdf_semantics::action`] for explicit/named
 //!     destinations and bounded `/A`, `/Next`, `/AA`, and `/OpenAction` chains, and resolves
-//!     `/IRT` reply/group hierarchies with effective [`MarkedState`] and [`ReviewState`] tracking.
+//!     `/IRT` reply/group hierarchies, an `/IRT` that names its annotation by its `/NM`
+//!     ([`ReplyTarget`]) as well as by reference, with effective [`MarkedState`] and
+//!     [`ReviewState`] tracking.
 //! - **Appearance synthesis, builders & zero-I/O flattening ([`SynthesizedAp`], [`BuiltAnnot`], [`AnnotMut`], [`plan_flatten`]):**
 //!   - Deterministically synthesizes `/AP /N` (and `/Redact` `/RO`) Form XObjects over
 //!     [`pdf_gfx::Canvas`] (FreeText and plain `/Square` borders in all five `/BS` styles: solid,
@@ -73,6 +81,9 @@
 //!   - Flattening keeps `/Redact` marks on the page, undrawn, unless
 //!     [`FlattenOpts::with_redactions`] asks for them: it never removes the content under a
 //!     mark, so a mark painted onto the page would only look like a redaction.
+//!   - Flattening a page of a tagged document marks what it draws as artifacts with
+//!     [`FlattenOpts::with_artifact`]; the catalog says whether a document is tagged, so its
+//!     caller does.
 //!
 //! # Quickstart
 //!
@@ -164,7 +175,7 @@
 //! let TypedAnnot::TextMarkup(hl) = annots[1].typed() else { unreachable!() };
 //! assert_eq!(hl.kind, TextMarkupKind::Highlight);
 //! assert_eq!(hl.quad_points.len(), 1);
-//! assert_eq!(annots[1].markup().unwrap().author.as_deref(), Some("Reviewer"));
+//! assert_eq!(annots[1].author(), Some("Reviewer"));
 //! ```
 
 #[cfg(doctest)]
@@ -205,9 +216,16 @@ mod tests_apply;
 #[cfg(test)]
 mod tests_border;
 #[cfg(test)]
+mod tests_reading;
+#[cfg(test)]
 mod tests_setters;
+#[cfg(test)]
+mod tests_unread;
 
-pub use annot::{Annot, MarkupInfo, TabOrder, page_annots, page_annots_with, page_tabs};
+pub use annot::{
+    Annot, AnnotState, MarkupInfo, TabOrder, UnreadAnnot, page_annots, page_annots_each,
+    page_annots_with, page_tabs,
+};
 pub use ap::{
     AppearanceEntry, AppearanceMode, Appearances, placement_matrix, stream_placement_matrix,
 };
@@ -222,7 +240,7 @@ pub use pdf_semantics::action::{Action, AdditionalActions, NamedAction, OpenActi
 pub use pdf_semantics::dest::{
     Dest, DestFit, DestNameKind, DestTable, ExplicitDest, PageTarget, ResolvedDest, resolve_dest,
 };
-pub use replies::{AnnotThread, MarkedState, ReplyKind, ReviewState, resolve_threads};
+pub use replies::{AnnotThread, MarkedState, ReplyKind, ReplyTarget, ReviewState, resolve_threads};
 pub use resolve::QuadPoints;
 #[doc(inline)]
 pub use style::DefaultAppearance;

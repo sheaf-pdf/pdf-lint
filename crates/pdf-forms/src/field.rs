@@ -214,7 +214,9 @@ impl fmt::Debug for FieldValue<'_> {
 /// maximum length are the effective ones: the field's own, else the nearest
 /// ancestor's, and for the default appearance and quadding the form's after
 /// that; under PDFium's rules, a maximum length neither gives is the first
-/// of the field's widgets' to hold one ([`max_len`](Self::max_len)).
+/// of the field's widgets' to hold one ([`max_len`](Self::max_len)), and a
+/// field with no `/FT` entry of its own may take its type and flags from a
+/// widget ([`field_type`](Self::field_type)).
 /// [`dict`](Self::dict) has what the field itself holds.
 ///
 /// `Debug` prints numbers and counts, never the field's name or value.
@@ -225,6 +227,7 @@ pub struct Field<'o> {
     pub(crate) parent: Option<usize>,
     pub(crate) kids: Vec<usize>,
     pub(crate) widgets: Vec<Widget<'o>>,
+    pub(crate) adopted: bool,
     pub(crate) name: Option<String>,
     pub(crate) field_type: Option<FieldType>,
     pub(crate) kind: Option<FieldKind>,
@@ -272,14 +275,34 @@ impl<'o> Field<'o> {
         &self.kids
     }
 
-    /// Whether the field is terminal: none of its kids is a field.
+    /// Whether `/Fields` doesn't reach the field, and a page's widget made it
+    /// one, as PDFium as of chromium/8152 has it: the widget's own dictionary,
+    /// or a `/Parent` above it, by [`Rules::Pdfium`] in a form read with its
+    /// pages ([`Form::read_on`](crate::Form::read_on)).
+    ///
+    /// A writer that keeps to ISO 32000-2 (§12.7.3) has to have the form reach
+    /// such a field: list it in its [`parent`](Self::parent)'s `/Kids`, where
+    /// that's in the tree, else in `/Fields`. A widget adopted into a field
+    /// that isn't one is that field's to take, not the form's
+    /// ([`Widget::is_adopted`]).
+    #[must_use]
+    pub const fn is_adopted(&self) -> bool {
+        self.adopted
+    }
+
+    /// Whether the field is terminal: none of its kids is a field. One that
+    /// isn't may have widgets too ([`widgets`](Self::widgets)).
     #[must_use]
     pub fn is_terminal(&self) -> bool {
         self.kids.is_empty()
     }
 
-    /// The field's widgets, in `/Kids` order: the kids that are widgets, or the
-    /// field's own dictionary when it is a widget too.
+    /// The field's widgets: the kids that are widgets, in `/Kids` order, then
+    /// the field's own dictionary when it is a widget too
+    /// ([`Widget::is_merged`]). A kid with no name and no kids of its own,
+    /// beside one that is a field, is a widget of this field under
+    /// [`Rules::Pdfium`], as PDFium as of chromium/8152 has it, and a terminal
+    /// field of its own under [`Rules::Iso`].
     #[must_use]
     pub fn widgets(&self) -> &[Widget<'o>] {
         &self.widgets
@@ -291,7 +314,12 @@ impl<'o> Field<'o> {
         self.name.as_deref()
     }
 
-    /// The field's type (`/FT`).
+    /// The field's type (`/FT`). Under PDFium's rules as of chromium/8152 a
+    /// field with no entry of its own takes the type of its first widget that
+    /// has one, with that widget's `/Ff` for its [`flags`](Self::flags): over
+    /// the type it inherits where its first kid is a field, and only where it
+    /// inherits none where its first kid is a widget. Its kids that are
+    /// fields don't inherit it.
     #[must_use]
     pub const fn field_type(&self) -> Option<FieldType> {
         self.field_type
@@ -383,8 +411,16 @@ impl<'o> Field<'o> {
     /// of two text strings an export value and its label. An item that is
     /// neither keeps its place as an option of no text, since a button's
     /// entries go by its widgets' indexes, and is told as
-    /// [`Fault::WrongType`] by [`options_with`](Self::options_with); an
-    /// `/Opt` that is no array is no options, told the same way.
+    /// [`Fault::WrongType`] by [`options_with`](Self::options_with), a
+    /// stream among them, whose text isn't read; an `/Opt` that is no array
+    /// is no options, told the same way.
+    ///
+    /// Under [`Rules::Pdfium`] an item of a choice field that is an array is
+    /// read as PDFium's `GetOptionValue` and `GetOptionLabel` read it (as of
+    /// chromium/8152): whatever its length, its first element is the export
+    /// value and its second the label, each of no text where it's no text
+    /// string or isn't there. One that isn't two text strings is told the
+    /// same way.
     ///
     /// # Errors
     ///
@@ -420,7 +456,7 @@ impl<'o> Field<'o> {
             sink,
         };
         let entry = reach(&mut reader, self.options)?;
-        read_options(&mut reader, entry)
+        read_options(&mut reader, entry, self.field_type)
     }
 
     /// How many items the field's `/Opt` array has, each decoded or not;
@@ -543,7 +579,7 @@ impl<'o> Field<'o> {
             sink,
         };
         let entry = reach(&mut reader, self.options)?;
-        let options = read_options(&mut reader, entry)?;
+        let options = read_options(&mut reader, entry, self.field_type)?;
         let entry = reach(&mut reader, self.selected)?;
         let indices = read_selected(&mut reader, entry)?;
         let values: Vec<&str> = match self.value() {
@@ -604,7 +640,7 @@ impl<'o> Field<'o> {
             };
             let entry = reach(&mut reader, self.options)?;
             let has_opt = entry.is_some_and(|(object, _)| object.as_array().is_some());
-            (has_opt, read_options(&mut reader, entry)?)
+            (has_opt, read_options(&mut reader, entry, self.field_type)?)
         };
         let mut widgets = Vec::with_capacity(self.widgets.len());
         let mut shown = Vec::with_capacity(self.widgets.len());
@@ -667,6 +703,9 @@ pub struct Widget<'o> {
     pub(crate) dict: &'o Dict,
     pub(crate) id: Option<ObjectId>,
     pub(crate) merged: bool,
+    pub(crate) has_kids: bool,
+    pub(crate) placed: bool,
+    pub(crate) adopted: bool,
     pub(crate) index: usize,
 }
 
@@ -689,6 +728,43 @@ impl<'o> Widget<'o> {
     #[must_use]
     pub const fn is_merged(&self) -> bool {
         self.merged
+    }
+
+    /// Whether the widget has a `/Kids` array too, an empty one among them:
+    /// its field's own dictionary ([`is_merged`](Self::is_merged)), or one
+    /// adopted into a field of its name ([`is_adopted`](Self::is_adopted)).
+    /// It's a widget by its `/Subtype` alone, after its kids in
+    /// [`Field::widgets`]. PDFium as of chromium/8152 takes the kids alone
+    /// for widgets: it makes no appearance for this one, and a caller that
+    /// draws as it does makes none either.
+    #[must_use]
+    pub const fn has_kids(&self) -> bool {
+        self.has_kids
+    }
+
+    /// Whether one of the pages the form was read with
+    /// ([`Form::read_on`](crate::Form::read_on)) lists the widget
+    /// ([`Form::placed`](crate::Form::placed) says where). False of every
+    /// widget of a form read with no pages, which says nothing of whether a
+    /// page lists it.
+    #[must_use]
+    pub const fn is_placed(&self) -> bool {
+        self.placed
+    }
+
+    /// Whether `/Fields` doesn't reach the widget, and a page's `/Annots`
+    /// made it its field's, as PDFium as of chromium/8152 has it: by
+    /// [`Rules::Pdfium`], in a form read with its pages
+    /// ([`Form::read_on`](crate::Form::read_on), which says how). False of
+    /// every widget of a form read with no pages.
+    ///
+    /// Its field is one a page made too ([`Field::is_adopted`]), or one of the
+    /// tree that has its name, or is its `/Parent`. A writer that keeps to ISO
+    /// 32000-2 has the form reach the first; in the second, which the form has
+    /// already, it adds the widget to the field's `/Kids`.
+    #[must_use]
+    pub const fn is_adopted(&self) -> bool {
+        self.adopted
     }
 
     /// The widget's index among its field's widgets
@@ -779,6 +855,9 @@ impl fmt::Debug for Widget<'_> {
         f.debug_struct("Widget")
             .field("id", &self.id)
             .field("merged", &self.merged)
+            .field("has_kids", &self.has_kids)
+            .field("placed", &self.placed)
+            .field("adopted", &self.adopted)
             .field("index", &self.index)
             .finish_non_exhaustive()
     }
@@ -985,10 +1064,12 @@ fn reach<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     }
 }
 
-/// Decodes a field's `/Opt`, `entry` the object it reaches.
+/// Decodes the `/Opt` of a field of type `of`, `entry` the object it
+/// reaches.
 fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     entry: Option<EntryAt<'o>>,
+    of: Option<FieldType>,
 ) -> Result<Vec<FieldOption>, Error> {
     let Some((object, within)) = entry else {
         return Ok(Vec::new());
@@ -1000,6 +1081,12 @@ fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader.budget.charge_work(items.len() as u64)?;
     (reader.budget).charge_memory(items.len().saturating_mul(size_of::<FieldOption>()))?;
     let mut options = Vec::with_capacity(items.len());
+    if reader.rules != Rules::Iso && of == Some(FieldType::Choice) {
+        for raw in items {
+            options.push(choice_option(reader, raw, within)?);
+        }
+        return Ok(options);
+    }
     for raw in items {
         let (option, at) = match reader.reached(raw, within)? {
             Some((item, id)) => {
@@ -1021,6 +1108,51 @@ fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }));
     }
     Ok(options)
+}
+
+/// `raw`, an item of a choice field's `/Opt`, as PDFium's `GetOptionText`
+/// reads it (`as of chromium/8152`, `core/fpdfdoc/cpdf_formfield.cpp`): it
+/// and an array's first two elements each through one reference, and a text
+/// string alone giving text. An item that is neither a text string nor an
+/// array of two is told.
+fn choice_option<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    raw: &'o Object,
+    within: Option<ObjectId>,
+) -> Result<FieldOption, Error> {
+    let Some((item, id)) = reader.direct(raw, within)? else {
+        reader.say(within, raw.at(), Fault::WrongType { key: "Opt" });
+        return Ok(FieldOption::default());
+    };
+    let (option, whole) = match item.as_array() {
+        Some(pair) => {
+            let mut text = |at: usize| -> Result<Option<String>, Error> {
+                let Some(raw) = pair.get(at) else {
+                    return Ok(None);
+                };
+                let Some((object, id)) = reader.direct(raw, id)? else {
+                    return Ok(None);
+                };
+                let text = opt_text(object, id)?;
+                text.map(|bytes| reader.decoded(bytes)).transpose()
+            };
+            let (export, label) = (text(0)?, text(1)?);
+            let whole = pair.len() == 2 && export.is_some() && label.is_some();
+            let option = FieldOption {
+                export: export.unwrap_or_default(),
+                label: Some(label.unwrap_or_default()),
+            };
+            (option, whole)
+        }
+        None => match opt_text(item, id)? {
+            Some(bytes) => (FieldOption::new(reader.decoded(bytes)?), true),
+            None => (FieldOption::default(), false),
+        },
+    };
+    if !whole {
+        reader.say(id, item.at(), Fault::WrongType { key: "Opt" });
+    }
+    Ok(option)
 }
 
 /// An `/Opt` item that is an array of two text strings, an export value and

@@ -17,7 +17,7 @@ use crate::error::Error;
 use crate::fault::Fault;
 use crate::flags::AnnotFlags;
 use crate::phases::phase;
-use crate::replies::ReplyKind;
+use crate::replies::{ReplyKind, ReplyTarget, read_reply_target};
 use crate::resolve::Reader;
 use crate::style::{AnnotColor, Border, read_borders, read_color};
 use crate::subtypes::{AnnotSubtype, TypedAnnot, read_typed};
@@ -88,13 +88,14 @@ pub fn page_tabs<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 /// Common entries shared by markup annotations (ISO 32000-2 §12.5.6.2 Table
 /// 172).
 ///
-/// Its `Debug` implementation reports string lengths rather than author names,
-/// subjects, or rich text.
+/// `/T`, the author's label, is [`Annot::author`], since files give it on
+/// other annotations too.
+///
+/// Its `Debug` implementation reports string lengths rather than subjects or
+/// rich text.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MarkupInfo {
-    /// `/T`: title / author label displayed in the pop-up header.
-    pub author: Option<String>,
     /// `/Subj`: short description of the subject being addressed.
     pub subject: Option<String>,
     /// `/CA`: constant stroking/overall opacity (`1.0` by default).
@@ -109,8 +110,8 @@ pub struct MarkupInfo {
     pub created: Option<Dated>,
     /// `/Popup`: indirect `ObjectId` of the associated `/Popup` annotation.
     pub popup: Option<ObjectId>,
-    /// `/IRT`: indirect `ObjectId` of the annotation this one is in reply to.
-    pub in_reply_to: Option<ObjectId>,
+    /// `/IRT`: the annotation this one is in reply to, as the entry names it.
+    pub in_reply_to: Option<ReplyTarget>,
     /// `/RT`: relationship to `in_reply_to` (`Reply` vs. `Group`).
     pub reply_kind: ReplyKind,
 }
@@ -118,7 +119,6 @@ pub struct MarkupInfo {
 impl fmt::Debug for MarkupInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MarkupInfo")
-            .field("author_len", &self.author.as_ref().map(String::len))
             .field("subject_len", &self.subject.as_ref().map(String::len))
             .field("opacity", &self.opacity)
             .field("fill_opacity", &self.fill_opacity)
@@ -127,6 +127,34 @@ impl fmt::Debug for MarkupInfo {
             .field("popup", &self.popup)
             .field("in_reply_to", &self.in_reply_to)
             .field("reply_kind", &self.reply_kind)
+            .finish()
+    }
+}
+
+/// The state an annotation says it sets on the one it replies to
+/// (`/StateModel` and `/State`, ISO 32000-2 §12.5.6.3 and §12.5.6.4 Table
+/// 175), as written: the standard gives the two to a `/Text` annotation
+/// alone, and files put them on others.
+///
+/// Its `Debug` implementation reports byte lengths rather than the strings.
+#[derive(Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AnnotState {
+    /// `/StateModel`: `"Marked"` or `"Review"` in the standard's words. `None`
+    /// where a `/State` has none beside it, which the standard asks for: what
+    /// to take for one is the caller's to say.
+    pub model: Option<String>,
+    /// `/State`: the state in that model (`"Accepted"`, `"Marked"`). `None`
+    /// where a `/StateModel` has none beside it, which stands for the model's
+    /// first (`"Unmarked"`, `"None"`).
+    pub state: Option<String>,
+}
+
+impl fmt::Debug for AnnotState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AnnotState")
+            .field("model_len", &self.model.as_ref().map(String::len))
+            .field("state_len", &self.state.as_ref().map(String::len))
             .finish()
     }
 }
@@ -156,6 +184,8 @@ pub struct Annot<'o> {
     struct_parent: Option<i32>,
     oc: Option<ObjectId>,
     additional_actions: Option<AdditionalActions>,
+    author: Option<String>,
+    state: Option<AnnotState>,
     markup: Option<MarkupInfo>,
     typed: TypedAnnot,
 }
@@ -177,6 +207,8 @@ impl fmt::Debug for Annot<'_> {
             .field("appearances", &self.appearances)
             .field("struct_parent", &self.struct_parent)
             .field("oc", &self.oc)
+            .field("author_len", &self.author.as_ref().map(String::len))
+            .field("state", &self.state)
             .field("markup", &self.markup)
             .field("typed", &self.typed)
             .finish()
@@ -357,7 +389,29 @@ impl<'o> Annot<'o> {
         self.additional_actions.as_ref()
     }
 
-    /// Common markup metadata (`/T`, `/CA`, `/IRT`, `/Popup`, etc.) when
+    /// `/T`: the author's label, as a pop-up's title shows it (ISO 32000-2
+    /// §12.5.6.2 Table 172), on a markup annotation, and on one of any other
+    /// subtype the standard gives no `/T`, since files put one there. Where
+    /// the standard gives it another meaning there's no author: a `/Movie`'s
+    /// and a `/Screen`'s is the annotation's own title (§12.5.6.17,
+    /// §12.5.6.18), and a `/Widget`'s, or an `/XFAWidget`'s, its form field's
+    /// partial name (§12.7.4.1).
+    #[must_use]
+    pub fn author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    /// `/StateModel` and `/State`: the state set on the annotation this one
+    /// replies to, on an annotation of any subtype; `None` where it has
+    /// neither. [`resolve_threads`](crate::resolve_threads) takes one from a
+    /// `/Text` annotation alone, the only subtype the standard gives them to
+    /// (ISO 32000-2 §12.5.6.4 Table 175).
+    #[must_use]
+    pub const fn state(&self) -> Option<&AnnotState> {
+        self.state.as_ref()
+    }
+
+    /// Common markup metadata (`/Subj`, `/CA`, `/IRT`, `/Popup`, etc.) when
     /// `self.subtype().is_markup()`.
     #[must_use]
     pub const fn markup(&self) -> Option<&MarkupInfo> {
@@ -410,6 +464,113 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<Annot<'o>>, Error> {
+    let mut out = Vec::new();
+    read_page(
+        objects,
+        page_dict,
+        page_id,
+        rules,
+        budget,
+        sink,
+        |_, read| {
+            out.push(read.map_err(|unread| unread.error)?);
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// An annotation of a page that didn't read, or whose appearance didn't:
+/// where [`page_annots_each`] has it in the place of an [`Annot`], and
+/// [`FlattenPlan::unread`](crate::FlattenPlan::unread) lists it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("annotation {index} of a page's /Annots doesn't read")]
+#[non_exhaustive]
+pub struct UnreadAnnot {
+    /// Zero-based index in the page's `/Annots` array, as [`Annot::index`]
+    /// is.
+    pub index: usize,
+    /// The number of the object it is: the one the array's element names,
+    /// where that object is what doesn't read. `None` for a dictionary written
+    /// in the array itself.
+    pub id: Option<ObjectId>,
+    /// Why: [`Error::Limit`] or [`Error::Unreadable`], for a reason that's its
+    /// own ([`page_annots_each`]).
+    #[source]
+    pub error: Error,
+}
+
+/// The work an annotation that didn't read is charged, beside what its action
+/// chains were as they were read: as many units as the longest its `/A` and
+/// each entry of its `/AA` may have, as not all that was read of it before it
+/// failed is charged.
+const UNREAD_WORK: u64 = 20 * pdf_semantics::ACTION_CHAIN as u64;
+
+/// Reads each dictionary annotation in `page_dict`'s `/Annots` array as
+/// [`page_annots_with`] does, but goes on past one that doesn't read, which
+/// is an [`UnreadAnnot`] in its place: a page with one annotation past a
+/// constant, or one that names an object past the reader's caps, gives the
+/// others.
+///
+/// What fails an annotation is [`Error::Limit`], or an [`Error::Unreadable`]
+/// for a reason that's one object's: the file broke it, it's past a limit or a
+/// cap, or behind a filter the reader doesn't take, or its data is held
+/// nowhere. One past the reading's own bounds
+/// ([`Why::Bounds`](pdf_objects::Why::Bounds)) is among them, and may be many
+/// of a page's annotations, where an object stream that holds them is cut
+/// off: the file opened again with larger bounds reads them. What was told of
+/// an annotation before it failed is told.
+///
+/// # Errors
+///
+/// What's no annotation's own: [`Error::Unreadable`] for a password
+/// ([`Why::Locked`](pdf_objects::Why::Locked)), the byte source
+/// ([`Why::Source`](pdf_objects::Why::Source)) or any other reason, or
+/// where `/Annots` itself doesn't read, and [`Error::Budget`] as
+/// [`page_annots`] has it, where an annotation that doesn't read spends the
+/// work of the longest action chains it could have.
+pub fn page_annots_each<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: R,
+    page_dict: &'o Dict,
+    page_id: Option<ObjectId>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Result<Vec<Result<Annot<'o>, UnreadAnnot>>, Error> {
+    let mut out = Vec::new();
+    read_page(
+        objects,
+        page_dict,
+        page_id,
+        rules,
+        budget,
+        sink,
+        |budget, read| {
+            if let Err(unread) = &read {
+                if !unread.error.is_one_annotation_s() {
+                    return Err(unread.error.clone());
+                }
+                budget.charge_work(UNREAD_WORK)?;
+                budget.charge_memory(size_of::<Annot<'_>>())?;
+            }
+            out.push(read);
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// Each dictionary annotation of `page_dict`'s `/Annots`, or why it doesn't
+/// read, given to `keep` in order, whose error ends the read.
+fn read_page<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: R,
+    page_dict: &'o Dict,
+    page_id: Option<ObjectId>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut S,
+    mut keep: impl FnMut(&mut Budget, Result<Annot<'o>, UnreadAnnot>) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut reader = Reader {
         objects,
         rules,
@@ -419,16 +580,22 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some((items, annots_id, _)) =
         reader.array_as(page_dict, page_id, "Annots", Fault::AnnotsNotArray)?
     else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     phase!(DEBUG, "page_annots", count = items.len());
     reader.budget.charge_work(items.len() as u64)?;
 
     let mut seen_ids = HashSet::new();
-    let mut out = Vec::with_capacity(items.len().min(64));
     for (index, item) in items.iter().enumerate() {
         let direct_ref = item.as_reference();
-        let (entry, said) = reader.element(item, annots_id, Fault::AnnotNotDict)?;
+        let unread = |id, error| UnreadAnnot { index, id, error };
+        let (entry, said) = match reader.element(item, annots_id, Fault::AnnotNotDict) {
+            Ok(reached) => reached,
+            Err(error) => {
+                keep(reader.budget, Err(unread(direct_ref, error)))?;
+                continue;
+            }
+        };
         let Some((entry_obj, entry_id)) = entry else {
             // A reference to a reference, which PDFium's rules don't follow,
             // was told as no dictionary.
@@ -456,11 +623,13 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         } else {
             reader.say(annots_id, item.at(), Fault::DirectAnnot);
         }
-        let annot = read_one(&mut reader, dict, own_id, Some(index))?;
-        reader.charge(1, size_of::<Annot<'_>>())?;
-        out.push(annot);
+        let read = read_one(&mut reader, dict, own_id, Some(index));
+        if read.is_ok() {
+            reader.charge(1, size_of::<Annot<'_>>())?;
+        }
+        keep(reader.budget, read.map_err(|error| unread(own_id, error)))?;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
@@ -505,8 +674,14 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         .and_then(|(_, oc_id)| oc_id);
     let additional_actions = reader.additional_actions(dict, id)?;
 
+    let author = match subtype {
+        AnnotSubtype::Widget
+        | AnnotSubtype::XfaWidget
+        | AnnotSubtype::Movie
+        | AnnotSubtype::Screen => None,
+        _ => reader.text_entry(dict, id, "T")?,
+    };
     let markup = if subtype.is_markup() {
-        let author = reader.text_entry(dict, id, "T")?;
         let subject = reader.text_entry(dict, id, "Subj")?;
         let opacity = reader
             .float_entry(dict, id, "CA")?
@@ -524,12 +699,11 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         };
         let created = reader.dated_entry(dict, id, "CreationDate")?;
         let popup = dict.get(b"Popup").and_then(|o| o.as_reference());
-        let in_reply_to = dict.get(b"IRT").and_then(|o| o.as_reference());
+        let in_reply_to = read_reply_target(reader, dict, id)?;
         let reply_kind = reader
             .name_entry(dict, id, "RT")?
             .map_or(ReplyKind::Reply, |name| ReplyKind::from_name(&name));
         Some(MarkupInfo {
-            author,
             subject,
             opacity,
             fill_opacity,
@@ -544,6 +718,11 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     };
 
     let typed = read_typed(reader, &subtype, dict, id)?;
+    let state = AnnotState {
+        model: reader.text_entry(dict, id, "StateModel")?,
+        state: reader.text_entry(dict, id, "State")?,
+    };
+    let state = (state != AnnotState::default()).then_some(state);
 
     Ok(Annot {
         dict,
@@ -564,6 +743,8 @@ fn read_one<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         struct_parent,
         oc,
         additional_actions,
+        author,
+        state,
         markup,
         typed,
     })

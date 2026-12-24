@@ -7,10 +7,15 @@
 //! group what it keeps of each widget's states and export value; a field's
 //! font what its streams decompress to (`text-layout`); and making an
 //! appearance the bytes of the text it's made of, and those of a text stream
-//! decoded for it. What's kept of a field, an item or a widget holds the text
-//! decoded for it: a string many of them reach by reference is kept, and
-//! charged, once for each. A reference is followed as far as `pdf-objects`'
-//! `HOPS`.
+//! decoded for it. A form read with its pages spends a unit of work each page
+//! and each element of its `/Annots`, and of memory what it keeps of each
+//! place, and its `/CO` a unit of work each element, and of memory what's
+//! kept of it; a field's alternate name a unit of work each field it's
+//! looked for in, and of memory its text, and its actions and scripts such
+//! a unit too, and one each action gone through, and of memory what's kept of
+//! them. What's kept of a field, an item or a widget holds the text decoded
+//! for it: a string many of them reach by reference is kept, and charged, once
+//! for each. A reference is followed as far as `pdf-objects`' `HOPS`.
 
 /// How deep the field tree is read: a field this deep under `/Fields` or deeper
 /// is left out with [`Fault::TooDeep`](crate::Fault::TooDeep), and the tree
@@ -47,7 +52,8 @@ impl Caps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Cap {
-    /// One of `pdf-annots`' constants was passed while a widget was read.
+    /// One of `pdf-annots`' constants was passed while a widget was read, or
+    /// the actions of a field (`pdf_annots::Cap::ActionChain`).
     Annots(pdf_annots::Cap),
     /// A comb field's cells exceeded [`COMB_CELLS`].
     CombCells,

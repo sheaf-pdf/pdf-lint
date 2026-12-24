@@ -16,13 +16,13 @@ use pdf_objects::{
 use crate::flatten::Taken;
 use crate::{
     Annot, AnnotColor, AnnotSubtype, BuiltAnnot, Cap, Error, FlattenOpts, FlattenPlan,
-    SynthesizedAp, TextIcon, plan_flatten_filtered,
+    SynthesizedAp, TextIcon, plan_flatten, plan_flatten_filtered,
 };
 
 /// A resolver of a map's objects that says why for each it lists that doesn't read.
-struct Unreads<'m> {
-    objects: &'m BTreeMap<ObjectId, Object>,
-    unread: BTreeMap<ObjectId, Why>,
+pub(crate) struct Unreads<'m> {
+    pub(crate) objects: &'m BTreeMap<ObjectId, Object>,
+    pub(crate) unread: BTreeMap<ObjectId, Why>,
 }
 
 impl<'m> Resolve<'m> for &Unreads<'m> {
@@ -73,10 +73,12 @@ fn plan_of(overlay: &[u8], bindings: &[(&[u8], u32)], taken: Vec<Object>) -> Fla
         removed_ids: vec![id(90)],
         drawn_count: usize::from(!overlay.is_empty()),
         removed_count: 1,
+        unread: vec![],
         taken: (taken.into_iter().enumerate())
             .map(|(slot, element)| Taken::always(slot, element))
             .collect(),
         draws: vec![],
+        artifact: false,
     }
 }
 
@@ -861,6 +863,68 @@ fn a_flattening_binds_no_name_bound_to_another_since() {
         assert_eq!(
             text(overlay.data.bytes().unwrap()),
             text(&plan.overlay_content).replace(&text(name), &text(given))
+        );
+    }
+}
+
+/// Each appearance drawn as an artifact is in a marked-content sequence of its own, in the
+/// plan's overlay and in one drawn anew where a name in it is another object's by then; without
+/// the option nothing marks it.
+#[test]
+fn a_flattening_marks_what_it_draws_as_artifacts_where_asked() {
+    let file = BTreeMap::from([
+        at(
+            1,
+            page_of(dict! { "Annots" => vec![
+                Object::from(drawn("Square", "a square")),
+                Object::from(drawn("Stamp", "a stamp")),
+            ] }),
+        ),
+        at(20, form()),
+    ]);
+    let store = Overlay::new(&file, 40);
+    let plan = |opts| {
+        let (page, stored) = (dict_at(&store, 1), Stored::new(&store));
+        let budget = &mut Budget::default();
+        plan_flatten(stored, page, Some(id(1)), None, Rules::Iso, opts, budget).unwrap()
+    };
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let plain = plan(FlattenOpts::DEFAULT);
+    let marked = plan(FlattenOpts::DEFAULT.with_artifact(true));
+    assert_eq!(plain, plan(FlattenOpts::DEFAULT.with_artifact(false)));
+    let [(name, _)] = &marked.xobject_bindings[..] else {
+        panic!("{marked:?}")
+    };
+    assert_eq!(plain.xobject_bindings, marked.xobject_bindings);
+    let drawn = text(&plain.overlay_content);
+    let one = drawn.strip_suffix(&drawn[drawn.len() / 2..]).unwrap();
+    assert_eq!(drawn, one.repeat(2));
+    assert!(one.starts_with("q\n") && one.ends_with("Q\n"), "{one}");
+    let sequence = format!("/Artifact BMC\n{one}EMC\n");
+    assert_eq!(text(&marked.overlay_content), sequence.repeat(2));
+
+    for clash in [false, true] {
+        let mut store = Overlay::new(&file, 40);
+        if clash {
+            let mut xobjects = Dict::new();
+            xobjects.set(name, r(33));
+            let resources = Object::from(dict! { "XObject" => xobjects });
+            set_page(&mut store, "Resources", Some(resources));
+        }
+        (marked.apply(&mut store, id(1), Rules::Iso, Balance::default())).unwrap();
+        let page = dict_at(&store, 1);
+        let resources = page.get(b"Resources").and_then(Object::as_dict).unwrap();
+        let written = resources.get(b"XObject").and_then(Object::as_dict).unwrap();
+        let (given, _) = written.iter().find(|(_, form)| **form == r(20)).unwrap();
+        assert_eq!(given != &name[..], clash);
+        let overlay = page
+            .get(b"Contents")
+            .and_then(Object::as_reference)
+            .unwrap();
+        let overlay = store.lookup(overlay).unwrap().unwrap().as_stream().unwrap();
+        assert_eq!(
+            text(overlay.data.bytes().unwrap()),
+            sequence.repeat(2).replace(&text(name), &text(given))
         );
     }
 }

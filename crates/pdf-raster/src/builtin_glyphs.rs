@@ -113,7 +113,7 @@ fn emit_dingbat(
             true
         }
         // Cross (`7` / `8` / `5` / `6`)
-        b'5' | b'6' | b'7' | b'8' => {
+        b'5'..=b'8' => {
             let t = w.min(h) * 0.10;
             push_quad_stroke(
                 out,

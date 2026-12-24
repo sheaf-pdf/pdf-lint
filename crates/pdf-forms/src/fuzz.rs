@@ -9,6 +9,14 @@
 //! 3. The tree is a tree: every field but a root has a parent before it that
 //!    lists it once, and fields and widgets together stay within the
 //!    budget's work.
+//!    So is the form read with its pages (`Form::read_on`), those of a
+//!    parsed file or each object with an `/Annots`, the first listed twice:
+//!    each of its places (`Form::placed`), in the pages' order, names the
+//!    widget that page lists at that slot, and `Widget::is_placed` says
+//!    which have one; with no `/AcroForm`, by PDFium's rules, it's a form
+//!    of no dictionary and at least one adopted widget
+//!    (`Widget::is_adopted`), of which there is none by ISO's rules or in a
+//!    form read alone.
 //! 4. `Debug` formatting never panics on a `Form`, `Field`, `Widget`, or
 //!    `Fault`.
 //! 5. Buttons and choices: for each field, `Field::options`, `selected`,
@@ -99,18 +107,29 @@
 //!    character of the text, as given or a cluster of it composed (for a
 //!    password `*` alone), its content holding what `text`'s holds, and for
 //!    text already composed that the font alone draws, `text`'s appearance
-//!    byte for byte and no glyph.
+//!    byte for byte and no glyph. `combo_box_with_fallback`,
+//!    `list_box_with_fallback` and `push_button_with_fallback` make of the
+//!    same text what their makers do in the font and a program that records
+//!    its glyphs, and give those glyphs, or fail as they do.
 //! 8. What's interpreted of an appearance (`text-layout`) is the appearance
 //!    written as an annotation's is (`pdf_annots::SynthesizedAp`'s `From`
 //!    and `apply`) into an overlay of the file: a form whose content is the
 //!    one made and whose `/Resources /Font` binds each font it needs by
 //!    reference, one of the file where it's written there and an object put
 //!    otherwise; nothing put at a number the file holds an object at.
+//! 9. What's read of the form when it's asked for (`asked_for`), alike
+//!    under `&mut ()` and a `Vec` sink, within the budget or refused for it:
+//!    `Form::calculation_order`, each index a field's, as many as `/CO` has
+//!    elements but for those told as naming none; and of each field
+//!    `Form::alternate_name`, none of the text past the budget's memory,
+//!    `Form::additional_actions`, and `Form::scripts` of a few triggers, a
+//!    script only of an event that has a JavaScript action.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 
 use std::collections::BTreeMap;
 
+use pdf_objects::access;
 use pdf_objects::fault::Place;
 #[cfg(feature = "text-layout")]
 use pdf_objects::limits::BudgetExhausted;
@@ -122,7 +141,7 @@ use pdf_objects::{
 };
 
 use crate::limits::Caps;
-use crate::{Fault, Form, FormKind};
+use crate::{Error, Fault, Form, FormKind, FormPage, Placed};
 
 /// What the fuzz body reads and makes within: the bounds each call spends a
 /// budget of, and this crate's constants, each set small.
@@ -170,6 +189,9 @@ pub const SEEDS: &[&[u8]] = &[
     // one of multiple selection whose `/I` agrees with its `/V`, one whose
     // `/I` is a number.
     b"<< /AcroForm << /Fields [1 0 R 2 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (combo) /FT /Ch /Ff 393216 /Opt [[(e1) (Label one)] [(e2) (Label two)] 7] /V (e2) /I [0] /TI 1 /Subtype /Widget /Rect [0 0 100 20] >>\xff<< /T (lists) /FT /Ch /Opt 5 0 R /TI 2 /Kids [3 0 R 4 0 R] >>\xff<< /T (multi) /Parent 2 0 R /Ff 2097152 /V [(alpha) (charlie)] /I [0 2] /Subtype /Widget /Rect [0 30 80 70] >>\xff<< /T (single) /Parent 2 0 R /V (bravo) /I 1 /TI -1 /Subtype /Widget /Rect [0 80 80 120] >>\xff[(alpha) (bravo) (charlie) [(d) (delta)] /wrong]",
+    // Options that aren't text or a pair: a stream, in each place of a pair,
+    // three strings, one, none, and a reference to a reference.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (list) /FT /Ch /Opt 3 0 R /V (x) /Subtype /Widget /Rect [0 0 80 90] >>\xff<< /T (combo) /FT /Ch /Ff 131072 /Opt [[(x) (shown) (z)]] /V (x) /Subtype /Widget /Rect [0 100 80 120] >>\xff[4 0 R [(x) 4 0 R] [4 0 R (y)] [(x) (y) (z)] [(x)] [] 5 0 R [(x) 5 0 R]]\xff<< /Length 1 >>\nstream\na\xff6 0 R\xff(far)",
     // `check_group`'s, each as it's cut. Radio buttons in unison with
     // NoToggleToOff, `/1`, `/2`, `/1`, the first on, each pressed and one
     // past them.
@@ -182,6 +204,36 @@ pub const SEEDS: &[&[u8]] = &[
     // Radio buttons in unison of one on state, `/1`, and the export values
     // `apple`, `pear`, `apple`: the first and the third go together.
     b"\x05\x03\x00\x03\x0b\x13\x0b\x00\x01\x02",
+    // Nameless widgets beside named kids: one with a type its field lacks,
+    // before and after the named one, and one under a type two up.
+    b"<< /AcroForm << /Fields [1 0 R 4 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (top) /V (top) /Ff 1 /Kids [2 0 R 3 0 R 3 0 R] >>\xff<< /T (a) /Parent 1 0 R /FT /Tx /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 1 0 R /FT /Btn /Ff 32768 /V (own) /MaxLen 3 /Subtype /Widget /Rect [0 30 20 50] >>\xff<< /T (g) /FT /Tx /Kids [5 0 R] >>\xff<< /T (p) /Parent 4 0 R /V /1 /Kids [6 0 R 7 0 R 8 0 R] >>\xff<< /T (b) /Parent 5 0 R /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /Parent 5 0 R /Subtype /Widget /Rect [0 90 20 110] >>\xff<< /Parent 5 0 R /FT /Ch /Ff 131072 /Subtype /Widget /Rect [30 90 90 110] >>",
+    // Fields that are widgets too and have `/Kids`: a widget, none, and a
+    // field, the last a radio button.
+    b"<< /AcroForm << /Fields [1 0 R 3 0 R 4 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (m) /FT /Tx /V (v) /Kids [2 0 R] /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (none) /FT /Ch /Opt [(a) (b)] /V (a) /Kids [] /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /T (g) /FT /Btn /Ff 32768 /Opt [(a) (b)] /Kids [5 0 R 6 0 R] /Subtype /Widget /Rect [0 90 20 110] >>\xff<< /T (k) /Parent 4 0 R /Subtype /Widget /Rect [30 90 50 110] >>\xff<< /Parent 4 0 R /Subtype /Widget /Rect [60 90 80 110] >>",
+    // Pages that list a form's widgets: two that share an `/Annots` array,
+    // which lists one widget twice, one by a reference to its reference, and
+    // one in no field; and one of a direct widget, its array a field's
+    // `/Kids`.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R] >> >>\xff<< /T (a) /FT /Tx /V (v) /Kids [3 0 R] >>\xff<< /T (b) /FT /Btn /Kids 8 0 R >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Type /Page /Annots 6 0 R >>\xff<< /Type /Page /Annots 6 0 R >>\xff[3 0 R 7 0 R 9 0 R null 3 0 R]\xff3 0 R\xff[<< /Parent 2 0 R /Subtype /Widget /Rect [0 30 20 50] >>]\xff<< /T (loose) /FT /Tx /V (o) /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /Type /Page /Annots 8 0 R >>",
+    // Pages' widgets no field of `/Fields` has: one of a name a field has,
+    // a nameless one of a field that doesn't list it, one two under a field
+    // that isn't listed, its sibling left out, one that is a widget with
+    // `/Kids`, and one whose kids are fields.
+    b"<< /AcroForm << /Fields [1 0 R] /DA (/Helv 0 Tf 0 g) >> >>\xff<< /T (a) /FT /Tx /V (v) >>\xff<< /Annots [3 0 R 4 0 R 5 0 R 8 0 R 9 0 R 10 0 R << /T (d) /FT /Btn /Subtype /Widget >>] >>\xff<< /T (a) /FT /Ch /MaxLen 3 /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 1 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (k) /Parent 6 0 R /Subtype /Widget /Rect [0 60 90 80] >>\xff<< /T (p) /FT /Tx /V (up) /Parent 7 0 R /Kids [5 0 R 1 0 R] >>\xff<< /T (q) /Q 1 /Parent 6 0 R >>\xff<< /T (m) /FT /Tx /Kids [9 0 R] /Subtype /Widget /Rect [0 90 90 110] >>\xff<< /Parent 8 0 R /Subtype /Widget /Rect [0 120 90 140] >>\xff<< /T (g) /FT /Tx /Kids [11 0 R 10 0 R] /Subtype /Widget >>\xff<< /T (h) /Parent 10 0 R /Subtype /Widget /Rect [0 150 90 170] >>",
+    // One nameless under a parent with no type, in a file with no form.
+    b"<< >>\xff<< /Annots [2 0 R 3 0 R] >>\xff<< /Parent 4 0 R /FT /Ch /Ff 131072 /Subtype /Widget /Rect [0 0 90 20] >>\xff<< /Parent 4 0 R /Subtype /Widget /Rect [0 30 90 50] >>\xff<< /T (p) /Opt [(a) (b)] /V (a) >>",
+    // Entries of `/Fields` below the top: one whose parent isn't listed, its
+    // sibling left out, one listed before its parent, a nameless one that
+    // gives its parent a type, and two that are each other's parent.
+    b"<< /AcroForm << /Fields [2 0 R 5 0 R 4 0 R 7 0 R 9 0 R 10 0 R] >> >>\xff<< /T (a) /FT /Tx /V (up) /Kids [2 0 R 3 0 R] >>\xff<< /T (k) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (l) /Parent 1 0 R /Subtype /Widget >>\xff<< /T (m) /Parent 1 0 R /Kids [5 0 R 6 0 R] >>\xff<< /T (n) /Parent 4 0 R >>\xff<< /Parent 4 0 R /Subtype /Widget >>\xff<< /Parent 8 0 R /FT /Ch /Ff 131072 /Subtype /Widget >>\xff<< /T (p) /V (v) >>\xff<< /T (x) /FT /Tx /Parent 10 0 R >>\xff<< /T (y) /FT /Tx /Parent 9 0 R >>\xff<< /Annots [3 0 R 2 0 R 6 0 R] >>",
+    // An order fields are calculated in: a field, a widget of one, one listed
+    // again, a reference to a reference, a dictionary in place, and a number.
+    // Then alternate names, a parent's and a kid's own; and actions, a
+    // parent's of two scripts, one a stream, a kid's own, one that's no
+    // dictionary, and a widget's event.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R] /CO [2 0 R 3 0 R 1 0 R 4 0 R << /T (a) >> 7 2 0 R] >> >>\xff<< /T (a) /FT /Tx >>\xff<< /T (b) /FT /Tx /Kids [3 0 R] >>\xff<< /Parent 2 0 R /Subtype /Widget >>\xff1 0 R",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /TU (Address) /Kids [2 0 R 3 0 R] >>\xff<< /T (b) /Parent 1 0 R /FT /Tx >>\xff<< /T (c) /Parent 1 0 R /FT /Tx /TU /Word >>",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /AA << /C << /S /JavaScript /JS (one) /Next << /S /JavaScript /JS 6 0 R >> >> >> /Kids [2 0 R 3 0 R 4 0 R] >>\xff<< /T (b) /Parent 1 0 R /FT /Tx >>\xff<< /T (c) /Parent 1 0 R /FT /Tx /AA << /F 5 0 R /E 5 0 R /K << /S /Hide >> >> /A 5 0 R >>\xff<< /T (d) /Parent 1 0 R /FT /Tx /AA 7 >>\xff<< /S /JavaScript /JS (own) >>\xff<< /Length 3 >>\nstream\ntwo",
     // `check_appearance`'s, each as it's cut, which a test holds. A single
     // line at an automatic size in a box 100 by 20, its border solid, 1 wide,
     // in black: `/Helv 0 Tf 0 g`, `Hello #1`.
@@ -216,7 +268,12 @@ pub fn check(data: &[u8]) {
     check_appearance(data);
 
     let parsed = Parsed::of(data);
-    read(parsed.objects(), &parsed.catalog);
+    // Each object that lists annotations is a page.
+    let pages: Vec<_> = (parsed.objects.iter())
+        .filter_map(|(&id, object)| Some((Some(id), object.as_dict()?)))
+        .filter(|(_, dict)| dict.has(b"Annots"))
+        .collect();
+    read(parsed.objects(), &parsed.catalog, &pages);
     check_group(data);
     #[cfg(feature = "text-layout")]
     check_buttons(data);
@@ -294,15 +351,27 @@ impl Parsed {
     }
 }
 
-/// Reads the form the catalog of a parsed PDF file names, and checks what the
-/// module's docs list.
+/// Reads the form the catalog of a parsed PDF file names, alone and with its
+/// first pages, and checks what the module's docs list.
 pub fn over<'o, R: Resolve<'o> + Streams + Copy>(objects: R, trailer: &'o Dict) {
     if let Ok(Some(catalog)) = pdf_semantics::catalog(objects, trailer) {
-        read(objects, catalog);
+        let tree = pdf_semantics::pages::pages(objects, catalog, Rules::Pdfium, &mut ());
+        let pages: Vec<_> = (tree.iter().flat_map(|tree| tree.iter()))
+            .take(PAGES)
+            .filter_map(|page| Some((page.id, page.dict?)))
+            .collect();
+        read(objects, catalog, &pages);
     }
 }
 
-fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
+/// The most pages of a parsed file its form is read with.
+const PAGES: usize = 16;
+
+fn read<'o, R: Resolve<'o> + Streams + Copy>(
+    objects: R,
+    catalog: &'o Dict,
+    pages: &[(Option<ObjectId>, &'o Dict)],
+) {
     let within = Room {
         bounds: Bounds::DEFAULT.with_work(1 << 6).with_memory(1 << 18),
         caps: Caps {
@@ -310,20 +379,22 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
             comb_cells: 1 << 6,
         },
     };
+    // Each page once, then the first again.
+    let on = |at: usize| {
+        let (id, dict) = pages[at % pages.len()];
+        FormPage::new(at, dict, id)
+    };
+    let listed = if pages.is_empty() { 0 } else { pages.len() + 1 };
 
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let read = |sink: &mut dyn pdf_objects::fault::Sink<Fault>| {
-            let caps = &within.caps;
+        let caps = &within.caps;
+        let alone = both(|sink| {
             Form::read_under(objects, catalog, rules, caps, &mut within.budget(), sink)
-        };
-        let quiet = read(&mut ());
-        let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = read(&mut faults);
-        assert_eq!(format!("{quiet:?}"), format!("{told:?}"));
-        let _ = format!("{faults:?}");
-        for (_, fault) in &faults {
-            let _ = fault.to_string();
-        }
+        });
+        let paged = both(|sink| {
+            let (pages, budget) = ((0..listed).map(on), &mut within.budget());
+            Form::read_on_under(objects, catalog, pages, rules, caps, budget, sink)
+        });
 
         // The document's kind of form: read or refused, never a panic, the
         // same with a sink as without; none exactly where no form is read,
@@ -332,50 +403,35 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
         let mut kind_faults: Vec<(Place, Fault)> = Vec::new();
         let kind_told = FormKind::read_with(objects, catalog, rules, &mut kind_faults);
         assert_eq!(format!("{kind:?}"), format!("{kind_told:?}"));
-        match (&quiet, &kind) {
-            (Ok(None), kind) => assert!(matches!(kind, Ok(FormKind::None)), "{kind:?}"),
-            (Ok(Some(form)), Ok(kind)) => {
-                assert_ne!(*kind, FormKind::None);
-                assert_eq!(form.has_xfa(), kind.has_xfa());
+        for read in [&alone, &paged] {
+            match (read, &kind) {
+                (Ok(None), kind) => assert!(matches!(kind, Ok(FormKind::None)), "{kind:?}"),
+                (Ok(Some(form)), Ok(kind)) => {
+                    // Adopted widgets alone make a form of no dictionary.
+                    assert_eq!(form.dict().is_none(), *kind == FormKind::None);
+                    assert_eq!(form.has_xfa(), kind.has_xfa());
+                }
+                (Err(_), Ok(_)) | (_, Err(_)) => {}
             }
-            (Err(_), Ok(_)) | (_, Err(_)) => {}
         }
 
-        let Ok(Some(form)) = quiet else { continue };
-        let Ok(Some(told)) = told else {
-            panic!("a sink changed whether the form was read")
+        if let Ok(Some(form)) = &alone {
+            assert!(form.placed().is_empty() && form.dict().is_some());
+            let mut widgets = form.fields().iter().flat_map(|field| field.widgets());
+            assert!(widgets.all(|widget| !widget.is_adopted()));
+            holds_as_a_tree(objects, form, rules, &within);
+        }
+        if let Ok(Some(form)) = &paged {
+            holds_as_a_tree(objects, form, rules, &within);
+            let pages: Vec<_> = (0..listed).map(on).collect();
+            holds_its_places(objects, form, &pages, rules);
+        }
+
+        let form = match (paged, alone) {
+            (Ok(Some(form)), _) | (_, Ok(Some(form))) => form,
+            _ => continue,
         };
-        let fields = form.fields();
-        assert_eq!(fields.len(), told.fields().len());
-        let widgets: usize = fields
-            .iter()
-            .flat_map(|field| field.widgets())
-            .filter(|widget| !widget.is_merged())
-            .count();
-        // A unit of work each field and widget.
-        assert!(fields.len() + widgets <= within.bounds.work as usize);
-        for (index, field) in fields.iter().enumerate() {
-            assert_eq!(format!("{field:?}"), format!("{:?}", told.fields()[index]));
-            match field.parent() {
-                Some(parent) => {
-                    assert!(parent < index);
-                    let listed = fields[parent].kids().iter().filter(|&&k| k == index);
-                    assert_eq!(listed.count(), 1);
-                }
-                None => assert!(form.roots().contains(&index)),
-            }
-            assert!(form.full_name(index).is_some());
-            let _ = field.kind();
-            for widget in field.widgets() {
-                let _ = format!("{widget:?}");
-                let _ = widget.annot(objects, rules, &mut within.budget());
-            }
-        }
-        assert!(form.full_name(fields.len()).is_none());
-        for name in form.font_names() {
-            let _ = form.font(objects, name, rules);
-        }
-        let _ = (form.has_xfa(), form.quadding(), form.sig_flags());
+        asked_for(objects, &form, rules, &within);
         buttons_and_choices(objects, &form, rules, &within);
         #[cfg(feature = "text-layout")]
         widget_buttons(objects, &form, rules, &within);
@@ -385,6 +441,206 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
         #[cfg(feature = "text-layout")]
         widget_appearances(objects, &form, rules, &within);
     }
+}
+
+/// What `read` reads, the same whatever the sink: the form and its fields,
+/// or the error, alike under `&mut ()` and a `Vec`, whose faults print.
+fn both<'o>(
+    read: impl Fn(&mut dyn pdf_objects::fault::Sink<Fault>) -> Result<Option<Form<'o>>, Error>,
+) -> Result<Option<Form<'o>>, Error> {
+    let quiet = read(&mut ());
+    let mut faults: Vec<(Place, Fault)> = Vec::new();
+    let told = read(&mut faults);
+    assert_eq!(format!("{quiet:?}"), format!("{told:?}"));
+    let _ = format!("{faults:?}");
+    for (_, fault) in &faults {
+        let _ = fault.to_string();
+    }
+    if let (Ok(Some(form)), Ok(Some(told))) = (&quiet, &told) {
+        assert_eq!(
+            format!("{:?}", form.fields()),
+            format!("{:?}", told.fields())
+        );
+        assert_eq!(form.placed(), told.placed());
+    }
+    quiet
+}
+
+/// Holds `form`'s fields to a tree within the budget's work, each widget one
+/// of `terminals`' fields', and reads what's read of each.
+fn holds_as_a_tree<'o, R: Resolve<'o> + Streams + Copy>(
+    objects: R,
+    form: &Form<'o>,
+    rules: Rules,
+    within: &Room,
+) {
+    let fields = form.fields();
+    let widgets: usize = fields
+        .iter()
+        .flat_map(|field| field.widgets())
+        .filter(|widget| !widget.is_merged())
+        .count();
+    // A unit of work each field and widget.
+    assert!(fields.len() + widgets <= within.bounds.work as usize);
+    for (index, field) in fields.iter().enumerate() {
+        match field.parent() {
+            Some(parent) => {
+                assert!(parent < index);
+                let listed = fields[parent].kids().iter().filter(|&&k| k == index);
+                assert_eq!(listed.count(), 1);
+            }
+            None => assert!(form.roots().contains(&index)),
+        }
+        assert!(form.full_name(index).is_some());
+        let _ = field.kind();
+        for widget in field.widgets() {
+            // A merged widget is its field's own dictionary, and only one
+            // is, which alone may have `/Kids`, but for an adopted one.
+            let own = std::ptr::eq(widget.dict(), field.dict());
+            assert!(!widget.is_merged() || own, "a merged widget of another");
+            assert!(!widget.has_kids() || widget.is_merged() || widget.is_adopted());
+            let _ = format!("{widget:?}");
+            let _ = widget.annot(objects, rules, &mut within.budget());
+        }
+    }
+    for field in fields {
+        let merged = field.widgets().iter().filter(|widget| widget.is_merged());
+        assert!(merged.count() <= 1, "a field merged with two widgets");
+    }
+    let mut widgets = fields.iter().flat_map(|field| field.widgets());
+    let adopted = widgets.any(|widget| widget.is_adopted());
+    assert!(!adopted || rules == Rules::Pdfium);
+    // A field a page made has none but adopted widgets and kids.
+    for field in fields.iter().filter(|field| field.is_adopted()) {
+        assert!(rules == Rules::Pdfium);
+        assert!(field.widgets().iter().all(|widget| widget.is_adopted()));
+        assert!((field.kids().iter()).all(|&kid| fields[kid].is_adopted()));
+    }
+    assert!(adopted || form.dict().is_some());
+    // Every widget is one of `terminals`' fields'.
+    let shown: usize = form
+        .terminals()
+        .map(|(_, field)| field.widgets().len())
+        .sum();
+    let all: usize = fields.iter().map(|field| field.widgets().len()).sum();
+    assert_eq!(shown, all, "a widget of no field that's shown");
+    assert!(form.full_name(fields.len()).is_none());
+    for name in form.font_names() {
+        let _ = form.font(objects, name, rules);
+    }
+    let _ = (form.has_xfa(), form.quadding(), form.sig_flags());
+}
+
+/// Holds each place of `form`'s, read with `pages`, to the widget that page
+/// lists there, in their order, and `is_placed` to the places.
+fn holds_its_places<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    form: &Form<'o>,
+    pages: &[FormPage<'o>],
+    rules: Rules,
+) {
+    let order = |at: &Placed| (at.page, at.slot);
+    assert!((form.placed().windows(2)).all(|two| order(&two[0]) < order(&two[1])));
+    let mut placed = std::collections::HashSet::new();
+    for at in form.placed() {
+        let widget = &form.fields()[at.field].widgets()[at.widget];
+        let page = &pages[at.page];
+        let annots = access::array_for_with(objects, page.dict, None, b"Annots", rules, &mut ());
+        let (items, _, _) = annots.unwrap().expect("a place on a page with no /Annots");
+        let named = access::follow(objects, &items[at.slot]).unwrap().unwrap();
+        assert!(std::ptr::eq(named.object.as_dict().unwrap(), widget.dict()));
+        placed.insert((at.field, at.widget));
+    }
+    for (index, field) in form.fields().iter().enumerate() {
+        for widget in field.widgets() {
+            // A direct dictionary two fields' `/Kids` share is the first's.
+            let here = placed.contains(&(index, widget.index()));
+            assert_eq!(here, widget.is_placed());
+        }
+    }
+}
+
+/// Reads what's read of a form when it's asked for, each alike whatever the
+/// sink.
+fn asked_for<'o, R: Resolve<'o> + Streams + Copy>(
+    objects: R,
+    form: &Form<'o>,
+    rules: Rules,
+    within: &Room,
+) {
+    use pdf_objects::fault::Sink;
+    use pdf_semantics::script::Trigger;
+
+    let quiet = form.calculation_order(objects, rules, &mut within.budget(), &mut ());
+    let mut faults: Vec<(Place, Fault)> = Vec::new();
+    let order = form.calculation_order(objects, rules, &mut within.budget(), &mut faults);
+    assert_eq!(quiet, order, "a sink changed the calculation order");
+    if let Ok(order) = &order {
+        assert!(order.iter().all(|&index| index < form.fields().len()));
+        let items = form.dict().and_then(|dict| {
+            let read = access::array_for_with(objects, dict, None, b"CO", rules, &mut ());
+            Some(read.unwrap()?.0.len())
+        });
+        let none = |(_, fault): &&(Place, Fault)| *fault == Fault::CalculationNoField;
+        let left_out = faults.iter().filter(none).count();
+        assert_eq!(order.len() + left_out, items.unwrap_or(0));
+        // A unit of work each element.
+        assert!((order.len() + left_out) as u64 <= within.bounds.work);
+    }
+
+    // One past the fields is none.
+    for index in 0..=form.fields().len() {
+        let quiet = form.alternate_name(objects, index, rules, &mut within.budget(), &mut ());
+        let told = form.alternate_name(objects, index, rules, &mut within.budget(), &mut faults);
+        assert_eq!(quiet, told, "a sink changed an alternate name");
+        if let Ok(Some(name)) = &told {
+            assert!(index < form.fields().len() && name.len() <= within.bounds.memory);
+        }
+
+        let acts = |sink: &mut dyn Sink<Fault>| {
+            form.additional_actions(objects, index, rules, &mut within.budget(), sink)
+        };
+        let actions = acts(&mut ());
+        assert_eq!(actions, acts(&mut faults), "a sink changed a field's /AA");
+        for trigger in [
+            Trigger::Activate,
+            Trigger::Enter,
+            Trigger::Keystroke,
+            Trigger::Format,
+            Trigger::Validate,
+            Trigger::Calculate,
+        ] {
+            let scripts = |sink: &mut dyn Sink<Fault>| {
+                form.scripts(objects, index, trigger, rules, &mut within.budget(), sink)
+            };
+            let found = scripts(&mut ());
+            assert_eq!(found, scripts(&mut faults), "a sink changed the scripts");
+            let (Ok(found), Ok(actions)) = (&found, &actions) else {
+                continue;
+            };
+            assert!(found.is_empty() || index < form.fields().len());
+            let chain = actions.as_ref().map(|actions| match trigger {
+                Trigger::Keystroke => &actions.keystroke,
+                Trigger::Format => &actions.format,
+                Trigger::Validate => &actions.validate,
+                _ => &actions.calculate,
+            });
+            let of_field = !matches!(trigger, Trigger::Activate | Trigger::Enter);
+            if of_field {
+                assert!(
+                    found.len() <= chain.map_or(0, Vec::len),
+                    "a script of no action"
+                );
+            }
+            for script in found {
+                let text = script.text(objects, rules, &mut within.budget(), &mut ());
+                if let Ok(Some(text)) = text {
+                    assert!(text.len() <= within.bounds.memory);
+                }
+            }
+        }
+    }
+    let _ = format!("{faults:?}");
 }
 
 /// `haystack` before and after the first `needle` in it.
@@ -456,8 +712,9 @@ fn check_fallback(cut: &Cut<'_>) {
 
     use crate::FieldFlags;
     use crate::appearance::{
-        ComboBox, Fallback, ListBox, PushButton, Unmade, combo_box, list_box, push_button,
-        text_under, text_with_fallback_under,
+        ComboBox, Fallback, ListBox, PushButton, Unmade, combo_box, combo_box_with_fallback,
+        list_box, list_box_with_fallback, push_button, push_button_with_fallback, text_under,
+        text_with_fallback_under,
     };
 
     let Some(bytes) = cut.program else {
@@ -602,7 +859,11 @@ fn check_fallback(cut: &Cut<'_>) {
         }
 
         // Push button, combo box, and list box over `WithFallback` + recording
-        // `ProgramFont`.
+        // `ProgramFont`, and each made with the fallback, which draws the
+        // same and gives the glyphs that are recorded so.
+        let listed = |glyphs: &Glyphs| -> Vec<(u16, String)> {
+            glyphs.iter().map(|(g, t)| (g, t.to_owned())).collect()
+        };
         let check_recorded = |recorded: &Glyphs, ap: &crate::appearance::Appearance| {
             let needs = &ap.needs.0;
             assert!(
@@ -625,7 +886,9 @@ fn check_fallback(cut: &Cut<'_>) {
         let rec_push = std::sync::Mutex::new(Glyphs::new());
         let prog_push = ProgramFont::new(&program, &rec_push);
         let set_push = WithFallback::new(&layout, &prog_push, res.clone());
-        let btn = PushButton::new(given);
+        let mut btn = PushButton::new(given);
+        btn.down_caption = given.split('\n').next();
+        btn.pressed_states = field.flags.bits() & 2 == 0;
         let push_made = push_button(
             &btn,
             &look,
@@ -642,9 +905,27 @@ fn check_fallback(cut: &Cut<'_>) {
             &layout,
             &mut within.budget(),
         );
+        let recorded = rec_push.into_inner().unwrap();
+        let push_with = push_button_with_fallback(
+            &btn,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &fallback,
+            &mut within.budget(),
+        );
+        match (&push_made, &push_with) {
+            (Ok(made), Ok(with)) => {
+                assert_eq!(*made, with.appearances);
+                assert_eq!(listed(&recorded), listed(&with.glyphs));
+                assert!(!shows(&format!("{with:?}"), given));
+            }
+            (made, with) => assert_eq!(made.as_ref().err(), with.as_ref().err()),
+        }
         if let Ok(push_made) = &push_made {
             button_content_holds(&push_made.normal.content);
-            check_recorded(&rec_push.into_inner().unwrap(), &push_made.normal);
+            check_recorded(&recorded, &push_made.normal);
             if let Ok(push_alone) = push_alone
                 && composed
             {
@@ -673,9 +954,27 @@ fn check_fallback(cut: &Cut<'_>) {
             &layout,
             &mut within.budget(),
         );
+        let recorded = rec_combo.into_inner().unwrap();
+        let combo_with = combo_box_with_fallback(
+            &combo,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &fallback,
+            &mut within.budget(),
+        );
+        match (&combo_made, &combo_with) {
+            (Ok(made), Ok(with)) => {
+                assert_eq!(*made, with.appearance);
+                assert_eq!(listed(&recorded), listed(&with.glyphs));
+                assert!(!shows(&format!("{with:?}"), given));
+            }
+            (made, with) => assert_eq!(made.as_ref().err(), with.as_ref().err()),
+        }
         if let Ok(combo_made) = &combo_made {
             content_holds(&combo_made.content, None);
-            check_recorded(&rec_combo.into_inner().unwrap(), combo_made);
+            check_recorded(&recorded, combo_made);
             if let Ok(combo_alone) = combo_alone
                 && composed
             {
@@ -704,9 +1003,27 @@ fn check_fallback(cut: &Cut<'_>) {
             &layout,
             &mut within.budget(),
         );
+        let recorded = rec_list.into_inner().unwrap();
+        let list_with = list_box_with_fallback(
+            &lb,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &fallback,
+            &mut within.budget(),
+        );
+        match (&list_made, &list_with) {
+            (Ok(made), Ok(with)) => {
+                assert_eq!(*made, with.appearance);
+                assert_eq!(listed(&recorded), listed(&with.glyphs));
+                assert!(!shows(&format!("{with:?}"), given));
+            }
+            (made, with) => assert_eq!(made.as_ref().err(), with.as_ref().err()),
+        }
         if let Ok(list_made) = &list_made {
             content_holds(&list_made.content, None);
-            check_recorded(&rec_list.into_inner().unwrap(), list_made);
+            check_recorded(&recorded, list_made);
             if let Ok(list_alone) = list_alone
                 && composed
             {

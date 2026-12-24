@@ -97,6 +97,7 @@ fn appearance_chars_keep_a_direct_mk_s_icon() {
         rollover_caption: None,
         down_caption: Some("\u{2714}".into()),
         text_position: Some(1),
+        icon: Some(ids[1]),
     };
     AnnotMut::new(&mut dict).set_appearance_chars(&chars);
 
@@ -114,7 +115,12 @@ fn appearance_chars_keep_a_direct_mk_s_icon() {
         mk.get(b"IF"),
         Some(&Object::from(dict! { "SW" => Object::name("A") }))
     );
-    assert_eq!(chars_read(&objects, &dict), Some(chars));
+    // The icon there is read back, and not what's given for it.
+    let icon = Some(ids[0]);
+    assert_eq!(
+        chars_read(&objects, &dict),
+        Some(AppearanceChars { icon, ..chars })
+    );
 
     // Every entry, a transparent color among them.
     let full = AppearanceChars {
@@ -125,16 +131,23 @@ fn appearance_chars_keep_a_direct_mk_s_icon() {
         rollover_caption: Some("Over".into()),
         down_caption: Some("Down".into()),
         text_position: Some(0),
+        icon: None,
     };
     AnnotMut::new(&mut dict).set_appearance_chars(&full);
-    assert_eq!(chars_read(&objects, &dict), Some(full));
+    assert_eq!(
+        chars_read(&objects, &dict),
+        Some(AppearanceChars { icon, ..full })
+    );
     assert!(dict.get(b"MK").and_then(Object::as_dict).unwrap().has(b"I"));
 
     // Nothing at all: an empty `/MK`, its icon still there.
     AnnotMut::new(&mut dict).set_appearance_chars(&AppearanceChars::default());
     assert_eq!(
         chars_read(&objects, &dict),
-        Some(AppearanceChars::default())
+        Some(AppearanceChars {
+            icon,
+            ..AppearanceChars::default()
+        })
     );
     let mk = dict.get(b"MK").and_then(Object::as_dict).unwrap();
     assert_eq!(mk.len(), 3);
@@ -170,6 +183,24 @@ fn appearance_chars_replace_a_mk_that_isn_t_direct() {
     }
     // The dictionary the reference names is as it was.
     assert_eq!(objects.get(&mk_id), Some(&Object::from(named)));
+}
+
+/// What's read of a `/MK` given by reference and written back keeps the icon,
+/// which the dictionary made has as it was given.
+#[test]
+fn appearance_chars_read_through_a_reference_keep_their_icon() {
+    let (mut objects, ids) = forms(&[8]);
+    let mk_id = ObjectId::new(7, 0);
+    let named = dict! { "CA" => Object::text("Go"), "I" => ids[0], "TP" => 1 };
+    objects.insert(mk_id, Object::from(named.clone()));
+    let mut dict = widget(dict! { "MK" => mk_id });
+    let read = chars_read(&objects, &dict).unwrap();
+    assert_eq!(read.icon, Some(ids[0]));
+    AnnotMut::new(&mut dict).set_appearance_chars(&read);
+    let mk = dict.get(b"MK").and_then(Object::as_dict).unwrap();
+    assert_eq!(mk.get(b"I"), Some(&Object::from(ids[0])));
+    assert_eq!(mk.len(), 3);
+    assert_eq!(chars_read(&objects, &dict), Some(read));
 }
 
 /// A state dictionary of exactly the states given, in their order: a state

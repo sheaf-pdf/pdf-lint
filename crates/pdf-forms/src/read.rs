@@ -66,6 +66,26 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         }
     }
 
+    /// What `read` reads over the same objects and rules, within the same
+    /// budget, telling nothing.
+    ///
+    /// The objects' lifetime is named, as Rust 1.92 otherwise takes `'o` to
+    /// outlive every choice of it, `'static` among them.
+    pub(crate) fn quietly<'q, T>(
+        &'q mut self,
+        read: impl FnOnce(&mut Reader<'_, &'q (dyn Resolve<'o> + 'q), ()>) -> T,
+    ) -> T
+    where
+        'o: 'q,
+    {
+        read(&mut Reader {
+            objects: &self.objects,
+            rules: self.rules,
+            budget: &mut *self.budget,
+            sink: &mut (),
+        })
+    }
+
     /// Follows `value` through its references to what it names: `None` for
     /// `null`, a dangling reference, a damaged object, or a loop of
     /// references; a chain past `pdf_objects::limits::HOPS` is
@@ -93,6 +113,23 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         Ok(reached.filter(|reached| !reached.object.is_null()))
     }
 
+    /// What `value`, an element of an array, is or names through one
+    /// reference, as PDFium's `GetDirectObjectAt` gives it (`as of
+    /// chromium/8152`), a reference to a reference given as one; `None` as
+    /// [`reached`](Self::reached) has it.
+    pub(crate) fn direct(
+        &mut self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+    ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut sink = telling(&mut *self.sink, None);
+        let reached = access::direct_with(objects, value, within, &mut sink)?;
+        Ok(reached
+            .filter(|reached| !reached.object.is_null())
+            .map(|reached| (reached.object, reached.owner)))
+    }
+
     /// Follows `value` as [`reached`](Self::reached) does, but gives a `null`
     /// it comes to as the object it is: `None` for a dangling reference, a
     /// damaged object, or a loop of references alone.
@@ -109,6 +146,28 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let objects: &dyn Resolve<'o> = &self.objects;
         let mut sink = telling(&mut *self.sink, None);
         Ok(access::follow_with(objects, value, within, &mut sink)?)
+    }
+
+    /// The dictionary `value`, an element of an array in the object `within`,
+    /// is or names, with its own number where a reference reached it: under
+    /// [`Rules::Iso`] through its chain of references, under
+    /// [`Rules::Pdfium`] through one, as `GetDictAt` reads an element (`as of
+    /// chromium/8152`), though a stream is none here. Nothing is told of an
+    /// element that's no dictionary.
+    pub(crate) fn dict_element(
+        &self,
+        value: &'o Object,
+        within: Option<ObjectId>,
+    ) -> Result<Option<DictAt<'o>>, Error> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let reached = match self.rules {
+            Rules::Iso => access::follow_with(objects, value, within, &mut ())?,
+            _ => access::direct_with(objects, value, within, &mut ())?,
+        };
+        Ok(reached.and_then(|reached| {
+            let dict = reached.object.as_dict()?;
+            Some((dict, reached.owner.filter(|_| reached.hops > 0)))
+        }))
     }
 
     /// `key`'s entry as the rules reach it (`access::entry_for_with`): under

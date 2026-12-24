@@ -31,8 +31,7 @@ const WORD: &str = "\u{1b}[2J\r\n\"\\\u{202e}nnnnnnnnnnnnnnnnnnnnnnnnnnnné and 
 
 /// Each fault's and error's message is one line, its own words quoting
 /// none of a file: a key's name, an object's number, a lower crate's words.
-/// So are
-/// those reading a form whose fields' names, values and default
+/// So are those reading a form whose fields' names, values and default
 /// appearances hold [`WORD`] tells.
 #[test]
 fn each_message_is_one_line_its_quotes_escaped_and_cut() {
@@ -54,6 +53,9 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::MissingFieldType,
         Fault::ParentMismatch,
         Fault::MissingName,
+        Fault::WidgetInNoField,
+        Fault::AnnotUnread(Unreadable::new(id, Why::Capped, "4 0 R doesn't read")),
+        Fault::CalculationNoField,
         Fault::Annot(pdf_annots::Fault::InvalidRect),
         Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceUnreadable(lexed)),
         Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceOperand {
@@ -254,6 +256,8 @@ fn each_debug_and_message_is_bounded() {
     .unwrap()
     .unwrap();
     bounded("Form", &format!("{form:?}"));
+    let page = crate::FormPage::new(0, objects[&id(1)].as_dict().unwrap(), Some(id(1)));
+    bounded("FormPage", &format!("{page:?}"));
     assert_eq!(form.fields().len(), 2);
     for field in form.fields() {
         bounded("Field", &format!("{field:?}"));

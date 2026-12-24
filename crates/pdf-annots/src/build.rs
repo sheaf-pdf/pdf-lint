@@ -354,19 +354,24 @@ impl<'a> AnnotMut<'a> {
     /// `/AC`, and `/TP`, each written as `chars` has it and removed where it
     /// hasn't (`/R` where it's 0, its default), keeping the other entries
     /// of a `/MK` that is a direct dictionary: an icon (`/I`, `/RI`, `/IX`)
-    /// and its fit (`/IF`) among them.
+    /// and its fit (`/IF`) among them, so [`AppearanceChars::icon`] isn't
+    /// written there: what's there stays, whatever it says.
     ///
     /// A `/MK` that is anything else, an indirect reference among them, is
-    /// replaced by a new dictionary of what `chars` has: nothing here can
-    /// follow a reference, so a caller who means to keep the dictionary it
-    /// names changes that object itself.
+    /// replaced by a new dictionary of what `chars` has, its `icon` as `/I`:
+    /// nothing here can follow a reference, so a caller who means to keep what
+    /// else the dictionary it names holds changes that object itself.
     pub fn set_appearance_chars(&mut self, chars: &AppearanceChars) -> &mut Self {
         if !self
             .dict
             .get(b"MK")
             .is_some_and(|mk| matches!(mk.value(), Value::Dict(_)))
         {
-            self.dict.set("MK", Dict::new());
+            let mut mk = Dict::new();
+            if let Some(icon) = chars.icon {
+                mk.set("I", icon);
+            }
+            self.dict.set("MK", mk);
         }
         let Some(mk) = self.dict.get_mut(b"MK").and_then(Object::as_dict_mut) else {
             return self;

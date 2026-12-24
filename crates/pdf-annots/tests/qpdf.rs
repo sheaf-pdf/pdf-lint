@@ -148,6 +148,41 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
     .unwrap();
     check_clean_with_qpdf(&unflattened_bytes, "unflattened");
 
+    // The page of a tagged document flattened, what's drawn marked as artifacts.
+    let mut tagged = doc.clone();
+    let struct_root = tagged.add(dict! { "Type" => Object::name("StructTreeRoot") });
+    let catalog = dict! {
+        "Type" => Object::name("Catalog"),
+        "Pages" => tree.root,
+        "MarkInfo" => dict! { "Marked" => true },
+        "StructTreeRoot" => struct_root,
+    };
+    tagged.set(cat, catalog);
+    let plan = {
+        let page = tagged.get(p1).unwrap().as_dict().unwrap();
+        let opts = FlattenOpts::DEFAULT.with_artifact(true);
+        let budget = &mut pdf_annots::pdf_objects::limits::Budget::default();
+        let resources = page.get(b"Resources");
+        plan_flatten(&tagged, page, Some(p1), resources, Rules::Iso, opts, budget).unwrap()
+    };
+    let marks = |tag: &[u8]| {
+        let content = &plan.overlay_content;
+        content.windows(tag.len()).filter(|at| at == &tag).count()
+    };
+    assert_eq!((marks(b"/Artifact BMC\n"), marks(b"EMC\n")), (5, 5));
+    let balanced = pdf_annots::pdf_content_streams::Balance::default();
+    plan.apply(&mut tagged, p1, Rules::Iso, balanced).unwrap();
+    let mut tagged_bytes = Vec::new();
+    pdf_structure::write::document(
+        &mut tagged_bytes,
+        &tagged,
+        None,
+        None,
+        &pdf_structure::write::Options::DEFAULT,
+    )
+    .unwrap();
+    check_clean_with_qpdf(&tagged_bytes, "flattened_tagged");
+
     // Flatten page 1 and verify `qpdf --check` passes cleanly on the flattened PDF too!
     let plan = {
         let p1_dict = doc.get(p1).unwrap().as_dict().unwrap();

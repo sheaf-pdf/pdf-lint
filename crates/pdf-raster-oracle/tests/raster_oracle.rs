@@ -2092,6 +2092,146 @@ fn stateful_annot(annot: Dict) -> Arc<[u8]> {
     ]))
 }
 
+/// A widget with no appearance written that the form's `/Fields` doesn't reach
+/// is drawn with one made for it, as PDFium draws it: in a form with no field,
+/// under a parent that isn't listed either, and with the value of the field
+/// its name names. One with no type isn't.
+///
+/// In a file with no form it's drawn alike by the Rust backend alone.
+/// `pdfium-render`, which `PdfiumBackend` drives PDFium through, gives a file
+/// whose catalog has no `/AcroForm` no form to draw; PDFium itself makes the
+/// appearance, as `pdf-forms`' case `ap-no-form` records.
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_and_rust_draw_the_widgets_no_field_has() {
+    let ints = |v: &[i64]| v.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
+    // A text field's, its box filled red, so what's drawn is the appearance
+    // made.
+    let widget = |entries: Dict| {
+        let mut widget = dict! {
+            "Type" => Object::name("Annot"),
+            "Subtype" => Object::name("Widget"),
+            "Rect" => ints(&[40, 100, 180, 140]),
+            "F" => 4,
+            "DA" => Object::text("/Helv 20 Tf 0 0 1 rg"),
+            "MK" => dict! { "BG" => ints(&[1, 0, 0]) },
+        };
+        for entry in entries.entries() {
+            widget.set(entry.key().to_vec(), entry.value().clone());
+        }
+        Object::from(widget)
+    };
+    let file = |form: Option<Dict>, entries: Dict, parent: Dict| -> Arc<[u8]> {
+        let mut catalog = dict! {
+            "Type" => Object::name("Catalog"),
+            "Pages" => Object::reference(2),
+        };
+        if let Some(form) = form {
+            catalog.set("AcroForm", form);
+        }
+        Arc::from(build_pdf_bytes(vec![
+            (1, Object::from(catalog)),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "MediaBox" => ints(&[0, 0, 200, 200]),
+                    "Annots" => vec![Object::reference(4)],
+                }),
+            ),
+            (4, widget(entries)),
+            (5, Object::from(parent)),
+        ]))
+    };
+    let form = |fields: Vec<Object>| Some(dict! { "Fields" => fields });
+    let own = || dict! { "T" => Object::text("a"), "FT" => Object::name("Tx"), "V" => Object::text("Hello") };
+    let cases = [
+        ("a form with no field", form(vec![]), own(), dict! {}, true),
+        ("no form", None, own(), dict! {}, true),
+        (
+            "a parent not listed",
+            form(vec![]),
+            dict! { "Parent" => Object::reference(5) },
+            own(),
+            true,
+        ),
+        (
+            "a field of its name",
+            form(vec![Object::reference(5)]),
+            dict! { "T" => Object::text("a"), "FT" => Object::name("Tx"), "V" => Object::text("Other") },
+            own(),
+            true,
+        ),
+        (
+            "no type",
+            form(vec![]),
+            dict! { "T" => Object::text("a"), "V" => Object::text("Hello") },
+            dict! {},
+            false,
+        ),
+    ];
+
+    let (pdfium, rust) = (require_pdfium_backend(), RustBackend::new());
+    let mut opts = RenderOpts::with_viewport(Viewport::Page {
+        width: 200,
+        rotation: Rotation::R0,
+    });
+    opts.rules = Rules::Pdfium;
+    /// The pixels of the box, and the columns and rows its text reaches.
+    type Drawn = (usize, [usize; 4]);
+    let drawn = |backend: &dyn RenderBackend, pdf: &Arc<[u8]>| -> Drawn {
+        let doc = backend.open_bytes(Arc::clone(pdf), None).unwrap();
+        let (pix, _) = doc.render_page(0, &opts).unwrap();
+        let (mut covered, mut text) = (0, [usize::MAX, usize::MAX, 0, 0]);
+        for (at, pixel) in pix.as_bytes().as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (at % 200, at / 200);
+            covered += usize::from(pixel[..3] != [255, 255, 255]);
+            if !matches!(pixel[..3], [255, 0, 0] | [255, 255, 255]) {
+                text = [
+                    text[0].min(x),
+                    text[1].min(y),
+                    text[2].max(x),
+                    text[3].max(y),
+                ];
+            }
+        }
+        (covered, text)
+    };
+    let mut texts: Vec<(Drawn, Drawn)> = Vec::new();
+    for (what, form, entries, parent, made) in cases {
+        let pdf = file(form, entries, parent);
+        let (theirs, ours) = (drawn(&pdfium, &pdf), drawn(&rust, &pdf));
+        let covered = if made { 140 * 40 } else { 0 };
+        if what == "no form" {
+            assert_eq!((theirs.0, ours.0), (0, covered));
+            assert_eq!(texts[0].1, ours);
+            continue;
+        }
+        assert_eq!((theirs.0, ours.0), (covered, covered), "{what}");
+        // The text at one place, each engine drawing it in a face of its own.
+        let near = |(ours, theirs): (&usize, &usize)| ours.abs_diff(*theirs) <= 2;
+        assert!(
+            ours.1.iter().zip(&theirs.1).all(near),
+            "{what}: {ours:?}, {theirs:?}"
+        );
+        if made {
+            assert!(theirs.1[2] > theirs.1[0], "PDFium's {what} shows no text");
+            texts.push((theirs, ours));
+        }
+    }
+    // One text in each, `Hello`.
+    assert!(texts.windows(2).all(|two| two[0] == two[1]), "{texts:?}");
+}
+
 /// The state drawn of an annotation whose `/AP /N` is a state dictionary and
 /// that has no `/AS`: a stamp's and a text field's as PDFium draws them, the
 /// state `/V` names if the dictionary has that key, else `Off`, and nothing,

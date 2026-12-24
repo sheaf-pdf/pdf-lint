@@ -6,6 +6,8 @@
 use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pdf_fixtures::fixture::{self, Body, Xref};
 use pdfs::pdf_content_streams::{Pushed, TooLarge};
@@ -14,6 +16,7 @@ use pdfs::pdf_crypt::{Encoded, Password, Protection, Refused};
 use pdfs::pdf_filters::Backend;
 use pdfs::pdf_linearize::family;
 use pdfs::pdf_objects::fault::Place;
+use pdfs::pdf_objects::limits::Budget;
 use pdfs::pdf_objects::object::Stream;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Bounds, Dict, Object, ObjectId, Why, dict};
@@ -507,6 +510,78 @@ fn form_file(eighth: &[u8]) -> Vec<u8> {
     fixture::assembled("1.7", &objects, "<< /Root 1 0 R /Size 9 >>")
 }
 
+/// A file's form is read on its pages: where each widget is, by the page's
+/// index, and by PDFium's rules, the facade's own, the widgets no field has;
+/// a file with no `/AcroForm` has a form of those alone. A page tree that
+/// gives no pages leaves the form its tree, with no places.
+#[test]
+fn a_files_form_is_read_on_its_pages() {
+    let written = |catalog: &'static [u8], pages: &'static [u8]| {
+        let objects: [(u32, &[u8]); 7] = [
+            (1, catalog),
+            (2, pages),
+            (3, b"<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>"),
+            (4, b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>"),
+            (5, b"<< /Fields [6 0 R] >>"),
+            (6, b"<< /FT /Tx /T (in) /Subtype /Widget >>"),
+            (7, b"<< /FT /Tx /T (out) /Subtype /Widget >>"),
+        ];
+        fixture::assembled("1.7", &objects, "<< /Root 1 0 R /Size 8 >>")
+    };
+    let read = |file: &[u8], rules| {
+        let mut options = Options::DEFAULT;
+        options.rules = rules;
+        let pdf = options.from_bytes(file).unwrap();
+        let form = pdf.form().unwrap()?;
+        let place = |at: &pdfs::forms::Placed| {
+            let widget = &form.fields()[at.field].widgets()[at.widget];
+            (
+                at.page,
+                at.slot,
+                form.full_name(at.field).unwrap(),
+                widget.is_adopted(),
+            )
+        };
+        let places: Vec<_> = form.placed().iter().map(place).collect();
+        Some((form.dict().is_some(), form.fields().len(), places))
+    };
+    let at = |page, slot, name: &str, adopted| (page, slot, name.to_owned(), adopted);
+
+    const FORM: &[u8] = b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>";
+    const PAGES: &[u8] = b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 9 9] >>";
+    let file = written(FORM, PAGES);
+    assert_eq!(Options::DEFAULT.rules, Rules::Pdfium);
+    let places = vec![
+        at(0, 0, "out", true),
+        at(1, 0, "in", false),
+        at(1, 1, "out", true),
+    ];
+    assert_eq!(read(&file, Rules::Pdfium), Some((true, 2, places)));
+    let places = vec![at(1, 0, "in", false)];
+    assert_eq!(read(&file, Rules::Iso), Some((true, 1, places)));
+
+    let file = written(b"<< /Type /Catalog /Pages 2 0 R >>", PAGES);
+    let places = vec![
+        at(0, 0, "out", true),
+        at(1, 0, "in", true),
+        at(1, 1, "out", true),
+    ];
+    assert_eq!(read(&file, Rules::Pdfium), Some((false, 2, places)));
+    assert_eq!(read(&file, Rules::Iso), None);
+
+    // No page tree, and one that loops or lists none.
+    for (catalog, pages) in [
+        (&b"<< /Type /Catalog /AcroForm 5 0 R >>"[..], PAGES),
+        (FORM, b"<< /Type /Pages /Kids [2 0 R] /Count 1 >>"),
+        (FORM, b"<< /Type /Pages /Kids [] /Count 0 >>"),
+    ] {
+        let file = written(catalog, pages);
+        let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        assert!(matches!(pdf.pages(), Err(Error::Semantics(_))));
+        assert_eq!(read(&file, Rules::Pdfium), Some((true, 1, vec![])));
+    }
+}
+
 /// A file's interactive form, read by its rules within a budget of its
 /// bounds: its fields as typed; none where its catalog names none; a field
 /// that's damaged told and left out, the rest read; and a form past the
@@ -570,8 +645,8 @@ fn a_files_form_is_read_within_its_bounds() {
     let quiet = pdf.form().unwrap().unwrap();
     assert_eq!(quiet.fields().iter().map(read).collect::<Vec<_>>(), fields);
 
-    // Past the budget's work, a unit a field: refused, pdf-forms' error
-    // kept.
+    // Past the budget's work, a unit a field and a page: refused,
+    // pdf-forms' error kept.
     let file = form_file(b"<< /FT /Tx /T (third) /V (C) >>");
     let mut options = Options::DEFAULT;
     options.bounds = Bounds::DEFAULT.with_work(2);
@@ -590,7 +665,7 @@ fn a_files_form_is_read_within_its_bounds() {
         Error::Forms(pdfs::forms::Error::Budget(_))
     ));
     let mut options = Options::DEFAULT;
-    options.bounds = Bounds::DEFAULT.with_work(3);
+    options.bounds = Bounds::DEFAULT.with_work(4);
     let pdf = options.from_bytes(&file[..]).unwrap();
     assert_eq!(pdf.form().unwrap().unwrap().fields().len(), 3);
 
@@ -934,6 +1009,41 @@ fn a_source_that_fails_is_an_error() {
     assert_eq!(said, "the file doesn't read: the disk is gone");
 }
 
+/// A source whose bytes stop coming, once it's told so.
+struct Stopped(Vec<u8>, Arc<AtomicBool>);
+
+impl ByteSource for Stopped {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn read_at(&self, at: Range<usize>) -> io::Result<Cow<'_, [u8]>> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(io::Error::other("the disk is gone"));
+        }
+        Ok(Cow::Borrowed(&self.0[at]))
+    }
+}
+
+/// A page tree that doesn't read for the reader's own reason fails the
+/// form's read, as it fails the pages', and isn't read as no pages.
+#[test]
+fn a_page_tree_that_doesnt_read_fails_the_form() {
+    use pdfs::pdf_semantics::{Error as Semantics, pages::Error as Pages};
+
+    let gone = Arc::new(AtomicBool::new(false));
+    let file = form_file(b"<< /FT /Tx /T (third) /V (C) >>");
+    let pdf = pdfs::from_bytes(Stopped(file, Arc::clone(&gone))).unwrap();
+    pdf.catalog().unwrap();
+    gone.store(true, Ordering::Relaxed);
+    for refused in [pdf.pages().unwrap_err(), pdf.form().unwrap_err()] {
+        let Error::Semantics(Semantics::Pages(Pages::Unreadable(unreadable))) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(unreadable.why, Why::Source);
+    }
+}
+
 /// A file opened by its path is read by position, held open, and known by
 /// its identity; a path that isn't there is an I/O error.
 #[test]
@@ -1061,6 +1171,74 @@ fn no_debug_holds_a_password_and_each_is_bounded() {
     }
 }
 
+/// The document's own scripts are found with no text decoded, a stream's read
+/// when it's asked for, a broken one gone without; past the call's budget the
+/// error is found by `Error::budget`. The catalog's own trigger beside them.
+#[test]
+fn a_documents_scripts_are_found_and_their_text_read_when_asked_for() {
+    use pdfs::pdf_semantics::Fault;
+    use pdfs::pdf_semantics::script::{self, Trigger};
+
+    let runs = |js: u32| dict! { "S" => Object::name("JavaScript"), "JS" => r(js) };
+    let names = vec![
+        Object::text("Init"),
+        Object::from(runs(11)),
+        Object::text("Lost"),
+        Object::from(runs(12)),
+    ];
+    let more = [
+        (10, Body::from(dict! { "Names" => names })),
+        (11, Body::stream(dict! {}, b"\xEF\xBB\xBFvar \xC3\xA9 = 1;")),
+        (
+            12,
+            Body::stream(
+                dict! { "Filter" => Object::name("FlateDecode") },
+                b"no zlib",
+            ),
+        ),
+    ];
+    let mut root = catalog();
+    root.set("Names", dict! { "JavaScript" => r(10) });
+    root.set("AA", dict! { "WS" => runs(11) });
+    let file = file_of("1.7", &[dict! {}], &more, root);
+
+    let mut options = Options::DEFAULT;
+    options.rules = Rules::Iso;
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let scripts = pdf.document_scripts().unwrap();
+    let found: Vec<_> = scripts.iter().map(|s| (s.name, s.script.id())).collect();
+    let id = |number| Some(ObjectId::new(number, 0));
+    assert_eq!(found, [(&b"Init"[..], id(11)), (b"Lost", id(12))]);
+
+    let mut told = Vec::new();
+    let mut text = |script: script::Script<'_>| {
+        let mut budget = pdf.bounds().budget();
+        script.text(pdf.reading(), pdf.rules(), &mut budget, &mut told)
+    };
+    assert_eq!(text(scripts[0].script), Ok(Some("var \u{E9} = 1;".into())));
+    assert_eq!(text(scripts[1].script), Ok(None));
+    let reading = pdf.reading();
+    let root = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
+    let root = root.unwrap().unwrap();
+    let saved = script::triggered(
+        reading,
+        root,
+        None,
+        Trigger::WillSave,
+        pdf.rules(),
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
+    assert_eq!(saved, [scripts[0].script]);
+    assert!(matches!(told[..], [(_, Fault::Damaged { id })] if id == ObjectId::new(12, 0)));
+
+    options.bounds = Bounds::DEFAULT.with_work(1);
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let refused = pdf.document_scripts().unwrap_err();
+    assert!(refused.budget().is_some(), "{refused:?}");
+}
+
 /// The document's destinations and its open action that don't read are
 /// pdf-semantics' errors, as that crate gives them: a name tree's walk past
 /// the call's budget, which `Error::budget` finds, and an action chain past
@@ -1137,4 +1315,55 @@ fn destinations_and_actions_that_dont_read_are_pdf_semantics_errors() {
         }
     }
     assert!(refusals > 0);
+}
+
+/// A page with an annotation whose action chain is past the cap fails its
+/// annotations' read, and gives the others by `annots_each`, that one said in
+/// its place.
+#[test]
+fn a_pages_annotations_are_each_read_past_one_that_isnt() {
+    use pdfs::annots::{Cap, Error as Unread};
+
+    let act = |next: Option<u32>| {
+        let mut act = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
+        if let Some(next) = next {
+            act.set("Next", r(next));
+        }
+        act
+    };
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(9),
+            Object::from(9),
+        ]
+    };
+    let of = |subtype| dict! { "Subtype" => Object::name(subtype), "Rect" => rect() };
+    let mut link = of("Link");
+    link.set("A", r(20));
+    let mut more = vec![
+        (10, Body::from(of("Square"))),
+        (11, Body::from(link)),
+        (12, Body::from(of("Circle"))),
+    ];
+    let last = 20 + pdfs::pdf_semantics::ACTION_CHAIN as u32;
+    more.extend((20..=last).map(|n| (n, Body::from(act((n < last).then_some(n + 1))))));
+    let page = dict! { "Annots" => vec![r(10), r(11), r(12)] };
+    let file = file_of("1.7", &[page], &more, catalog());
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let pages = pdf.pages().unwrap();
+    let page = pages.iter().next().unwrap();
+
+    let past = Unread::Limit(Cap::ActionChain);
+    assert!(matches!(page.annots(), Err(Error::Annots(error)) if error == past));
+    let each = page.annots_each(&mut ()).unwrap();
+    let said: Vec<_> = (each.iter())
+        .map(|annot| match annot {
+            Ok(annot) => Ok(annot.index()),
+            Err(unread) => Err((unread.index, unread.id, unread.error.clone())),
+        })
+        .collect();
+    let id = Some(ObjectId::new(11, 0));
+    assert_eq!(said, [Ok(Some(0)), Err((1, id, past)), Ok(Some(2))]);
 }

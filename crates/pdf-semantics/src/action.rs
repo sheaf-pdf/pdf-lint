@@ -13,6 +13,7 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, text};
 
@@ -20,6 +21,7 @@ use crate::dest::{Dest, Walk, locked_string, parse_dest_value, parse_explicit_ar
 use crate::fault::Fault;
 use crate::info::{Len, len};
 use crate::limits::Caps;
+use crate::script::{self, Trigger};
 use crate::{ByRef, telling};
 
 /// Standard named actions defined in ISO 32000-2, 12.6.4.12, Table 215, plus
@@ -125,7 +127,8 @@ pub enum Action {
         /// `/NewWindow` preference, if specified.
         new_window: Option<bool>,
     },
-    /// `/JavaScript`: execute an ECMAScript script (12.6.4.17).
+    /// `/JavaScript`: execute an ECMAScript script (12.6.4.17), whose text
+    /// [`script::triggered`] finds.
     JavaScript {
         /// Whether `/JS` holds a string or stream script.
         has_script: bool,
@@ -199,6 +202,27 @@ impl fmt::Debug for Action {
 }
 
 impl Action {
+    /// The bytes it holds beside its own size: its strings.
+    fn held(&self) -> usize {
+        let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+        let name = |dest: &Option<Dest>| match dest {
+            Some(Dest::Named { name, .. }) => name.len(),
+            Some(Dest::Explicit(_)) | None => 0,
+        };
+        match self {
+            Self::GoTo { dest } => name(dest),
+            Self::GoToR { file, dest, .. } | Self::GoToE { file, dest } => text(file) + name(dest),
+            Self::Uri { uri, .. } => uri.len(),
+            Self::Launch { file, .. } => text(file),
+            Self::SubmitForm { url, .. } => text(url),
+            Self::Named(NamedAction::Other(name)) | Self::Other(name) => name.len(),
+            Self::Named(_)
+            | Self::JavaScript { .. }
+            | Self::Hide { .. }
+            | Self::ResetForm { .. } => 0,
+        }
+    }
+
     /// Constructs a `/URI` action [`Dict`].
     #[must_use]
     pub fn uri_dict(uri: impl Into<Vec<u8>>) -> Dict {
@@ -287,6 +311,10 @@ pub enum Error {
     /// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
     #[error("an action chain exceeds ACTION_CHAIN")]
     TooLong,
+    /// The call's budget ran out: its work, by the actions gone through, or
+    /// its memory, by what's kept of them.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// An object or string could not be read due to reader caps, a missing
     /// password, or an I/O failure. Its words and its `source()` are the
     /// resolver's.
@@ -299,13 +327,15 @@ pub enum Error {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unreadable`] on locked/capped/I/O failures or
+/// Returns [`Error::Unreadable`] on locked/capped/I/O failures,
 /// [`Error::TooLong`] if an action chain exceeds
-/// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
+/// [`ACTION_CHAIN`](crate::ACTION_CHAIN), or [`Error::Budget`] as
+/// [`read_chain`] has it.
 pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<OpenAction>, Error> {
     let caps = &Caps::DEFAULT;
@@ -328,7 +358,7 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         _ => None,
     };
     if dict.is_some() {
-        let chain = read_chain_inner(&mut w, raw, None, caps)?;
+        let chain = read_chain_inner(&mut w, raw, None, caps, budget)?;
         return Ok((!chain.is_empty()).then_some(OpenAction::Actions(chain)));
     }
     let found = match rules {
@@ -346,7 +376,7 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         Value::Array(arr) => Ok(parse_explicit_array(&mut w, arr, id, obj.at(), true)?
             .map(|exp| OpenAction::Dest(Dest::Explicit(exp)))),
         Value::Dict(_) => {
-            let chain = read_chain_inner(&mut w, raw, None, caps)?;
+            let chain = read_chain_inner(&mut w, raw, None, caps, budget)?;
             if chain.is_empty() {
                 Ok(None)
             } else {
@@ -369,19 +399,27 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 /// first as `GetDictFor` reads the key that holds it (through two
 /// references, or a stream's dictionary), and each `/Next` through one.
 ///
+/// Each action, and each element of a `/Next` array, costs a unit of
+/// `budget`'s work, and each action kept its size and its strings' in memory,
+/// for the caller to give back once it lets them go
+/// ([`Budget::release_memory`]): a file can name one chain, or one long
+/// string, from many places.
+///
 /// # Errors
 ///
 /// Returns [`Error::TooLong`] if the chain exceeds
-/// [`ACTION_CHAIN`](crate::ACTION_CHAIN), or [`Error::Unreadable`] on
-/// locked/capped/I/O failures.
+/// [`ACTION_CHAIN`](crate::ACTION_CHAIN), [`Error::Budget`] where it's past
+/// what's left of `budget`, or [`Error::Unreadable`] on locked/capped/I/O
+/// failures.
 pub fn read_chain<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     root: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<Action>, Error> {
-    read_chain_under(objects, root, within, rules, &Caps::DEFAULT, sink)
+    read_chain_under(objects, root, within, rules, &Caps::DEFAULT, budget, sink)
 }
 
 /// [`read_chain`], under `caps`.
@@ -391,6 +429,7 @@ pub(crate) fn read_chain_under<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     rules: Rules,
     caps: &Caps,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<Action>, Error> {
     let mut w = Walk {
@@ -398,10 +437,12 @@ pub(crate) fn read_chain_under<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         rules,
         sink,
     };
-    read_chain_inner(&mut w, root, within, caps)
+    read_chain_inner(&mut w, root, within, caps, budget)
 }
 
-/// Reads the `/AA` additional-actions dictionary on `dict`, if present.
+/// Reads the `/AA` additional-actions dictionary on `dict`, if present, each
+/// entry's chain charged to `budget` as [`read_chain`] charges one, and the
+/// [`AdditionalActions`] its size in memory.
 ///
 /// # Errors
 ///
@@ -411,6 +452,7 @@ pub fn read_additional<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     within: Option<ObjectId>,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<AdditionalActions>, Error> {
     let caps = &Caps::DEFAULT;
@@ -422,60 +464,40 @@ pub fn read_additional<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some((aa, aa_id)) = w.dict_entry(dict, within, "AA")? else {
         return Ok(None);
     };
-    let mut slot = |key: &[u8]| -> Result<Vec<Action>, Error> {
-        match aa.get(key) {
-            Some(raw) => read_chain_inner(&mut w, raw, aa_id, caps),
+    budget.charge_memory(size_of::<AdditionalActions>())?;
+    let mut slot = |trigger: Trigger| -> Result<Vec<Action>, Error> {
+        match aa.get(trigger.key().as_bytes()) {
+            Some(raw) => read_chain_inner(&mut w, raw, aa_id, caps, budget),
             None => Ok(Vec::new()),
         }
     };
     Ok(Some(AdditionalActions {
-        enter: slot(b"E")?,
-        exit: slot(b"X")?,
-        mouse_down: slot(b"D")?,
-        mouse_up: slot(b"U")?,
-        focus: slot(b"Fo")?,
-        blur: slot(b"Bl")?,
-        page_open: slot(b"PO")?,
-        page_close: slot(b"PC")?,
-        page_visible: slot(b"PV")?,
-        page_invisible: slot(b"PI")?,
-        keystroke: slot(b"K")?,
-        format: slot(b"F")?,
-        validate: slot(b"V")?,
-        calculate: slot(b"C")?,
-        will_close: slot(b"WC")?,
-        will_save: slot(b"WS")?,
-        did_save: slot(b"DS")?,
-        will_print: slot(b"WP")?,
-        did_print: slot(b"DP")?,
+        enter: slot(Trigger::Enter)?,
+        exit: slot(Trigger::Exit)?,
+        mouse_down: slot(Trigger::MouseDown)?,
+        mouse_up: slot(Trigger::MouseUp)?,
+        focus: slot(Trigger::Focus)?,
+        blur: slot(Trigger::Blur)?,
+        page_open: slot(Trigger::PageOpen)?,
+        page_close: slot(Trigger::PageClose)?,
+        page_visible: slot(Trigger::PageVisible)?,
+        page_invisible: slot(Trigger::PageInvisible)?,
+        keystroke: slot(Trigger::Keystroke)?,
+        format: slot(Trigger::Format)?,
+        validate: slot(Trigger::Validate)?,
+        calculate: slot(Trigger::Calculate)?,
+        will_close: slot(Trigger::WillClose)?,
+        will_save: slot(Trigger::WillSave)?,
+        did_save: slot(Trigger::DidSave)?,
+        will_print: slot(Trigger::WillPrint)?,
+        did_print: slot(Trigger::DidPrint)?,
     }))
 }
 
-/// Reads a file specification (`/F` or `/FS`; ISO 32000-2, 7.11.3) into a
-/// display/path string, reading `/UF` first, then `/F`, `/DOS`, `/Unix`, or
-/// `/Mac` (matching PDFium's `CPDF_FileSpec::GetFileName`).
-///
-/// # Errors
-///
-/// Returns [`Unreadable`] if an indirect reference or encrypted string cannot
-/// be read.
-pub fn read_file_spec<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: R,
-    raw: &'o Object,
-    within: Option<ObjectId>,
-    key: &'static str,
-    rules: Rules,
-    sink: &mut S,
-) -> Result<Option<String>, Unreadable> {
-    let mut w = Walk {
-        objects,
-        rules,
-        sink,
-    };
-    read_file_spec_inner(&mut w, raw, within, key)
-}
-
-fn read_file_spec_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+/// An action's file specification (`/F`; ISO 32000-2, 7.11.3) as a path to
+/// show, reading `/UF` first, then `/F`, `/DOS`, `/Unix`, or `/Mac` (matching
+/// PDFium's `CPDF_FileSpec::GetFileName`).
+fn read_file_spec<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     raw: &'o Object,
     within: Option<ObjectId>,
@@ -507,35 +529,88 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     root: &'o Object,
     within: Option<ObjectId>,
     caps: &Caps,
+    budget: &mut Budget,
 ) -> Result<Vec<Action>, Error> {
     let mut out = Vec::new();
+    walk_chain(w, root, within, caps, budget, |w, budget, d, id| {
+        let action = parse_single_action(w, d, id)?;
+        if let Some(action) = &action {
+            budget.charge_memory(size_of::<Action>() + action.held())?;
+        }
+        let read = action.is_some();
+        out.extend(action);
+        Ok(read)
+    })?;
+    Ok(out)
+}
+
+/// Walks the actions of the chain at `root`, written in object `within`,
+/// each action's dictionary and the object it's in given to `each`, in the
+/// order they run: an action, then what its `/Next` names (12.6.2). `each`
+/// says whether the action counts towards `caps`' length of a chain, past
+/// which it's the error; an object reached again isn't read again. The root
+/// and each `/Next` and element of one gone to costs a unit of `budget`'s work.
+pub(crate) fn walk_chain<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    w: &mut Walk<'s, R, S>,
+    root: &'o Object,
+    within: Option<ObjectId>,
+    caps: &Caps,
+    budget: &mut Budget,
+    mut each: impl FnMut(
+        &mut Walk<'s, R, S>,
+        &mut Budget,
+        &'o Dict,
+        Option<ObjectId>,
+    ) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let mut counted = 0;
     let mut visited: HashSet<ObjectId> = HashSet::new();
     let mut stack: Vec<(&'o Object, Option<ObjectId>)> = Vec::new();
+    // The action `d`, in object `id`, given, and its `/Next` put on the stack.
+    let mut action = |w: &mut Walk<'s, R, S>,
+                      budget: &mut Budget,
+                      d: &'o Dict,
+                      id: Option<ObjectId>,
+                      stack: &mut Vec<(&'o Object, Option<ObjectId>)>|
+     -> Result<(), Error> {
+        if counted >= caps.action_chain {
+            return Err(Error::TooLong);
+        }
+        counted += usize::from(each(w, budget, d, id)?);
+        if let Some(next) = d.get(b"Next") {
+            stack.push((next, id));
+        }
+        Ok(())
+    };
     if w.rules == Rules::Pdfium {
         // By PDFium's rules the first action is read as `GetDictFor` reads
         // the key that holds it: a dictionary through two references, or a
         // stream's; `/Next` and its elements through one, as
         // `GetDirectObjectFor` and `GetDictAt` read them.
+        budget.charge_work(1)?;
         if let Some((d, id)) = w.entries().dict_of(root, within, Fault::ActionInvalid)? {
-            visited.extend(id);
-            action_of(w, d, id, caps, &mut out, &mut stack)?;
+            visited.extend(root.as_reference().and(id));
+            action(w, budget, d, id, &mut stack)?;
         }
     } else {
         stack.push((root, within));
     }
 
     while let Some((raw, parent_id)) = stack.pop() {
+        budget.charge_work(1)?;
         let Some((obj, id)) = w.reached(raw, parent_id)? else {
             continue;
         };
-        if let Some(oid) = id
+        // One written in place is in an object read already, and is no
+        // object of its own to reach again.
+        if let Some(oid) = raw.as_reference().and(id)
             && !visited.insert(oid)
         {
             w.say(parent_id, raw.at(), Fault::ActionInvalid);
             continue;
         }
         match obj.value() {
-            Value::Dict(d) => action_of(w, d, id, caps, &mut out, &mut stack)?,
+            Value::Dict(d) => action(w, budget, d, id, &mut stack)?,
             Value::Array(arr) => {
                 for item in arr.iter().rev() {
                     stack.push((item, id));
@@ -545,28 +620,6 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 w.say(id, obj.at(), Fault::ActionInvalid);
             }
         }
-    }
-    Ok(out)
-}
-
-/// The action `d`, numbered `id`, read into `out`, and its `/Next` put on
-/// `stack`; past `caps`' length of a chain, the error.
-fn action_of<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    w: &mut Walk<'_, R, S>,
-    d: &'o Dict,
-    id: Option<ObjectId>,
-    caps: &Caps,
-    out: &mut Vec<Action>,
-    stack: &mut Vec<(&'o Object, Option<ObjectId>)>,
-) -> Result<(), Error> {
-    if out.len() >= caps.action_chain {
-        return Err(Error::TooLong);
-    }
-    if let Some(act) = parse_single_action(w, d, id)? {
-        out.push(act);
-    }
-    if let Some(next) = d.get(b"Next") {
-        stack.push((next, id));
     }
     Ok(())
 }
@@ -595,7 +648,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }
         b"GoToR" => {
             let file = match d.get(b"F") {
-                Some(f) => read_file_spec_inner(w, f, id, "F")?,
+                Some(f) => read_file_spec(w, f, id, "F")?,
                 None => {
                     w.say(id, None, Fault::ActionInvalid);
                     None
@@ -614,7 +667,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }
         b"GoToE" => {
             let file = match d.get(b"F") {
-                Some(f) => read_file_spec_inner(w, f, id, "F")?,
+                Some(f) => read_file_spec(w, f, id, "F")?,
                 None => None,
             };
             let dest = match d.get(b"D") {
@@ -649,38 +702,20 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }
         b"Launch" => {
             let mut file = match d.get(b"F") {
-                Some(f) => read_file_spec_inner(w, f, id, "F")?,
+                Some(f) => read_file_spec(w, f, id, "F")?,
                 None => None,
             };
             if file.is_none()
                 && let Some((win, win_id)) = w.dict_entry(d, id, "Win")?
                 && let Some(wf) = win.get(b"F")
             {
-                file = read_file_spec_inner(w, wf, win_id, "F")?;
+                file = read_file_spec(w, wf, win_id, "F")?;
             }
             let new_window = unread_bool_entry(w, d, id, "NewWindow")?;
             Action::Launch { file, new_window }
         }
         b"JavaScript" => {
-            let has_script = match d.get(b"JS") {
-                Some(js_raw) => match w.reached(js_raw, id)? {
-                    Some((obj, js_id)) => match obj.value() {
-                        Value::String(Str::Bytes(_), _) | Value::Stream(_) => true,
-                        Value::String(Str::Encrypted(_), _) => {
-                            return Err(locked_string(js_id, "JS"));
-                        }
-                        _ => {
-                            w.say(js_id, obj.at(), Fault::ActionWrongType { key: "JS" });
-                            false
-                        }
-                    },
-                    None => false,
-                },
-                None => {
-                    w.say(id, None, Fault::ActionInvalid);
-                    false
-                }
-            };
+            let has_script = script::of_action(w, d, id)?.is_some();
             Action::JavaScript { has_script }
         }
         b"Hide" => {
@@ -689,7 +724,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }
         b"SubmitForm" => {
             let url = match d.get(b"F") {
-                Some(f) => read_file_spec_inner(w, f, id, "F")?,
+                Some(f) => read_file_spec(w, f, id, "F")?,
                 None => None,
             };
             let flags = flags_entry(w, d, id, "Flags")?;
@@ -705,7 +740,7 @@ fn parse_single_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 }
 
 /// `key` as a name (`GetNameFor`: in place by PDFium's rules).
-fn name_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+pub(crate) fn name_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     dict: &'o Dict,
     within: Option<ObjectId>,
@@ -825,6 +860,7 @@ fn byte_string_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 mod tests {
     use std::collections::BTreeMap;
 
+    use pdf_objects::limits::{Bounds, Budget};
     use pdf_objects::pdf_tokenizer::Rules;
     use pdf_objects::{Object, ObjectId, dict};
 
@@ -858,6 +894,40 @@ mod tests {
         crate::hygiene::bounded("Action", &format!("{a:?} {b:?}"));
     }
 
+    /// What a chain's actions keep is charged, a string the file holds once
+    /// for each that names it, and each action and element gone to is a unit
+    /// of work, one that's no action among them.
+    #[test]
+    fn a_chain_is_charged_for_what_it_keeps_and_goes_through() {
+        let uri = ObjectId::new(1, 0);
+        let act = || dict! { "S" => Object::name("URI"), "URI" => uri };
+        let mut first = act();
+        let next = [act(), act(), act()].map(Object::from);
+        first.set(
+            "Next",
+            [&next[..], &[Object::from(7), Object::from(7)]].concat(),
+        );
+        let objects = BTreeMap::from([(uri, Object::bytes(vec![b'u'; 1_000]))]);
+        let root = Object::from(first);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let read = |bounds: Bounds| {
+                let mut budget = bounds.budget();
+                let read = read_chain(&objects, &root, None, rules, &mut budget, &mut ());
+                (read, budget.work_used(), budget.memory_used())
+            };
+            let (chain, work, memory) = read(Bounds::DEFAULT);
+            assert_eq!(chain.unwrap().len(), 4);
+            // The root, its array and the array's five.
+            assert_eq!((work, memory), (7, 4 * (size_of::<Action>() + 1_000)));
+            for less in [
+                Bounds::DEFAULT.with_work(work - 1),
+                Bounds::DEFAULT.with_memory(memory - 1),
+            ] {
+                assert!(matches!(read(less).0, Err(Error::Budget(_))), "{rules:?}");
+            }
+        }
+    }
+
     #[test]
     fn cyclic_next_chain_cap_and_open_action() {
         let a1 = ObjectId::new(1, 0);
@@ -885,6 +955,7 @@ mod tests {
             &Object::from(a1),
             None,
             Rules::Pdfium,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap();
@@ -900,6 +971,7 @@ mod tests {
                 None,
                 Rules::Pdfium,
                 &small,
+                &mut Budget::default(),
                 &mut ()
             ),
             Err(Error::TooLong)
@@ -909,7 +981,14 @@ mod tests {
             "OpenAction" => vec![Object::from(ObjectId::new(5, 0)), Object::name("Fit")],
         };
         assert_eq!(
-            open_action(&objects, &cat_dest, Rules::Iso, &mut ()).unwrap(),
+            open_action(
+                &objects,
+                &cat_dest,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut ()
+            )
+            .unwrap(),
             Some(OpenAction::Dest(Dest::fit(ObjectId::new(5, 0))))
         );
 
@@ -918,10 +997,60 @@ mod tests {
                 "WC" => a1,
             },
         };
-        let aa = read_additional(&objects, &with_aa, None, Rules::Iso, &mut ())
-            .unwrap()
-            .unwrap();
+        let aa = read_additional(
+            &objects,
+            &with_aa,
+            None,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(aa.will_close.len(), 2);
+    }
+
+    /// A `/Next` written in place, a dictionary, an array, or one in the
+    /// other, is read though it's in the object of the action that names it;
+    /// one back to that object is still a loop.
+    #[test]
+    fn a_next_written_in_place_in_a_numbered_action_is_read() {
+        let named = |name: &str| dict! { "S" => Object::name("Named"), "N" => Object::name(name) };
+        let mut inner = named("FirstPage");
+        inner.set("Next", ObjectId::new(1, 0));
+        let mut third = named("LastPage");
+        third.set("Next", vec![Object::from(inner)]);
+        let mut second = named("NextPage");
+        second.set("Next", ObjectId::new(2, 0));
+        let mut first = named("PrevPage");
+        first.set("Next", vec![Object::from(second), Object::reference(2)]);
+        let objects = BTreeMap::from([
+            (ObjectId::new(1, 0), Object::from(first)),
+            (ObjectId::new(2, 0), Object::from(third)),
+        ]);
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut told = Vec::new();
+            let root = Object::reference(1);
+            let read = read_chain(
+                &objects,
+                &root,
+                None,
+                rules,
+                &mut Budget::default(),
+                &mut told,
+            )
+            .unwrap();
+            let names = [
+                NamedAction::PrevPage,
+                NamedAction::NextPage,
+                NamedAction::LastPage,
+                NamedAction::FirstPage,
+            ];
+            assert_eq!(read, names.map(Action::Named), "{rules:?}");
+            // Object 1 again, and 2 again.
+            let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
+            assert_eq!(told, [Fault::ActionInvalid; 2], "{rules:?}");
+        }
     }
 
     /// By PDFium's rules an action's dictionary is read as `GetDictFor`
@@ -953,15 +1082,22 @@ mod tests {
         ]);
         let read = |root: u32, rules| {
             let root = Object::reference(root);
-            read_chain(&objects, &root, None, rules, &mut ())
-                .unwrap()
-                .len()
+            read_chain(
+                &objects,
+                &root,
+                None,
+                rules,
+                &mut Budget::default(),
+                &mut (),
+            )
+            .unwrap()
+            .len()
         };
         // Two references to the first, and two to the `/Next`.
         assert_eq!((read(1, Rules::Pdfium), read(1, Rules::Iso)), (1, 2));
         let open = |root: u32, rules| {
             let catalog = dict! { "OpenAction" => Object::reference(root) };
-            open_action(&objects, &catalog, rules, &mut ()).unwrap()
+            open_action(&objects, &catalog, rules, &mut Budget::default(), &mut ()).unwrap()
         };
         assert!(matches!(open(1, Rules::Pdfium), Some(OpenAction::Actions(a)) if a.len() == 1));
         assert!(matches!(open(1, Rules::Iso), Some(OpenAction::Actions(a)) if a.len() == 2));
@@ -982,10 +1118,24 @@ mod tests {
         ] {
             let written = Object::from(written);
             let mut told = Vec::new();
-            let read = read_chain(&objects, &written, None, Rules::Pdfium, &mut told);
+            let read = read_chain(
+                &objects,
+                &written,
+                None,
+                Rules::Pdfium,
+                &mut Budget::default(),
+                &mut told,
+            );
             assert_eq!(read.unwrap(), [pdfium]);
             assert!(told.iter().any(|(_, fault)| *fault == Fault::ActionInvalid));
-            let read = read_chain(&objects, &written, None, Rules::Iso, &mut ());
+            let read = read_chain(
+                &objects,
+                &written,
+                None,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut (),
+            );
             assert_eq!(read.unwrap(), []);
         }
     }
@@ -1014,7 +1164,15 @@ mod tests {
             let mut told = Vec::new();
             let mut read = |written: pdf_objects::Dict| {
                 let written = Object::from(written);
-                read_chain(&objects, &written, None, rules, &mut told).unwrap()
+                read_chain(
+                    &objects,
+                    &written,
+                    None,
+                    rules,
+                    &mut Budget::default(),
+                    &mut told,
+                )
+                .unwrap()
             };
             let uri = read(uri.clone());
             let launch = read(launch.clone());

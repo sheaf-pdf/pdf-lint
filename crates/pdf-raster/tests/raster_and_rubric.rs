@@ -1125,6 +1125,101 @@ fn a_made_widget_is_never_dropped_for_the_budget() {
     }
 }
 
+/// A field that is a widget too and has `/Kids`, none here or a widget no page lists: its
+/// appearance is made by ISO 32000-2's rules, and by PDFium's none is, as PDFium (as of
+/// chromium/8152) makes none; a `/Kids` that is `null` is no `/Kids`.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_made_widget_with_kids_is_drawn_by_isos_rules_alone() {
+    let kid = dict! {
+        "Parent" => Object::reference(4),
+        "Subtype" => Object::name("Widget"),
+        "Rect" => [10, 10, 20, 20].into_iter().map(Object::from).collect::<Vec<_>>(),
+    };
+    for (kids, pdfium) in [
+        (Object::from(Vec::<Object>::new()), 0),
+        (Object::from(vec![Object::reference(20)]), 0),
+        (Object::null(), 1),
+    ] {
+        let more = vec![(20, Object::from(kid.clone()))];
+        let objects = a_text_field(dict! { "Kids" => kids.clone() }, dict! {}, more);
+        let store = Failing {
+            objects: &objects,
+            object: None,
+            data: None,
+        };
+        let catalog = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
+        for (rules, drawn) in [(Rules::Iso, 1), (Rules::Pdfium, pdfium)] {
+            let table = pages(store, catalog, rules, &mut ()).unwrap();
+            let mut opts = RenderOpts::page_width(16);
+            opts.rules = rules;
+            let (_, summary) = render_page(
+                store,
+                Some(catalog),
+                table.get(0).unwrap(),
+                &RenderCache::new(),
+                None,
+                &opts,
+                &mut Budget::default(),
+            )
+            .unwrap();
+            assert_eq!(summary.forms_drawn, drawn, "{kids:?} {rules:?}");
+        }
+    }
+}
+
+/// A widget in no field `/Fields` reaches, with no appearance written, is drawn with one made for it
+/// by PDFium's rules, whether the form has other fields or the file no form; by ISO's it's drawn as
+/// nothing, and told. A widget of another page's isn't told: the page drawn is the one read.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_widget_outside_the_tree_is_drawn_by_pdfiums_rules_alone() {
+    let mut objects = a_text_field(dict! {}, dict! {}, Vec::new());
+    let set = |objects: &mut BTreeMap<ObjectId, Object>, form: Option<Dict>| {
+        let catalog = objects.get_mut(&ObjectId::new(1, 0)).unwrap();
+        let catalog = catalog.as_dict_mut().unwrap();
+        match form {
+            Some(form) => {
+                catalog.set("AcroForm", form);
+            }
+            None => {
+                catalog.remove(b"AcroForm");
+            }
+        }
+    };
+    let empty = dict! { "Fields" => Vec::<Object>::new() };
+    for form in [Some(empty), Some(dict! {}), None] {
+        set(&mut objects, form.clone());
+        for (rules, drawn) in [(Rules::Iso, 0), (Rules::Pdfium, 1)] {
+            let store = Failing {
+                objects: &objects,
+                object: None,
+                data: None,
+            };
+            let catalog = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
+            let table = pages(store, catalog, rules, &mut ()).unwrap();
+            let mut opts = RenderOpts::page_width(64);
+            opts.rules = rules;
+            let mut told = Vec::new();
+            let (_, summary) = render_page_with(
+                store,
+                Some(catalog),
+                table.get(0).unwrap(),
+                &RenderCache::new(),
+                None,
+                &opts,
+                &mut Budget::default(),
+                &mut told,
+            )
+            .unwrap();
+            assert_eq!(summary.forms_drawn, drawn, "{form:?} {rules:?}");
+            let loose = pdf_raster::Fault::Form(pdf_forms::Fault::WidgetInNoField);
+            let told = told.iter().filter(|(_, fault)| *fault == loose).count();
+            assert_eq!(told, 1, "{form:?} {rules:?}");
+        }
+    }
+}
+
 /// A widget whose appearance can't be made for a reason of the widget's, here a font of the
 /// default resources the appearance can't name, is drawn as nothing, told at the widget, and the
 /// render marked approximated whatever the sink.

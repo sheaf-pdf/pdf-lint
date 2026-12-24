@@ -6,11 +6,17 @@
 use std::fmt;
 
 use pdf_content_streams::{Color, Res, Reserved, ResourceNeeds};
+#[cfg(feature = "embed")]
+use pdf_fonts::embed::Glyphs;
 use pdf_fonts::{Encoding, GlyphBox, Std14};
-use pdf_gfx::{Canvas, DefaultAppearance, FontSet, LaidOutText, Point, Rect, TextAlign};
+#[cfg(feature = "embed")]
+use pdf_gfx::WithFallback;
+use pdf_gfx::{Canvas, DefaultAppearance, FontSet, Point, Rect, TextAlign};
 
 use super::frame::{self, Appearance, Unmade, WidgetLook};
-use super::text::{self, NO_SIZE, REACH};
+#[cfg(feature = "embed")]
+use super::text::Fallback;
+use super::text::{self, Line, NO_SIZE, REACH};
 use pdf_objects::limits::Budget;
 
 /// The mark a check box or radio button shows when it's on: a glyph of
@@ -538,6 +544,119 @@ pub fn push_button<F: FontSet + ?Sized>(
     font: &F,
     budget: &mut Budget,
 ) -> Result<PushAppearances, Unmade> {
+    Ok(push(button, look, da, font_res, font, budget)?.0)
+}
+
+/// A push button's appearances made in a field's font and a fallback
+/// ([`push_button_with_fallback`]), and the fallback's glyphs they draw.
+///
+/// `Debug` prints lengths and counts, never the content or a glyph.
+#[cfg(feature = "embed")]
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PushWithFallback {
+    /// The appearances.
+    pub appearances: PushAppearances,
+    /// The glyphs of the fallback's program the appearances draw, all of
+    /// them together, each with the character it's drawn for: the caller's
+    /// to join and write, as
+    /// [`MadeWithFallback::glyphs`](super::MadeWithFallback::glyphs) are.
+    pub glyphs: Glyphs,
+}
+
+#[cfg(feature = "embed")]
+impl fmt::Debug for PushWithFallback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PushWithFallback")
+            .field("appearances", &self.appearances)
+            .field("glyphs", &self.glyphs.len())
+            .finish()
+    }
+}
+
+/// Makes a push button's appearances as [`push_button`] does, in `font`, the
+/// field's, and `fallback`, a TrueType program, for what `font` can't draw,
+/// as [`text_with_fallback`](super::text_with_fallback) draws a text
+/// field's: each grapheme cluster in the first of them that has the whole of
+/// it, and the fallback's glyphs returned beside them, one set for the
+/// appearances made, none where `font` draws every caption and they're
+/// [`push_button`]'s byte for byte.
+///
+/// ```
+/// use pdf_forms::appearance::{
+///     Fallback, FieldFont, PushButton, WidgetLook, push_button_with_fallback,
+/// };
+/// use pdf_forms::pdf_content_streams::Res;
+/// use pdf_forms::pdf_fonts::Std14;
+/// use pdf_forms::pdf_fonts::embed::Program;
+/// use pdf_forms::pdf_gfx::DefaultAppearance;
+/// use pdf_forms::pdf_objects::ObjectId;
+/// use pdf_forms::pdf_objects::limits::Budget;
+///
+/// # let bytes = pdf_fixtures::font::latin(1000).build();
+/// // The caller's TrueType program, opened once, and the object its font is
+/// // to be written as, once every appearance is made.
+/// let program = Program::open(bytes, 0)?;
+/// let fallback = Fallback::new(Res::written(ObjectId::new(20, 0)), &program);
+///
+/// // Two names, the second shown while it's pressed.
+/// let mut button = PushButton::new("Nguyễn");
+/// button.down_caption = Some("Łukasz");
+/// button.pressed_states = true;
+/// let font = FieldFont::standard(Std14::Helvetica);
+/// let made = push_button_with_fallback(
+///     &button,
+///     &WidgetLook::new(100.0, 20.0),
+///     &DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut Budget::default()).unwrap(),
+///     font.res().unwrap(),
+///     &font.layout(),
+///     &fallback,
+///     &mut Budget::default(),
+/// )?;
+/// // Helvetica has no `ễ` and no `Ł`, which the program draws.
+/// assert_eq!(made.appearances.normal.needs.0.len(), 2);
+/// assert_eq!(made.appearances.down.unwrap().needs.0.len(), 2);
+/// assert_eq!(made.glyphs.len(), 2);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// As [`push_button`]: [`Unmade::Unencodable`] for a grapheme cluster
+/// neither `font` nor the program has the whole of.
+#[cfg(feature = "embed")]
+pub fn push_button_with_fallback<F: FontSet + ?Sized>(
+    button: &PushButton<'_>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    fallback: &Fallback<'_>,
+    budget: &mut Budget,
+) -> Result<PushWithFallback, Unmade> {
+    let fonts = WithFallback::new(font, fallback.program, fallback.res.clone());
+    let (appearances, lines) = push(button, look, da, font_res, &fonts, budget)?;
+    let mut glyphs = Glyphs::new();
+    for line in lines.iter().flatten() {
+        line.glyphs(font.faces(), &mut glyphs);
+    }
+    Ok(PushWithFallback {
+        appearances,
+        glyphs,
+    })
+}
+
+/// What [`push_button`] and `push_button_with_fallback` share: the
+/// appearances, and the line each made draws, in the order normal, rollover,
+/// down.
+fn push<F: FontSet + ?Sized>(
+    button: &PushButton<'_>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    budget: &mut Budget,
+) -> Result<(PushAppearances, [Option<Line>; 3]), Unmade> {
     let (rollover, down) = (
         or_normal(button.rollover_caption, button.caption),
         or_normal(button.down_caption, button.caption),
@@ -557,18 +676,19 @@ pub fn push_button<F: FontSet + ?Sized>(
     let color = da.color.map_or(Color::Gray(0.0), frame::clamped);
     let lay = |caption: &str| text::one_line(caption, client, da.size(), TextAlign::Center, font);
 
-    let normal = lay(button.caption)?;
+    let normal_laid = lay(button.caption)?;
     let (rollover_laid, down_laid) = match button.pressed_states {
         true => {
             let again = |caption: &str| match caption == button.caption {
-                true => Ok(normal.clone()),
+                true => Ok(normal_laid.clone()),
                 false => lay(caption),
             };
             (Some(again(rollover)?), Some(again(down)?))
         }
         false => (None, None),
     };
-    let made = |down: bool, laid: &Option<LaidOutText>| -> Result<Appearance, Unmade> {
+    let made = |down: bool, line: &Option<Line>| -> Result<Appearance, Unmade> {
+        let laid = line.as_ref().map(|line| &line.laid);
         let fonts = match laid {
             Some(laid) => text::resources(laid, font_res.clone(), font)?,
             None => Vec::new(),
@@ -591,18 +711,20 @@ pub fn push_button<F: FontSet + ?Sized>(
             matrix,
             content,
             needs,
-            font_size: laid.as_ref().map_or(0.0, |laid| laid.font_size),
-            overflowed: laid.as_ref().is_some_and(|laid| laid.overflowed),
+            font_size: laid.map_or(0.0, |laid| laid.font_size),
+            overflowed: laid.is_some_and(|laid| laid.overflowed),
         })
     };
-    let normal = made(false, &normal)?;
+    let normal = made(false, &normal_laid)?;
     let rollover = rollover_laid.as_ref().map(|l| made(false, l)).transpose()?;
     let down = down_laid.as_ref().map(|l| made(true, l)).transpose()?;
-    Ok(PushAppearances {
+    let appearances = PushAppearances {
         normal,
         rollover,
         down,
-    })
+    };
+    let lines = [normal_laid, rollover_laid.flatten(), down_laid.flatten()];
+    Ok((appearances, lines))
 }
 
 /// `caption`, or `normal` where it's none or empty.

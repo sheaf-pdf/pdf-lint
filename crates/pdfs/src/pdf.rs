@@ -391,7 +391,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::action::OpenAction>, Error> {
-        file::open_action(&self.reading, self.rules, sink)
+        file::open_action(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads standard Dublin Core, XMP Basic, Adobe PDF, and conformance
@@ -480,6 +480,51 @@ impl<S: ByteSource> Pdf<S> {
         file::embedded_files(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
+    /// Finds the document's own scripts, which a viewer runs as it opens the
+    /// file (`/Names /JavaScript`, [`file::document_scripts`]): each its name
+    /// and where it is, its text decoded when it's asked for
+    /// ([`Script::text`](pdf_semantics::script::Script::text)). A field's, an
+    /// annotation's or the catalog's are
+    /// [`script::triggered`](pdf_semantics::script::triggered)'s. No script is
+    /// run or parsed.
+    ///
+    /// ```
+    /// use pdfs::pdf_objects::Budget;
+    ///
+    /// let file = b"%PDF-1.7\n\
+    ///     1 0 obj\n<< /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>\nendobj\n\
+    ///     2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
+    ///     3 0 obj\n<< /Names [(Init) << /S /JavaScript /JS (var total = 0;) >>] >>\nendobj\n\
+    ///     trailer\n<< /Root 1 0 R >>\n";
+    /// let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    /// let scripts = pdf.document_scripts().unwrap();
+    /// assert_eq!(scripts[0].name, b"Init");
+    /// let mut budget = Budget::from_bounds(pdf.bounds());
+    /// let text = scripts[0].script.text(pdf.reading(), pdf.rules(), &mut budget, &mut ());
+    /// assert_eq!(text.unwrap().as_deref(), Some("var total = 0;"));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`file::document_scripts`] fails.
+    pub fn document_scripts(
+        &self,
+    ) -> Result<Vec<pdf_semantics::script::DocumentScript<'_>>, Error> {
+        self.document_scripts_with(&mut ())
+    }
+
+    /// [`Pdf::document_scripts`], reporting recoverable ISO 32000-2 departures to `sink`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pdf::document_scripts`] fails.
+    pub fn document_scripts_with<K: Sink<pdf_semantics::Fault> + ?Sized>(
+        &self,
+        sink: &mut K,
+    ) -> Result<Vec<pdf_semantics::script::DocumentScript<'_>>, Error> {
+        file::document_scripts(&self.reading, self.rules, &mut self.budget(), sink)
+    }
+
     /// Reads catalog-level `/AF` Associated Files ([`file::associated_files`]).
     ///
     /// # Errors
@@ -545,13 +590,26 @@ impl<S: ByteSource> Pdf<S> {
     }
 
     /// Its interactive form (ISO 32000-2, 12.7.3), the `/AcroForm` its
-    /// catalog names, with its field tree read by the file's rules (pdf-forms'
-    /// [`Form::read`](pdf_forms::Form::read)) within a budget of the file's
-    /// [`Options::bounds`](crate::Options::bounds): each field, widget and
-    /// item a unit of its work, and what's kept of them of its memory. None
-    /// where the catalog names no form dictionary. Nothing departing from the
-    /// clause is told: [`Pdf::form_with`] tells it, a field that's damaged
-    /// among it, which is left out.
+    /// catalog names, with its field tree and where its widgets are on every
+    /// page, read by the file's rules (pdf-forms'
+    /// [`Form::read_on`](pdf_forms::Form::read_on)) within a budget of the
+    /// file's [`Options::bounds`](crate::Options::bounds): each field, widget
+    /// and item, each page and each element of its `/Annots` a unit of its
+    /// work, and what's kept of them of its memory. None where the catalog
+    /// names no form dictionary and, by PDFium's rules, no page has a widget
+    /// that makes a form. Nothing departing from the clause is told:
+    /// [`Pdf::form_with`] tells it, a field that's damaged among it, which is
+    /// left out.
+    ///
+    /// By PDFium's rules, the facade's default, the form has the pages'
+    /// widgets that no field `/Fields` reaches has, as PDFium gives them
+    /// fields once it has loaded each page
+    /// ([`Widget::is_adopted`](pdf_forms::Widget::is_adopted)). The pages are
+    /// [`Pdf::pages`]', read once for the file. A file whose page tree gives
+    /// none (it lists no page, loops, or is past pdf-semantics' caps) still
+    /// has its form, with no places. For the form's own tree alone, no page
+    /// read, call [`pdf_forms::Form::read`] with [`Pdf::reading`] and
+    /// [`Pdf::catalog`].
     ///
     /// ```
     /// use pdfs::pdf_objects::dict;
@@ -580,7 +638,12 @@ impl<S: ByteSource> Pdf<S> {
     /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
     /// fails; [`Error::Forms`] where the form's fields, widgets and items, or
     /// what's kept of them, are past the budget, or an object of it doesn't
-    /// read for the reader's own reason, behind a password among them.
+    /// read for the reader's own reason, behind a password among them (of a
+    /// page's annotation, only behind a password or where the source gives no
+    /// bytes: any other is passed over, and told to [`Pdf::form_with`]'s sink);
+    /// and
+    /// [`Error::Semantics`] where one of the page tree doesn't, as
+    /// [`Pdf::pages`] fails.
     pub fn form(&self) -> Result<Option<pdf_forms::Form<'_>>, Error> {
         self.form_with(&mut ())
     }
@@ -596,10 +659,32 @@ impl<S: ByteSource> Pdf<S> {
         sink: &mut K,
     ) -> Result<Option<pdf_forms::Form<'_>>, Error> {
         phase!(DEBUG, "form");
+        use pdf_semantics::Error::Pages;
+
         let catalog = self.catalog()?;
-        let read = pdf_forms::Form::read_with(
+        // A tree that's no use for its pages is no reason to go without the
+        // form; one that doesn't read may be, read otherwise.
+        let table = match self.cached_page_table() {
+            Ok(table) => Some(table),
+            Err(Error::Semantics(Pages(
+                pages::Error::NoPages
+                | pages::Error::Cycle
+                | pages::Error::ParentLoop
+                | pages::Error::TooDeep
+                | pages::Error::TooManyPages,
+            ))) => None,
+            Err(error) => return Err(error),
+        };
+        let listed = table.into_iter().flat_map(|table| {
+            (0..table.len()).filter_map(|index| {
+                let page = table.get(&self.reading, index)?;
+                Some(pdf_forms::FormPage::new(index, page.dict?, page.id))
+            })
+        });
+        let read = pdf_forms::Form::read_on(
             &self.reading,
             catalog,
+            listed,
             self.rules,
             &mut self.budget(),
             sink,
@@ -1022,7 +1107,9 @@ impl<'a, S: ByteSource> Page<'a, S> {
     }
 
     /// Reads the page's `/Annots` array under the file's rules, within a
-    /// budget of its bounds, without collecting non-fatal faults.
+    /// budget of its bounds, without collecting non-fatal faults. One
+    /// annotation that doesn't read fails it: [`Page::annots_each`] gives the
+    /// others.
     ///
     /// # Errors
     ///
@@ -1045,6 +1132,23 @@ impl<'a, S: ByteSource> Page<'a, S> {
         page::annots_with(&pdf.reading, self.page, pdf.rules, &mut pdf.budget(), sink)
     }
 
+    /// [`Page::annots_with`], but reading on past an annotation that doesn't
+    /// read, which is in its place as a
+    /// [`pdf_annots::UnreadAnnot`]: its slot in `/Annots`, its object, and why
+    /// ([`page::annots_each`](fn@page::annots_each)). `&mut ()` collects no
+    /// faults.
+    ///
+    /// # Errors
+    ///
+    /// As [`page::annots_each`](fn@page::annots_each) fails.
+    pub fn annots_each<K: Sink<pdf_annots::Fault> + ?Sized>(
+        &self,
+        sink: &mut K,
+    ) -> Result<Vec<Result<pdf_annots::Annot<'a>, pdf_annots::UnreadAnnot>>, Error> {
+        let pdf = self.pdf;
+        page::annots_each(&pdf.reading, self.page, pdf.rules, &mut pdf.budget(), sink)
+    }
+
     /// Plans flattening of eligible annotations on this page according to
     /// `opts` ([`page::plan_flatten`](fn@page::plan_flatten)), read by the
     /// file's rules ([`Pdf::rules`]).
@@ -1053,6 +1157,11 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
     /// flattening never removes the content under a mark, so drawing one would
     /// only make the page look redacted.
+    ///
+    /// An annotation that doesn't read, or whose appearance doesn't, stays on the
+    /// page with its pop-up, and the plan lists it
+    /// ([`unread`](pdf_annots::FlattenPlan::unread)): a caller that means to
+    /// leave nothing interactive on the page looks there.
     ///
     /// To write the plan ([`apply`](pdf_annots::FlattenPlan::apply),
     /// [`combine_with_page`](pdf_annots::FlattenPlan::combine_with_page)) takes the

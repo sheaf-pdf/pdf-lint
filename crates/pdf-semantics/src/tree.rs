@@ -229,6 +229,14 @@ macro_rules! walks {
 walks!(Names, &'o [u8]);
 walks!(Numbers, i64);
 
+impl<R, S> Names<'_, R, S> {
+    /// The numbered object that holds the entry given last, for what's said
+    /// of its value; none where the tree is written in place.
+    pub(crate) const fn within(&self) -> Option<ObjectId> {
+        self.0.object
+    }
+}
+
 /// A kind of tree: what its keys are, and the entry that holds them.
 trait Key<'o>: Copy + Ord {
     /// The entry of a node that holds its keys and values.
@@ -741,7 +749,7 @@ impl fmt::Debug for WriteError {
 /// A string's bytes, as a `Debug` writes them, bounded: their first 64
 /// bytes, escaped as a byte string literal's, `b"Intro"`, then
 /// `...(N bytes)` where there are more.
-struct Capped<'a>(&'a [u8]);
+pub(crate) struct Capped<'a>(pub(crate) &'a [u8]);
 
 impl fmt::Debug for Capped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -9,6 +9,7 @@ use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, text};
 use pdf_semantics::date::Date;
+use pdf_semantics::files::{self, AfRelationship, FileSpec};
 use pdf_semantics::info::Dated;
 
 use crate::error::Error;
@@ -841,9 +842,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Vec<pdf_semantics::action::Action>, Error> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        let chain = pdf_semantics::action::read_chain(r, raw, within, self.rules, &mut fwd)?;
-        self.charge(chain.len(), size_of::<pdf_semantics::action::Action>())?;
-        Ok(chain)
+        let (rules, budget) = (self.rules, &mut *self.budget);
+        Ok(pdf_semantics::action::read_chain(
+            r, raw, within, rules, budget, &mut fwd,
+        )?)
     }
 
     pub(crate) fn additional_actions(
@@ -853,25 +855,56 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Option<pdf_semantics::action::AdditionalActions>, Error> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        let actions =
-            pdf_semantics::action::read_additional(r, dict, within, self.rules, &mut fwd)?;
-        if actions.is_some() {
-            self.charge(1, size_of::<pdf_semantics::action::AdditionalActions>())?;
-        }
-        Ok(actions)
+        let (rules, budget) = (self.rules, &mut *self.budget);
+        Ok(pdf_semantics::action::read_additional(
+            r, dict, within, rules, budget, &mut fwd,
+        )?)
     }
 
+    /// `raw`, a value in the object `within`, as a file specification
+    /// (pdf-semantics' `read_spec`), the text it keeps charged to the budget's
+    /// memory: under [`Rules::Pdfium`] through one reference, as
+    /// `FPDFAnnot_GetFileAttachment` reads `/FS` (`GetDirectObjectFor`, as of
+    /// chromium/8152), one to another none, and told. Its `id` is the
+    /// specification's own object's, none where it's written in `within`,
+    /// which `read_spec` names there.
     pub(crate) fn file_spec(
         &mut self,
         raw: &'o Object,
         within: Option<ObjectId>,
-        key: &'static str,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<FileSpec>, Error> {
+        let (mut value, mut owner) = (raw, within);
+        if self.rules == Rules::Pdfium {
+            let r: &dyn Resolve<'o> = &self.objects;
+            let mut sink = telling(self.sink, Some(Fault::WrongType { key: "FS" }));
+            let Some(held) = access::direct_with(r, raw, within, &mut sink)? else {
+                return Ok(None);
+            };
+            (value, owner) = (held.object, held.owner);
+        }
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        let name =
-            pdf_semantics::action::read_file_spec(r, raw, within, key, self.rules, &mut fwd)?;
-        name.map(|name| self.kept(name)).transpose()
+        let Some(mut spec) = files::read_spec(r, value, owner, self.rules, &mut fwd)? else {
+            return Ok(None);
+        };
+        if raw.as_reference().is_none() {
+            spec.id = None;
+        }
+        let dated = |date: &Option<Dated>| match date {
+            Some(Dated::Text(text)) => text.len(),
+            _ => 0,
+        };
+        let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+        let mut kept =
+            spec.name.len() + text(&spec.unicode_file) + text(&spec.file) + text(&spec.description);
+        if let Some(AfRelationship::Other(name)) = &spec.relationship {
+            kept += name.len();
+        }
+        if let Some(embedded) = &spec.embedded {
+            kept += text(&embedded.subtype) + dated(&embedded.created) + dated(&embedded.modified);
+        }
+        self.charge(kept, 1)?;
+        Ok(Some(spec))
     }
 }
 

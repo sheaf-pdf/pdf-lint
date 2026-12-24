@@ -170,7 +170,8 @@ pub(crate) fn read_chain<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     lim: &Lim,
     sink: &mut S,
 ) -> Result<Vec<crate::action::Action>, crate::action::Error> {
-    crate::action::read_chain_under(objects, root, within, rules, &lim.caps(), sink)
+    let mut budget = Budget::default();
+    crate::action::read_chain_under(objects, root, within, rules, &lim.caps(), &mut budget, sink)
 }
 
 /// [`labels::read`](crate::labels::read) under `lim`.

@@ -11,21 +11,26 @@ use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Value, access};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, access};
 
 use super::button::{
     PushAppearances, PushButton, ToggleAppearances, ToggleButton, check_box, push_button,
     radio_button,
 };
+#[cfg(feature = "embed")]
+use super::button::{PushWithFallback, push_button_with_fallback};
 use super::choice::{ComboBox, ListBox, combo_box, list_box};
+#[cfg(feature = "embed")]
+use super::choice::{combo_box_with_fallback, list_box_with_fallback};
 use super::font::FieldFont;
 use super::frame::{Appearance, Unmade, WidgetLook};
+#[cfg(feature = "embed")]
+use super::text::{Fallback, MadeWithFallback};
 use super::widget::{MadeText, widget_da};
 use crate::fault::Fault;
 use crate::field::{Field, FieldKind, FieldOption, FieldValue, Widget, WidgetStates};
 use crate::form::Form;
 use crate::group;
-use crate::read::Reader;
 
 /// What every button's reader reads of a widget: its box, colors, rotation,
 /// and border, its `/MK`, its appearances, and its default appearance
@@ -492,6 +497,33 @@ impl WidgetPush {
             budget,
         )
     }
+
+    /// Makes the widget's appearances in `font`, named by `font_res`, and
+    /// `fallback` for what `font` can't draw:
+    /// [`push_button_with_fallback`](super::push_button_with_fallback) on
+    /// what was read (`embed`).
+    ///
+    /// # Errors
+    ///
+    /// As [`push_button_with_fallback`](super::push_button_with_fallback).
+    #[cfg(feature = "embed")]
+    pub fn make_with_fallback<F: pdf_gfx::FontSet + ?Sized>(
+        &self,
+        font_res: Res,
+        font: &F,
+        fallback: &Fallback<'_>,
+        budget: &mut Budget,
+    ) -> Result<PushWithFallback, Unmade> {
+        push_button_with_fallback(
+            &self.button(),
+            &self.look(),
+            &self.look.da,
+            font_res,
+            font,
+            fallback,
+            budget,
+        )
+    }
 }
 
 impl fmt::Debug for WidgetPush {
@@ -558,7 +590,7 @@ where
         .filter(|tp| (0..=6).contains(tp))
         .unwrap_or(0);
     let (caption_only, icon_only) = (text_position == 0, text_position == 1);
-    if !caption_only && has_icon(widget, objects, rules)? {
+    if !caption_only && mk.is_some_and(|mk| mk.icon.is_some()) {
         return Err(Unmade::Icon);
     }
     let caption = |text: Option<&String>| text.filter(|_| !icon_only).cloned();
@@ -585,28 +617,6 @@ where
         sink.fault(Place::new(at, None), Fault::MissingDefaultAppearance);
     }
     Ok(made)
-}
-
-/// Whether `widget`'s `/MK` has a normal icon (`/I`): a stream, reached as
-/// the rules reach an entry (under PDFium's, as `GetStreamFor` reads it,
-/// through one reference).
-fn has_icon<'o, R: Resolve<'o> + Copy>(
-    widget: &Widget<'o>,
-    objects: R,
-    rules: Rules,
-) -> Result<bool, Unmade> {
-    let mut reader = Reader {
-        objects,
-        rules,
-        budget: &mut Budget::unlimited(),
-        sink: &mut (),
-    };
-    let Some((mk, within)) = reader.dict_entry(widget.dict(), widget.id(), "MK")? else {
-        return Ok(false);
-    };
-    Ok(reader
-        .entry(mk, within, "I")?
-        .is_some_and(|(icon, _)| matches!(icon.value(), Value::Stream(_))))
 }
 
 /// A push button's appearances made from what the read layer gives
@@ -936,6 +946,44 @@ impl<'c> WidgetChoice<'c> {
                 list.selected = selected;
                 list.top = *top;
                 list_box(&list, &look, da, font_res, font, budget)
+            }
+        }
+    }
+
+    /// Makes the widget's appearance in `font`, named by `font_res`, and
+    /// `fallback` for what `font` can't draw:
+    /// [`combo_box_with_fallback`](super::combo_box_with_fallback) or
+    /// [`list_box_with_fallback`](super::list_box_with_fallback) on what was
+    /// read (`embed`).
+    ///
+    /// # Errors
+    ///
+    /// As [`combo_box_with_fallback`](super::combo_box_with_fallback) or
+    /// [`list_box_with_fallback`](super::list_box_with_fallback).
+    #[cfg(feature = "embed")]
+    pub fn make_with_fallback<F: pdf_gfx::FontSet + ?Sized>(
+        &self,
+        font_res: Res,
+        font: &F,
+        fallback: &Fallback<'_>,
+        budget: &mut Budget,
+    ) -> Result<MadeWithFallback, Unmade> {
+        let look = self.look();
+        let da = &self.look.da;
+        match &self.choice.choice {
+            Choice::Combo(text) => {
+                let combo = ComboBox::new(text);
+                combo_box_with_fallback(&combo, &look, da, font_res, font, fallback, budget)
+            }
+            Choice::List {
+                labels,
+                selected,
+                top,
+            } => {
+                let mut list = ListBox::new(labels);
+                list.selected = selected;
+                list.top = *top;
+                list_box_with_fallback(&list, &look, da, font_res, font, fallback, budget)
             }
         }
     }

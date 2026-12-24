@@ -78,6 +78,9 @@ pub enum Error {
     ///   action chain past its length, or an object that doesn't read for
     ///   the reader's own reason ([`Pages::dests`](crate::Pages::dests),
     ///   [`Pdf::open_action`](crate::Pdf::open_action));
+    /// - `Script`, the document's scripts, or a script's text, didn't read:
+    ///   the call's budget, or an object that doesn't read for the reader's
+    ///   own reason ([`Pdf::document_scripts`](crate::Pdf::document_scripts));
     /// - `Xmp`, the metadata stream's packet wasn't read: where the packet
     ///   stopped, and why as its `source()`. Its `Debug` gives the claims
     ///   read and the XML reader's words by their length, not the packet's
@@ -207,12 +210,13 @@ impl Error {
     /// The call's budget running out, where that's why the call failed:
     /// this crate's own ([`Error::Budget`]) or that of a crate below it that
     /// the call reached, its error kept as that crate gives it (pdf-gfx's,
-    /// pdf-annots', pdf-semantics' destinations', pdf-forms', pdf-images',
-    /// pdf-raster's, and pdf-linearize's plan's). So a caller can tell the
-    /// budget it gave running out, which a larger one may not, from a
-    /// constant the file was past, whichever crate ran it out. An object
-    /// past the reading's own bounds ([`Options::bounds`](crate::Options::bounds))
-    /// is no budget's: it's an [`Unreadable`] whose `why` is
+    /// pdf-annots', pdf-semantics' destinations', actions', outline's and
+    /// scripts', pdf-forms', pdf-images', pdf-raster's, and pdf-linearize's
+    /// plan's). So a caller can tell the budget it gave running out, which a
+    /// larger one may not, from a constant the file was past, whichever crate
+    /// ran it out. An object past the reading's own bounds
+    /// ([`Options::bounds`](crate::Options::bounds)) is no budget's: it's an
+    /// [`Unreadable`] whose `why` is
     /// [`Why::Bounds`](pdf_objects::Why::Bounds), which the crate that read
     /// it gives in its own `Unreadable` arm, kept here whole (such as
     /// [`Error::Gfx`] with pdf-gfx's `Error::Unreadable`), and
@@ -237,6 +241,9 @@ impl Error {
             | Error::Annots(pdf_annots::Error::Budget(spent))
             | Error::Semantics(
                 pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Budget(spent))
+                | pdf_semantics::Error::Action(pdf_semantics::action::Error::Budget(spent))
+                | pdf_semantics::Error::Outlines(outlines::Error::Budget(spent))
+                | pdf_semantics::Error::Script(pdf_semantics::script::Error::Budget(spent))
                 | pdf_semantics::Error::Budget(spent),
             )
             | Error::Forms(pdf_forms::Error::Budget(spent))
@@ -268,12 +275,13 @@ impl Error {
     ///   that crate gives it: pdf-gfx's, pdf-annots', pdf-forms',
     ///   pdf-images' and pdf-raster's `Unreadable` arms, and through
     ///   pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
-    ///   pdf-forms'; pdf-semantics' page tree's, outline's, destinations'
-    ///   and actions', and its writes into a store's ([`Error::Semantics`]),
-    ///   and its metadata packet's reason where that's one; a page's stream that wasn't joined
-    ///   ([`Error::Content`]); and the page tree's under
-    ///   [`Error::Linearize`]. Each such arm is the `Unreadable`, its words
-    ///   and its `source()`, so walking `source()` never gives it;
+    ///   pdf-forms'; pdf-semantics' page tree's, outline's, destinations',
+    ///   actions' and scripts', and its writes into a store's
+    ///   ([`Error::Semantics`]), and its metadata packet's reason where that's
+    ///   one; a page's stream that wasn't joined ([`Error::Content`]); and the
+    ///   page tree's under [`Error::Linearize`]. Each such arm is the
+    ///   `Unreadable`, its words and its `source()`, so walking `source()`
+    ///   never gives it;
     /// - else one an error holds as its cause, the first along `source()`:
     ///   pdf-gfx's form or page stream that didn't decode, here or under
     ///   pdf-raster's, and whatever a crate below holds as a cause.
@@ -309,6 +317,7 @@ impl Error {
                 | pdf_semantics::Error::Outlines(outlines::Error::Unreadable(unreadable))
                 | pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Unreadable(unreadable))
                 | pdf_semantics::Error::Action(pdf_semantics::action::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::Script(pdf_semantics::script::Error::Unreadable(unreadable))
                 | pdf_semantics::Error::Unreadable(unreadable),
             )
             | Error::Forms(pdf_forms::Error::Unreadable(unreadable))
@@ -416,6 +425,12 @@ impl From<pdf_semantics::dest::Error> for Error {
 
 impl From<pdf_semantics::action::Error> for Error {
     fn from(error: pdf_semantics::action::Error) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<pdf_semantics::script::Error> for Error {
+    fn from(error: pdf_semantics::script::Error) -> Error {
         Error::Semantics(error.into())
     }
 }
@@ -635,6 +650,10 @@ mod tests {
                 "actions",
                 Error::from(pdf_semantics::action::Error::Unreadable(u())),
             ),
+            (
+                "scripts",
+                Error::from(pdf_semantics::script::Error::Unreadable(u())),
+            ),
             ("xmp", Error::from(packet)),
             (
                 "semantics' writes",
@@ -690,6 +709,15 @@ mod tests {
             (
                 "dests",
                 Error::from(pdf_semantics::dest::Error::Budget(spent)),
+            ),
+            (
+                "actions",
+                Error::from(pdf_semantics::action::Error::Budget(spent)),
+            ),
+            ("outlines", Error::from(outlines::Error::Budget(spent))),
+            (
+                "scripts",
+                Error::from(pdf_semantics::script::Error::Budget(spent)),
             ),
             (
                 "semantics' writes",

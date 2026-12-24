@@ -22,12 +22,15 @@
 //! store on its catalog (an embedded file, pages, claims, metadata, an
 //! outline, page labels, a view) putting nothing where it fails, and nothing
 //! of the file's but the catalog or the page tree's root where it writes;
-//! and read as a file, its trees, pages, metadata stream and `/Info` over a
-//! reading and the document it makes the same, the writes held over each.
+//! the document's scripts and those its catalog and its fields run, found the
+//! same whatever hears their faults and none decoded until its text is asked
+//! for, which is within its bounds and charged; and read as a file, its trees,
+//! pages, metadata stream, `/Info` and where its scripts are over a reading and
+//! the document it makes the same, the writes held over each.
 
 #![no_main]
 
-use pdf_semantics::fuzz::{dates, over, walks, xmp};
+use pdf_semantics::fuzz::{dates, over, places, scripts, walks, xmp};
 use pdf_structure::read::Reading;
 use pdf_structure::fuzz::options;
 
@@ -40,5 +43,8 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         let document = reading.to_document();
         let document = document.expect("bytes in memory make a document");
         assert_eq!(over(&document, document.trailer().dict()), read);
+        let run = scripts(&reading, reading.trailer().dict(), reading.bounds());
+        let alone = scripts(&document, document.trailer().dict(), reading.bounds());
+        assert_eq!(places(&alone), places(&run));
     }
 });

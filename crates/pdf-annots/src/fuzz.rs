@@ -57,6 +57,11 @@
 //!     nothing is put but the page and objects at numbers the file holds none
 //!     at. A plan that changes nothing writes nothing, and an apply that fails
 //!     changes nothing.
+//! 12. With an object of the input that doesn't read, `page_annots_each` gives
+//!     what `page_annots` gives where that reads, and where it fails for one
+//!     annotation's reason, that annotation in its place with the same error,
+//!     whether its sink wants faults or not; and a flattening keeps each it says
+//!     didn't read, and is written as any other is.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -66,11 +71,13 @@ use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::{Copied, ObjectStore, Overlay, Stored, copied};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Value, access, dict};
+use pdf_objects::{
+    Dict, Object, ObjectId, Resolve, Str, Stream, Unreadable, Value, Why, access, dict,
+};
 use pdf_semantics::dest::DestTable;
 use pdf_semantics::pages;
 
-use crate::annot::{Annot, page_annots, page_annots_with, page_tabs};
+use crate::annot::{Annot, page_annots, page_annots_each, page_annots_with, page_tabs};
 use crate::ap::{
     AppearanceEntry, AppearanceMode, Appearances, placement_matrix, stream_placement_matrix,
 };
@@ -112,6 +119,12 @@ pub const SEEDS: &[&[u8]] = &[
     // stream by reference, and whose resources it inherits from its parent,
     // by reference; one annotation is kept.
     b"<< /Annots 6 0 R /Parent 4 0 R /Contents 5 0 R >>\xff<< /Type /Catalog >>\xff<< /Subtype /Stamp /Rect [10 10 90 50] /F 4 /AP << /N 2 0 R >> >>\xff<< /Subtype /Form /BBox [0 0 80 40] >>\nstream\n0 0 1 rg 0 0 80 40 re f\xff<< /Subtype /Link /Rect [0 0 20 20] /Border [0 0 0] >>\xff<< /Type /Pages /Resources 7 0 R >>\xff<< >>\nstream\n0 g\xff[1 0 R 3 0 R]\xff<< /XObject << /Fm0 2 0 R >> >>",
+    // Replies by name, by a copy written in place, and in a loop of names; an
+    // author and a state on a link and on a square.
+    b"<< /Annots [1 0 R 2 0 R << /Subtype /Line /Rect [0 0 9 9] /L [0 0 9 9] /NM (c) /IRT (b) >> 3 0 R 4 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Square /Rect [0 0 9 9] /NM (a) /T (Ada) /StateModel (Marked) /State (Marked) >>\xff<< /Subtype /Text /Rect [0 0 9 9] /NM (b) /IRT << /Subtype /Square /NM (a) >> /State (Accepted) >>\xff<< /Subtype /Ink /Rect [0 0 9 9] /InkList [[0 0 9 9]] /NM (d) /IRT (d) >>\xff<< /Subtype /Link /Rect [0 0 9 9] /T (Ada) /State (None) >>",
+    // Two attachments: a file specification by reference, its file's stream
+    // with parameters, and a name alone.
+    b"<< /Annots [1 0 R 2 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /FileAttachment /Rect [0 0 20 20] /Name /Tag /FS 3 0 R >>\xff<< /Subtype /FileAttachment /Rect [30 0 50 20] /FS (a.txt) >>\xff<< /Type /Filespec /UF (a.txt) /F (A.TXT) /Desc (Notes) /AFRelationship /Odd /EF << /UF 4 0 R >> >>\xff<< /Subtype /text#2Fplain /Params << /Size 4 /ModDate (then) /CheckSum (0123456789abcdef) >> >>\nstream\ndata",
 ];
 
 /// Runs annotation, destination, action, and reply-thread checks over an
@@ -188,6 +201,9 @@ pub fn check(data: &[u8]) {
             let _ = format!("{fault}");
         }
         let _ = page_tabs(&map, &page_dict, None, rules, &mut ());
+        for (gone, why) in map.keys().zip([Why::Capped, Why::Locked, Why::Capped]) {
+            read_without(&map, *gone, why, &page_dict, rules);
+        }
 
         if let Ok(annots) = plain {
             for a in &annots {
@@ -262,6 +278,28 @@ pub fn check(data: &[u8]) {
                         let (store, page) = with_page(&map, &page_dict);
                         flattened_as_planned(store, page, &plan, rules, content, added);
                     }
+                    // Marked as artifacts, the same plan with each appearance
+                    // drawn in a sequence of its own, written as it says.
+                    let artifacts = plan_flatten(
+                        &map,
+                        &page_dict,
+                        None,
+                        page_dict.get(b"Resources"),
+                        rules,
+                        FlattenOpts::for_target(target).with_artifact(true),
+                        &mut bounds.budget(),
+                    )
+                    .expect("planned without it");
+                    assert_eq!(
+                        artifacts.overlay_content.len(),
+                        plan.overlay_content.len()
+                            + plan.drawn_count * b"/Artifact BMC\nEMC\n".len()
+                    );
+                    assert_eq!(artifacts.xobject_bindings, plan.xobject_bindings);
+                    assert_eq!(artifacts.kept_annots, plan.kept_annots);
+                    let (store, page) = with_page(&map, &page_dict);
+                    let content = Balance::default();
+                    flattened_as_planned(store, page, &artifacts, rules, content, false);
                     // With redaction marks flattened too (a mark's own
                     // appearance may fail to read), nothing that was drawn
                     // or removed without them is kept back.
@@ -302,6 +340,77 @@ pub fn check(data: &[u8]) {
             }
         }
     }
+}
+
+/// A resolver of a map's objects but one, which doesn't read.
+struct Without<'m> {
+    map: &'m BTreeMap<ObjectId, Object>,
+    gone: ObjectId,
+    why: Why,
+}
+
+impl<'m> Resolve<'m> for &Without<'m> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+        if id == self.gone {
+            return Err(Unreadable::new(id, self.why, "it doesn't read"));
+        }
+        Ok(self.map.get(&id))
+    }
+}
+
+/// `page` read and flattened where object `gone` of `map` doesn't read for
+/// `why`: the annotations [`page_annots_each`] gives are [`page_annots`]' where
+/// that reads them all, and where it fails, that's the first that didn't read,
+/// or the call's own failure; a flattening keeps each it says didn't read; and
+/// what's planned is written as it says.
+fn read_without(
+    map: &BTreeMap<ObjectId, Object>,
+    gone: ObjectId,
+    why: Why,
+    page: &Dict,
+    rules: Rules,
+) {
+    // Work enough that an annotation that doesn't read doesn't end the call.
+    let bounds = Bounds::DEFAULT.with_work(1 << 17).with_memory(1 << 20);
+    let objects = Without { map, gone, why };
+    let mut told = Vec::new();
+    let each = page_annots_each(&objects, page, None, rules, &mut bounds.budget(), &mut told);
+    let quiet = page_annots_each(&objects, page, None, rules, &mut bounds.budget(), &mut ());
+    assert_eq!(each, quiet);
+    let whole = page_annots(&objects, page, None, rules, &mut bounds.budget());
+    match (each, whole) {
+        (Ok(each), whole) => {
+            let mut last = None;
+            for read in &each {
+                let index = match read {
+                    Ok(annot) => annot.index(),
+                    Err(one) => {
+                        assert_ne!(why, Why::Locked, "a password's failure is the call's");
+                        let _ = format!("{one:?} {one}");
+                        Some(one.index)
+                    }
+                };
+                assert!(index > last, "in the page's order");
+                last = index;
+            }
+            let each: Result<Vec<_>, _> = each.into_iter().collect();
+            assert_eq!(each.map_err(|one| one.error), whole);
+        }
+        (Err(_), whole) => assert!(whole.is_err()),
+    }
+    let resources = page.get(b"Resources");
+    let opts = FlattenOpts::DEFAULT;
+    let budget = &mut bounds.budget();
+    let Ok(plan) = plan_flatten(&objects, page, None, resources, rules, opts, budget) else {
+        return;
+    };
+    assert!(plan.unread.len() <= plan.kept_annots.len());
+    assert!(plan.unread.is_sorted_by(|a, b| a.index < b.index));
+    let after = map.keys().next_back().map_or(0, |id| id.number);
+    let mut store = Overlay::new(&objects, after);
+    let id = store.reserve();
+    store.put(id, Object::from(page.clone()));
+    flattened_as_planned(store, id, &plan, rules, Balance::default(), false);
 }
 
 /// An overlay of `map` with `page`, a page's dictionary read alone, put at a
@@ -1049,7 +1158,21 @@ fn setters_read_back(
         rollover_caption: annot.name().map(String::from),
         down_caption: None,
         text_position: Some(7),
+        // Given, and written only in a `/MK` that's made.
+        icon: Some(forms[0]),
     };
+    // The icon the annotation's own `/MK` has, which is left where that's a
+    // direct dictionary: read with the forms among the objects, as the copy
+    // is.
+    let kept = dict
+        .get(b"MK")
+        .is_some_and(|mk| matches!(mk.value(), Value::Dict(_)));
+    let held = Annot::from_dict(objects, dict, id, rules, &mut bounds.budget())
+        .ok()
+        .and_then(|read| match read.typed() {
+            TypedAnnot::Widget(widget) if kept => widget.appearance_chars.as_ref()?.icon,
+            _ => None,
+        });
     let mk_others = |dict: &Dict| -> Option<Vec<(Vec<u8>, Object)>> {
         let mk = dict.get(b"MK")?;
         let Value::Dict(mk) = mk.value() else {
@@ -1078,9 +1201,11 @@ fn setters_read_back(
         for (key, had) in MK_KEYS.iter().zip(had) {
             assert_eq!(mk.has(key), had);
         }
+        let icon = if kept { held } else { chars.icon };
+        let made = chars.icon.map(|icon| (b"I".to_vec(), Object::from(icon)));
         assert_eq!(
             mk_others(&copy).unwrap_or_default(),
-            mk_others(dict).unwrap_or_default()
+            mk_others(dict).unwrap_or_else(|| made.into_iter().collect())
         );
         if whole && let TypedAnnot::Widget(_) = annot.typed() {
             let read = Annot::from_dict(objects, &copy, id, rules, &mut bounds.budget())
@@ -1101,6 +1226,7 @@ fn setters_read_back(
                 normal_caption: as_written(&chars.normal_caption),
                 rollover_caption: as_written(&chars.rollover_caption),
                 down_caption: as_written(&chars.down_caption),
+                icon,
                 ..chars.clone()
             };
             assert_eq!(widget.appearance_chars.as_ref(), Some(&expected));
