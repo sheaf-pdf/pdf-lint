@@ -6,7 +6,7 @@ use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId, Unreadable, Why, chain, dict};
 
-use crate::{Error, Fault, Signatures, SubFilter};
+use crate::{Error, Fault, Lock, SeedValue, Signatures, SubFilter};
 
 /// Panics unless `words` are one line for a person: no control or format
 /// character, and no space but U+0020.
@@ -51,6 +51,23 @@ fn debug_output_is_bounded_and_escaped() {
         Object::from(dict! {
             "T" => Object::text(&long),
             "FT" => Object::name("Sig"),
+            "Lock" => dict! {
+                "Action" => Object::name("Include"),
+                "Fields" => vec![Object::text(&long)],
+            },
+            "SV" => dict! {
+                "Filter" => Object::name(&long),
+                "Reasons" => vec![Object::text(&long)],
+                "AppearanceFilter" => Object::text(&long),
+                "TimeStamp" => dict! { "URL" => Object::text(&long) },
+                "Cert" => dict! {
+                    "Subject" => vec![Object::text(&long)],
+                    "URL" => Object::text(&long),
+                    "URLType" => Object::name(&long),
+                    "SignaturePolicyOID" => Object::text(&long),
+                    "SignaturePolicyHashValue" => Object::text(&long),
+                },
+            },
             "V" => dict! { "SubFilter" => Object::name(&long), "Reason" => Object::text(&long) },
         }),
     )]);
@@ -72,8 +89,17 @@ fn debug_output_is_bounded_and_escaped() {
     let claims = signature
         .claims(&objects, Rules::Iso, budget, &mut ())
         .unwrap();
-    assert_eq!(claims.reason, Some(long));
+    assert_eq!(claims.reason.as_deref(), Some(&*long));
+    let field = &form.as_ref().unwrap().fields()[0];
+    let seed = SeedValue::read(&objects, field, Rules::Iso, budget, &mut ());
+    let seed = seed.unwrap().unwrap();
+    assert_eq!(seed.appearance.as_ref(), Some(&long));
+    let lock = Lock::read(&objects, field, Rules::Iso, budget, &mut ()).unwrap();
+    assert!(matches!(lock.as_ref().unwrap().lock, Lock::Include(_)));
     for debug in [
+        format!("{:?}", seed.cert),
+        format!("{:?}", seed.time_stamp),
+        format!("{lock:?}"),
         format!("{signatures:?}"),
         format!("{signature:?}"),
         format!("{:?}", SubFilter::Other(&[b'x'; 500])),
@@ -81,6 +107,12 @@ fn debug_output_is_bounded_and_escaped() {
     ] {
         one_line(&debug);
         assert!(!debug.contains(&"x".repeat(65)), "{debug}");
-        assert!(debug.len() < 400, "{debug}");
+        assert!(debug.len() < 500, "{debug}");
     }
+    let debug = format!("{seed:?}");
+    one_line(&debug);
+    assert!(
+        !debug.contains(&"x".repeat(65)) && debug.len() < 1_200,
+        "{debug}"
+    );
 }

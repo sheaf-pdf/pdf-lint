@@ -23,6 +23,9 @@
 //!   likewise what usage rights grant ([`Signature::rights_in`]). A later
 //!   update can change any of them and leave the signed bytes as they were,
 //!   so without that revision a signature permits nothing.
+//! - What a signature field asks of a signature made in it, whether it's
+//!   signed or not: its seed values ([`SeedValue`]) and its `/Lock`
+//!   ([`Lock::read`]). Nothing here holds a signer to them.
 //! - **What a signer wrote is a claim** ([`Signature::claims`]): a name, a
 //!   reason, a date, none of them checked.
 //! - Objects are read under ISO 32000-2's rules or as PDFium reads them
@@ -99,6 +102,7 @@ mod lock;
 mod permits;
 mod read;
 mod rights;
+mod seed;
 mod signature;
 mod signatures;
 #[cfg(test)]
@@ -109,6 +113,9 @@ pub use fault::Fault;
 pub use lock::{FieldLock, Lock, Names};
 pub use permits::{Access, Permits, Unproven};
 pub use rights::{Rights, UsageRights};
+pub use seed::{
+    CertFlags, CertSeed, LockDocument, PolicySeed, SeedFlags, SeedKind, SeedValue, TimeStampSeed,
+};
 pub use signature::{Claims, Signature, SignatureKind, SubFilter};
 pub use signatures::Signatures;
 

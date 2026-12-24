@@ -11,15 +11,18 @@
 //!    fields' order, and one that doesn't read is told; none is missing where
 //!    one was found; and one held by no field certifies.
 //! 3. Given the revision it's in, a signature with a range and a value is
-//!    found there; one that permits nothing for want of proof permits none
-//!    of it; and a lock answers for a name as each it lists would.
-//! 4. No `Debug` runs past what a bounded one prints, and a claim is no more
+//!    found there, but for the usage rights', which is apart from them; one
+//!    that permits nothing for want of proof permits none of it; and a lock
+//!    answers for a name as each it lists would.
+//! 4. What each field asks of a signature is the same whatever the sink, in
+//!    the memory charged for it, and is of signature fields alone.
+//! 5. No `Debug` runs past what a bounded one prints, and a claim is no more
 //!    than the budget's memory.
 
 use std::collections::BTreeMap;
 
 use pdf_forms::pdf_objects;
-use pdf_forms::{FieldType, Form};
+use pdf_forms::{Field, FieldType, Form};
 use pdf_objects::access;
 use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget};
@@ -27,7 +30,7 @@ use pdf_objects::parse::{Limits, Parser};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value};
 
-use crate::{Access, Error, Fault, Lock, Permits, Signature, Signatures, Unproven};
+use crate::{Access, Error, Fault, Lock, Permits, SeedValue, Signature, Signatures, Unproven};
 
 /// What each call of the body may spend.
 const ROOM: Bounds = Bounds::DEFAULT
@@ -48,9 +51,14 @@ pub const SEEDS: &[&[u8]] = &[
     // What's permitted by a reference and by fields' `/Lock`s: names in and
     // out of order, one under another, and a `/P` of no meaning.
     b"<< /AcroForm << /Fields [1 0 R 2 0 R] >> >>\xff<< /T (a) /FT /Sig /V 3 0 R /Lock << /Type /SigFieldLock /Action /Include /Fields [(b) (a.b) (a) (a-b)] /P 3 >> >>\xff<< /T (b) /FT /Sig /V 3 0 R /Lock 4 0 R >>\xff<< /Type /Sig /ByteRange [0 1 2 3] /Contents <30> /Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /Exclude /Fields [(b) (a.b)] >> >> << /TransformMethod /DocMDP /TransformParams << /P 3 >> >>] >>\xff<< /Action /All /P 9 >>",
+    // What a field asks of a signature: every entry, then some of them
+    // damaged, null or of another type.
+    b"<< /AcroForm << /Fields [1 0 R 2 0 R 4 0 R] >> >>\xff<< /T (a) /FT /Sig /Lock 3 0 R /SV << /Type /SV /Ff 511 /Filter /Adobe.PPKLite /SubFilter [/ETSI.CAdES.detached] /DigestMethod [/SHA256] /V 3 /Reasons [(I approve)] /MDP << /P 2 >> /TimeStamp << /URL (http://example.com) /Ff 1 >> /LegalAttestation [(None)] /AddRevInfo true /LockDocument /auto /AppearanceFilter (Plain) /Cert << /Ff 127 /Subject [<30>] /Issuer [<30>] /OID [(2.16.840)] /SubjectDN [<< /CN (Ada) >>] /KeyUsage [(1X0)] /URL (http://example.com) /URLType /Browser /SignaturePolicyOID (1.2) /SignaturePolicyHashValue <00> /SignaturePolicyHashAlgorithm /SHA256 /SignaturePolicyCommitmentType [()] >> >> >>\xff<< /T (b) /FT /Sig /SV << /Ff (x) /SubFilter [7 null] /Reasons 7 /MDP << /P 4 >> /Cert << /SubjectDN [<< /CN 7 >>] >> /LockDocument true >> >>\xff<< /Action /Exclude /Fields [(b)] /P 2 >>\xff<< /T (c) /FT /Sig /SV 5 0 R /Lock 5 0 R >>\xff<< /Broken",
     // A flag with nothing to show for it; a certification no field holds.
     b"<< /AcroForm << /Fields [] /SigFlags 1 >> >>",
     b"<< /Perms << /DocMDP 1 0 R >> /AcroForm 2 0 R >>\xff<< /SubFilter /adbe.x509.rsa_sha1 /Reference 3 0 R >>\xff3 0 R\xff2 0 R",
+    // Usage rights that a certification's reference is in.
+    b"<< /Perms << /UR3 1 0 R >> >>\xff<< /ByteRange [0 1 2 3] /Contents <30> /Reference [<< /TransformMethod /DocMDP >>] >>",
 ];
 
 /// Reads the signatures of a catalog and objects split on `0xFF`, and checks
@@ -147,6 +155,9 @@ fn read<'o, R: Resolve<'o> + Copy>(objects: R, catalog: &'o Dict) {
             }
         };
         listed(&signatures, form.as_ref(), &told);
+        for field in form.iter().flat_map(|form| form.fields()).take(8) {
+            asked(objects, field, rules);
+        }
         for signature in signatures.signed().iter().chain(signatures.usage_rights()) {
             assert!(format!("{signature:?}").len() < 1 << 10);
             claims(objects, signature, rules);
@@ -228,9 +239,11 @@ fn permits<'o, R: Resolve<'o> + Copy>(
     let quiet = signature.permits_in(objects, signatures, rules, &mut ROOM.budget(), &mut ());
     assert_eq!(read, quiet);
     if let Ok(read) = read {
-        let at_a_field = signature.field().is_some();
+        // Usage rights are apart from the signatures looked through, even
+        // where they say they certify.
+        let rights = (signatures.usage_rights()).is_some_and(|own| std::ptr::eq(own, signature));
         let found = !matches!(read.why_nothing, Some(Unproven::NotInRevision));
-        assert!(found || !at_a_field && !signature.certifies());
+        assert!(found || rights);
         assert_eq!(
             signature.dict().is_none(),
             read.why_nothing == Some(Unproven::Unreadable)
@@ -248,6 +261,35 @@ fn permits<'o, R: Resolve<'o> + Copy>(
     assert_eq!(rights, quiet);
     if let Ok(rights) = rights {
         assert!(rights.why_none.is_none() || rights.granted.is_empty());
+    }
+}
+
+/// What a field asks of a signature made in it.
+fn asked<'o, R: Resolve<'o> + Copy>(objects: R, field: &Field<'o>, rules: Rules) {
+    let told: &mut Vec<(Place, Fault)> = &mut Vec::new();
+    let is_one = field.field_type() == Some(FieldType::Signature);
+
+    let mut budget = ROOM.budget();
+    let seed = SeedValue::read(objects, field, rules, &mut budget, told);
+    let quiet = SeedValue::read(objects, field, rules, &mut ROOM.budget(), &mut ());
+    assert_eq!(seed, quiet);
+    if let Ok(Some(seed)) = seed {
+        assert!(is_one && field.dict().has("SV"));
+        assert!(format!("{seed:?}").len() < 1 << 12);
+        let texts = [&seed.reasons, &seed.legal_attestations];
+        let kept: usize = (texts.into_iter().flatten().flatten())
+            .map(|text| size_of::<String>() + text.len())
+            .sum();
+        assert!(kept <= budget.memory_used());
+        // Nothing left out in silence.
+        assert!(!seed.unread || !told.is_empty());
+    }
+
+    let lock = Lock::read(objects, field, rules, &mut ROOM.budget(), told);
+    let quiet = Lock::read(objects, field, rules, &mut ROOM.budget(), &mut ());
+    assert_eq!(lock, quiet);
+    if let Ok(Some(_)) = lock {
+        assert!(is_one && field.dict().has("Lock"));
     }
 }
 

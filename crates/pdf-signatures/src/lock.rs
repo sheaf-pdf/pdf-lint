@@ -4,8 +4,10 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use pdf_forms::{Field, FieldType};
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::WORK_BYTES;
+use pdf_objects::limits::{Budget, WORK_BYTES};
+use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, ObjectId, Resolve};
 
 use crate::error::Error;
@@ -26,6 +28,48 @@ pub enum Lock {
 }
 
 impl Lock {
+    /// What signing the signature field `field` locks: its own `/Lock`,
+    /// whether it's signed or not. None where it has none, and for a field of
+    /// another type. One that's there and doesn't read locks every field and
+    /// permits nothing.
+    ///
+    /// **It's what the revision `objects` is of says.** What a signature that
+    /// was made locks is in the revision it signed: see
+    /// [`Signature::permits_in`](crate::Signature::permits_in).
+    ///
+    /// PDFium reads no `/Lock`, so `rules` say how the names are decoded, as
+    /// the form's are, and the entries are read as ISO 32000-2 has them by
+    /// either.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Budget`] where the names are past what's left of the budget,
+    /// and [`Error::Unreadable`] where an object doesn't read for a reason
+    /// that's the caller's.
+    pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        objects: R,
+        field: &Field<'o>,
+        rules: Rules,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<FieldLock>, Error> {
+        if field.field_type() != Some(FieldType::Signature) {
+            return Ok(None);
+        }
+        let mut reader = Reader::new(objects, rules, budget, sink);
+        reader.open(field.dict())?;
+        reader.by_iso(
+            |reader| match reader.dict(field.dict(), field.id(), "Lock")? {
+                Found::Absent => Ok(None),
+                Found::Unread => Ok(Some(FieldLock {
+                    lock: Self::All,
+                    access: Some(Access::Nothing),
+                })),
+                Found::Read((dict, at)) => reader.field_lock(dict, at).map(Some),
+            },
+        )
+    }
+
     /// Whether it locks the field named `name`, or a node of the field tree
     /// so named. A name it includes locks the nodes over and under it too, as
     /// changing either changes it; one it excludes frees itself and the nodes

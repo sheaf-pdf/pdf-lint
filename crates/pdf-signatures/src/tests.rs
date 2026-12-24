@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use pdf_fixtures::fixture::{self, Body};
 use pdf_fixtures::signed::{Slot, detached_cms, reference, signed, signed_update, updated};
-use pdf_forms::{Form, FormPage};
+use pdf_forms::{Field, Form, FormPage};
 use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
@@ -15,6 +15,7 @@ use pdf_structure::read::{Options, Reading};
 use crate::{Error, Fault, Signature, SignatureKind, Signatures, SubFilter};
 
 mod permits;
+mod seed;
 
 const RULES: [Rules; 2] = [Rules::Iso, Rules::Pdfium];
 
