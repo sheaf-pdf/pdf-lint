@@ -1463,6 +1463,8 @@ fn field_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     id: Option<ObjectId>,
     key: &'static str,
 ) -> Result<Option<FieldValue<'o>>, Error> {
+    // The object's own number, where a reference reached it.
+    let own = || raw.as_reference().and(id);
     Ok(Some(match object.value() {
         Value::String(Str::Bytes(bytes), _) => FieldValue::Text(reader.decoded(bytes)?),
         Value::String(Str::Encrypted(_), _) => return Err(locked_string(id, key)),
@@ -1487,10 +1489,8 @@ fn field_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             }
             FieldValue::Items(texts)
         }
-        Value::Dict(dict) => FieldValue::Dict(dict),
-        Value::Stream(_) => {
-            FieldValue::Stream(raw.as_reference().is_some().then_some(id).flatten())
-        }
+        Value::Dict(dict) => FieldValue::Dict(dict, own()),
+        Value::Stream(_) => FieldValue::Stream(own()),
         _ => {
             reader.say(id, object.at(), Fault::WrongType { key });
             return Ok(None);
