@@ -1241,6 +1241,138 @@ fn a_flattening_is_isolated_from_the_pages_content() {
     }
 }
 
+/// An invisible text layer is in the page's own space whatever the `q`s and
+/// `Q`s of its content leave set, the content's own streams as they were:
+/// added, and put in another's place.
+#[test]
+fn a_text_layer_is_isolated_from_the_pages_content() {
+    use pdfs::gfx::{InvisibleTextOpts, Kind, PlacedLine, PlacedWord, Rect, StripOpts};
+
+    let page = ObjectId::new(3, 0);
+    let word = |text| PlacedWord::new(text, Rect::new(72.0, 100.0, 132.0, 118.0));
+    let opts = InvisibleTextOpts::new();
+    let shown = |file: &[u8]| {
+        let pdf = pdfs::from_bytes(file).unwrap();
+        let pages = pdf.pages().unwrap();
+        let mut shown = Vec::new();
+        let interpreted = pages
+            .get(0)
+            .unwrap()
+            .interpret(Default::default(), |event| {
+                if let Kind::Text(text) = &event.kind {
+                    shown.extend(text.glyphs().map(|glyph| glyph.quad));
+                }
+                ControlFlow::Continue(())
+            });
+        interpreted.unwrap();
+        shown
+    };
+    let mut plain = None;
+    for streams in [
+        &[][..],
+        &[&b"0 g"[..]],
+        &[b"Q 2 0 0 2 0 0 cm"],
+        &[b"q 2 0 0 2 0 0 cm q"],
+        &[b"q Q Q", b"Q 2 0 0 2 0 0 cm", b"q"],
+    ] {
+        let ids: Vec<Object> = (0..streams.len() as u32).map(|i| r(20 + i)).collect();
+        let mut held = dict! {};
+        if !ids.is_empty() {
+            held.set("Contents", ids.clone());
+        }
+        let mut objects = objects_of(&[held], dict! {}, &[]);
+        for (i, stream) in streams.iter().enumerate() {
+            objects.push((20 + i as u32, Body::stream(dict! {}, stream)));
+        }
+        let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+        let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        let mut doc = pdf.edit().unwrap();
+        let added = doc.add_invisible_text(page, &[word("layer")], &opts);
+        assert_eq!(added.unwrap().placed_words, 1);
+        if !ids.is_empty() {
+            let contents = doc.structure().get_dict(page).unwrap().get(b"Contents");
+            let contents = contents.and_then(Object::as_array).unwrap();
+            let kept = contents[1..=ids.len()].iter().zip(&ids);
+            assert!((kept.clone()).all(|(kept, id)| kept.as_reference() == id.as_reference()));
+        }
+        let added = doc.to_bytes().unwrap();
+        let layer = shown(&added);
+        assert_eq!(layer.len(), 5, "{streams:?}");
+        assert_eq!(&layer, plain.get_or_insert(layer.clone()), "{streams:?}");
+
+        let pdf = pdfs::from_bytes(&added[..]).unwrap();
+        let mut doc = pdf.edit().unwrap();
+        let line = PlacedLine::new(vec![word("layer")]);
+        let replaced = doc.replace_invisible_text(page, &[line], &StripOpts::default(), &opts);
+        assert!(replaced.unwrap().stripped.changed);
+        assert_eq!(Some(shown(&doc.to_bytes().unwrap())), plain, "{streams:?}");
+    }
+}
+
+/// The text layer's builders over a document alone read a content stream it
+/// holds only by its place in its file through the streams they're given, as
+/// an edited document does; with none given they're refused, nothing
+/// changed.
+#[test]
+fn a_text_layers_builders_take_the_files_streams() {
+    use pdfs::gfx::{InvisibleTextOpts, PlacedLine, PlacedWord, Rect, StripOpts};
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_objects::{Streams, Why};
+
+    let page = ObjectId::new(3, 0);
+    let held = dict! { "Contents" => r(20) };
+    let mut objects = objects_of(&[held], dict! {}, &[]);
+    let content = b"BT 3 Tr /F 9 Tf (old) Tj ET Q 0 g";
+    objects.push((20, Body::stream(dict! {}, content)));
+    let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let words = [PlacedWord::new("new", Rect::new(72.0, 100.0, 132.0, 118.0))];
+    let lines = [PlacedLine::new(words.to_vec())];
+    let (emit, strip) = (InvisibleTextOpts::new(), StripOpts::default());
+    let deflate = Deflate::DEFAULT;
+    type Built<'b> =
+        &'b dyn Fn(&mut pdfs::pdf_structure::Document, Option<&dyn Streams>) -> Result<(), Error>;
+    let builders: [Built<'_>; 4] = [
+        &|doc, streams| {
+            let budget = &mut Budget::default();
+            pdfs::build::add_invisible_text(doc, streams, page, &words, &emit, deflate, budget)
+                .map(|_| ())
+        },
+        &|doc, streams| {
+            let budget = &mut Budget::default();
+            pdfs::build::add_invisible_text_lines(
+                doc, streams, page, &lines, &emit, deflate, budget,
+            )
+            .map(|_| ())
+        },
+        &|doc, streams| {
+            let budget = &mut Budget::default();
+            pdfs::build::strip_invisible_text(doc, streams, page, &strip, deflate, budget)
+                .map(|_| ())
+        },
+        &|doc, streams| {
+            let budget = &mut Budget::default();
+            pdfs::build::replace_invisible_text(
+                doc, streams, page, &lines, &strip, &emit, deflate, budget,
+            )
+            .map(|_| ())
+        },
+    ];
+    for (which, build) in builders.iter().enumerate() {
+        let mut doc = pdf.edit().unwrap().into_structure();
+        let held = doc.clone();
+        let refused = build(&mut doc, None).unwrap_err();
+        assert_eq!(
+            refused.unreadable().map(|u| (u.id, u.why)),
+            Some((ObjectId::new(20, 0), Why::Detached)),
+            "{which}: {refused:?}"
+        );
+        assert!(doc == held, "{which}: nothing changed");
+        build(&mut doc, Some(pdf.reading() as &dyn Streams)).unwrap();
+        assert!(doc != held, "{which}");
+    }
+}
+
 /// A flattening that draws counts its page's content within the file's
 /// bounds, and by what the document holds: past them, or of a stream whose
 /// data a document alone doesn't hold, it's refused with nothing changed.
@@ -1842,6 +1974,7 @@ fn an_edit_fails_on_a_page_or_a_catalog_that_doesnt_read_for_the_callers_reason(
                 .map(|_| page),
                 (pdfs::build::strip_invisible_text(
                     &mut doc,
+                    None,
                     page,
                     &StripOpts::default(),
                     Deflate::DEFAULT,
@@ -1850,10 +1983,12 @@ fn an_edit_fails_on_a_page_or_a_catalog_that_doesnt_read_for_the_callers_reason(
                 .map(|_| page),
                 (pdfs::build::add_invisible_text_lines(
                     &mut doc,
+                    None,
                     page,
                     &[],
                     &InvisibleTextOpts::new(),
                     Deflate::DEFAULT,
+                    budget,
                 ))
                 .map(|_| page),
             ];

@@ -21,7 +21,8 @@ use pdf_filters::Prediction;
 use pdf_fonts::{Fonts, GlyphlessFont, Std14};
 use pdf_forms::default_resources;
 use pdf_gfx::{
-    InvisibleTextOpts, PageGeom, PlacedLine, PlacedWord, Rect, Rotation, StripOpts, StrippedStreams,
+    InvisibleTextOpts, PageGeom, PlacedLine, PlacedWord, Rect, Rotation, STATES, StripOpts,
+    StrippedStreams,
 };
 use pdf_objects::access;
 use pdf_objects::limits::Budget;
@@ -755,10 +756,14 @@ pub struct ReplaceSummary {
 /// Appends an invisible `3 Tr` text layer for flat `words` (grouped into lines
 /// in the page's visible reading frame) onto `page_id` in `doc`.
 ///
-/// Isolates any existing `/Contents` streams inside `q ... Q` without
-/// decompressing untouched base streams (preserving copy-on-write and
-/// incremental updates) and binds the [`GlyphlessFont`] (and optional `BDC`
-/// property list) into the page's own `/Resources`.
+/// The page's `/Contents` streams stay as they are (preserving copy-on-write
+/// and incremental updates), with as many `q`s before them and `Q`s after as
+/// put the layer in the page's own space, whatever they leave set or
+/// unbalanced ([`Balance::isolation`]). So they're read once, within
+/// `budget`: from `doc`, and from `streams` where `doc` holds a stream only by
+/// its place in the file it was read from (as [`flatten_page`] takes them).
+/// The [`GlyphlessFont`] (and optional `BDC` property list) is bound into the
+/// page's own `/Resources`.
 ///
 /// # Errors
 ///
@@ -766,15 +771,20 @@ pub struct ReplaceSummary {
 /// to a page dictionary, [`Error::Semantics`] if walking `/Parent` inheritance
 /// fails, [`Error::Unreadable`] if the page, `/Resources` or `/Contents`
 /// cannot be read for a caller-level reason, or [`Error::Write`] if stream
-/// deflation fails.
+/// deflation fails. And where the page has content, [`Error::Content`],
+/// [`Error::Budget`] and [`Error::Gfx`] as [`flatten_page`] has them of it: a
+/// stream whose data `doc` doesn't hold, with no `streams` given, among them.
 pub fn add_invisible_text(
     doc: &mut Document,
+    streams: Option<&dyn Streams>,
     page_id: ObjectId,
     words: &[PlacedWord],
     opts: &InvisibleTextOpts,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<AddedInvisibleText, Error> {
-    add_invisible_text_in(doc, &mut HashMap::new(), page_id, words, opts, deflate)
+    let written = &mut HashMap::new();
+    add_invisible_text_in(doc, streams, written, page_id, words, opts, deflate, budget)
 }
 
 /// Appends an invisible `3 Tr` text layer for pre-grouped `lines` onto
@@ -785,21 +795,27 @@ pub fn add_invisible_text(
 /// Same error conditions as [`add_invisible_text`].
 pub fn add_invisible_text_lines(
     doc: &mut Document,
+    streams: Option<&dyn Streams>,
     page_id: ObjectId,
     lines: &[PlacedLine],
     opts: &InvisibleTextOpts,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<AddedInvisibleText, Error> {
-    add_invisible_text_lines_in(doc, &mut HashMap::new(), page_id, lines, opts, deflate)
+    let written = &mut HashMap::new();
+    add_invisible_text_lines_in(doc, streams, written, page_id, lines, opts, deflate, budget)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_invisible_text_in(
     doc: &mut Document,
+    streams: Option<&dyn Streams>,
     written: &mut HashMap<Res, ObjectId>,
     page_id: ObjectId,
     words: &[PlacedWord],
     opts: &InvisibleTextOpts,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<AddedInvisibleText, Error> {
     let rules = doc.rules();
     let lines = {
@@ -808,19 +824,24 @@ pub(crate) fn add_invisible_text_in(
         let geom = page_geom_of(doc, page_dict, rules)?;
         pdf_gfx::group_words_into_lines(words, &geom, opts.space)
     };
-    add_invisible_text_lines_in(doc, written, page_id, &lines, opts, deflate)
+    add_invisible_text_lines_in(
+        doc, streams, written, page_id, &lines, opts, deflate, budget,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_invisible_text_lines_in(
     doc: &mut Document,
+    streams: Option<&dyn Streams>,
     written: &mut HashMap<Res, ObjectId>,
     page_id: ObjectId,
     lines: &[PlacedLine],
     opts: &InvisibleTextOpts,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<AddedInvisibleText, Error> {
     let rules = doc.rules();
-    let (page, mut page_obj, mut resources, existing_contents, layer) = {
+    let (page, mut page_obj, mut resources, existing_contents, isolation, layer) = {
         let (page, page_dict) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
         let page_dict = &page_dict;
         let geom = page_geom_of(doc, page_dict, rules)?;
@@ -834,7 +855,25 @@ pub(crate) fn add_invisible_text_lines_in(
         let resources = Object::from(store::copied(&*doc, res_written)?.into_dict());
         let existing_contents = contents_as_written(&*doc, page_dict.get(b"Contents"))?;
         let page_obj = doc.lookup(page)?.cloned().ok_or(Error::NoPageTree)?;
-        (page, page_obj, resources, existing_contents, layer)
+        let content = match page_dict.get(b"Contents") {
+            Some(contents) if !existing_contents.is_empty() => {
+                let view = DocView {
+                    doc: &*doc,
+                    streams,
+                };
+                balance_of(view, contents, res_written, rules, budget)?
+            }
+            _ => Balance::default(),
+        };
+        let isolation = content.isolation(STATES);
+        (
+            page,
+            page_obj,
+            resources,
+            existing_contents,
+            isolation,
+            layer,
+        )
     };
 
     let summary = AddedInvisibleText {
@@ -850,9 +889,9 @@ pub(crate) fn add_invisible_text_lines_in(
         if existing_contents.is_empty() {
             Object::from(add_stream(layer.content))
         } else {
-            let push = add_stream(b"q\n".to_vec());
-            let mut pop = Vec::with_capacity(layer.content.len() + 3);
-            pop.extend_from_slice(b"\nQ\n");
+            let push = add_stream(b"q\n".repeat(isolation.saves));
+            let mut pop = b"\n".to_vec();
+            pop.extend(b"Q\n".repeat(isolation.restores));
             pop.extend_from_slice(&layer.content);
             let pop = add_stream(pop);
             let mut array = Vec::with_capacity(existing_contents.len() + 2);
@@ -869,35 +908,6 @@ pub(crate) fn add_invisible_text_lines_in(
     store.put(page, page_obj);
     store.finish(written)?;
     Ok(summary)
-}
-
-/// Strips matching invisible text or marked-content layers from `page_id` in
-/// `doc` according to `opts` ([`pdf_gfx::strip_invisible_text`]).
-///
-/// When stripping a marked-content tag succeeds via surgical splicing, any
-/// untouched streams in the page's `/Contents` array keep their original
-/// indirect references unchanged.
-///
-/// # Errors
-///
-/// With nothing changed: [`Error::NoPageTree`] if `page_id` does not resolve
-/// to a page dictionary, [`Error::Semantics`] if walking `/Parent` fails,
-/// [`Error::Content`] if joining `/Contents` exceeds `budget`'s `stream_bytes`
-/// or fails to decode for a caller reason, [`Error::Budget`] if it exceeds
-/// what's left of `budget`'s memory, where that's no more, [`Error::Gfx`] if
-/// stripping fails or exhausts `budget`, or the content has a stream whose data
-/// doesn't decode, or an element whose object a filter hides
-/// ([`pdf_gfx::Error::PageStream`]), [`Error::Unreadable`] for caller-level read
-/// failures, the page's own among them, or [`Error::Write`] if stream deflation
-/// fails.
-pub fn strip_invisible_text(
-    doc: &mut Document,
-    page_id: ObjectId,
-    opts: &StripOpts,
-    deflate: Deflate,
-    budget: &mut Budget,
-) -> Result<StripSummary, Error> {
-    strip_invisible_text_with_streams(doc, None, page_id, opts, deflate, budget)
 }
 
 /// View over `doc` that decodes streams held in memory (`Data::Bytes`) from
@@ -948,7 +958,30 @@ impl Streams for DocView<'_, '_> {
     }
 }
 
-pub(crate) fn strip_invisible_text_with_streams(
+/// Strips matching invisible text or marked-content layers from `page_id` in
+/// `doc` according to `opts` ([`pdf_gfx::strip_invisible_text`]).
+///
+/// When stripping a marked-content tag succeeds via surgical splicing, any
+/// untouched streams in the page's `/Contents` array keep their original
+/// indirect references unchanged.
+///
+/// The content is read from `doc`, and from `streams` where `doc` holds a
+/// stream only by its place in the file it was read from, as [`flatten_page`]
+/// takes them.
+///
+/// # Errors
+///
+/// With nothing changed: [`Error::NoPageTree`] if `page_id` does not resolve
+/// to a page dictionary, [`Error::Semantics`] if walking `/Parent` fails,
+/// [`Error::Content`] if joining `/Contents` exceeds `budget`'s `stream_bytes`
+/// or fails to decode for a caller reason, [`Error::Budget`] if it exceeds
+/// what's left of `budget`'s memory, where that's no more, [`Error::Gfx`] if
+/// stripping fails or exhausts `budget`, or the content has a stream whose data
+/// doesn't decode, or an element whose object a filter hides
+/// ([`pdf_gfx::Error::PageStream`]), [`Error::Unreadable`] for caller-level read
+/// failures, the page's own among them, or [`Error::Write`] if stream deflation
+/// fails.
+pub fn strip_invisible_text(
     doc: &mut Document,
     streams: Option<&dyn Streams>,
     page_id: ObjectId,
@@ -1084,8 +1117,10 @@ pub(crate) fn strip_invisible_text_with_streams(
 /// # Errors
 ///
 /// As [`strip_invisible_text`] or [`add_invisible_text_lines`] fails.
+#[allow(clippy::too_many_arguments)]
 pub fn replace_invisible_text(
     doc: &mut Document,
+    streams: Option<&dyn Streams>,
     page_id: ObjectId,
     lines: &[PlacedLine],
     strip_opts: &StripOpts,
@@ -1095,7 +1130,7 @@ pub fn replace_invisible_text(
 ) -> Result<ReplaceSummary, Error> {
     replace_invisible_text_in(
         doc,
-        None,
+        streams,
         &mut HashMap::new(),
         page_id,
         lines,
@@ -1118,9 +1153,10 @@ pub(crate) fn replace_invisible_text_in(
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<ReplaceSummary, Error> {
-    let stripped =
-        strip_invisible_text_with_streams(doc, streams, page_id, strip_opts, deflate, budget)?;
-    let added = add_invisible_text_lines_in(doc, written, page_id, lines, emit_opts, deflate)?;
+    let stripped = strip_invisible_text(doc, streams, page_id, strip_opts, deflate, budget)?;
+    let added = add_invisible_text_lines_in(
+        doc, streams, written, page_id, lines, emit_opts, deflate, budget,
+    )?;
     Ok(ReplaceSummary {
         stripped,
         placed_words: added.placed_words,
