@@ -10,6 +10,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::read::{DictAt, Found, Reader};
+use crate::shape::{Gap, contents_at, twice};
 
 /// How many bytes of a file's text a `Debug` prints.
 pub(crate) const SHOWN: usize = 64;
@@ -45,8 +46,13 @@ pub(crate) struct SigDict<'o> {
     sub_filter: Option<SubFilter<'o>>,
     /// `/ByteRange`, where it's an array of integers written in place.
     pub(crate) range: Option<&'o [Object]>,
+    /// It has `/ByteRange` more than once.
+    pub(crate) range_twice: bool,
     /// `/Contents`.
     pub(crate) contents: Option<&'o [u8]>,
+    /// Where `/Contents` starts and ends in the file, or what its gap is for
+    /// want of a place.
+    pub(crate) contents_at: Result<(u64, u64), Gap>,
     /// It has a reference dictionary whose transform method is DocMDP.
     pub(crate) doc_mdp: bool,
 }
@@ -336,7 +342,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             kind,
             sub_filter: sub_filter.map(SubFilter::from_name),
             range,
+            range_twice: twice(dict, "ByteRange"),
             contents,
+            contents_at: contents_at(dict, contents.is_some()),
             doc_mdp,
         })
     }

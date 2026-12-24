@@ -1,6 +1,6 @@
 # pdf-signatures
 
-PDF digital signatures (ISO 32000-2, §12.8): which signatures a file has, what each one's dictionary says, and what it permits after it, read under ISO 32000-2's rules or as PDFium reads the same objects.
+PDF digital signatures (ISO 32000-2, §12.8): which signatures a file has, what each one's dictionary says, what it permits after it, and how much of the file it's over, read under ISO 32000-2's rules or as PDFium reads the same objects.
 
 **Nothing here says a signature is valid, or whom to trust.** A signature dictionary is words in a file anyone can write: this crate reads them, and names what it reads as what the file says. Whether the signed bytes still match, whose certificate signed them, and whether you trust it are questions the crate doesn't answer yet.
 
@@ -16,6 +16,12 @@ It works over borrowed `pdf-objects` values and any `pdf_objects::Resolve` provi
 - **Says what a signature permits after it (`Signature::permits_in`):** the document's access by its DocMDP reference (`Access`: nothing, filling in, annotations too; ISO 32000-2, Table 257), and the fields its FieldMDP references and its field's `/Lock` lock (`Lock`, whose names are looked up and not held to each). The strictest of all that apply holds.
   - **It's read from the revision that was signed.** An update can write a signature's dictionary again with its `/ByteRange` and `/Contents` and looser permissions, replace the object its field's `/Lock` names, or hang it on another field, and the signed bytes still match. So the caller gives that revision's own signatures, and the signature is found among them by its `/ByteRange` and `/Contents`, never by a number.
   - **Without that revision it permits nothing** (`Permits::nothing`, `Unproven`), as it does where it doesn't read or its terms don't. The caller says which revision that is, and has the signed bytes checked: the crate does neither.
+- **Says how much of the file a signature is over (`Signature::shape`, `Shape`):** two answers, each its own.
+  - **What its `/ByteRange` leaves out (`Gap`):** `/Contents`, its delimiters among it, and not a byte more (ISO 32000-2, §12.8.3.3.1), by where the parser found the value; or something else, and how (`GapFault`). A `/Contents` in an object stream, by reference, or written twice is never an exact gap.
+  - **Where it ends (`End`):** with the file; with one of its revisions, the line end after the `%%EOF` taken or left; at an `%%EOF` that ends no revision the reader found, which is never taken for one that does; elsewhere; or past the file's end.
+  - **`Shape::covers` answers only where the gap is exact and the end is the file's or a revision's.** A range can end with a revision and leave out anything before.
+  - Where bytes come before the file's header, some files count their offsets from the header and some from the first byte. The answer says which it holds by (`Origin`), and `Signature::shape_at` asks of one.
+  - The caller gives the file's bytes by range (`SignedFile`, which `[u8]` is) and where its header is and its revisions end (`Layout`). At most nine bytes are read. **Whether the bytes a range covers were changed since is another question,** and a range's shape is no answer to it.
 - **Says what usage rights grant (`Signature::rights_in`, `Rights`)**, read from the revision they signed in the same way (ISO 32000-2, §12.8.2.3; deprecated in PDF 2.0).
 - **Says what a signature field asks of a signature made in it, signed or not:** its seed values (`SeedValue`, all of ISO 32000-2's Tables 237 and 238, with which are required) and what signing it would lock (`Lock::read`, `FieldLock`). `SeedValue::unread` says where something was there that doesn't read. Nothing here holds a signer to them.
 - **Gives what the signer wrote, as a claim (`Signature::claims`):** `/Name`, `/Reason`, `/Location`, `/ContactInfo` and `/M`. Nothing checks them: who signed is what the signer's certificate says, once it's checked.

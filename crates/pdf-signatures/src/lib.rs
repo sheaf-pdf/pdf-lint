@@ -1,5 +1,6 @@
 //! PDF digital signatures (ISO 32000-2, 12.8): which signatures a file has,
-//! what each one's dictionary says, and what it permits after it.
+//! what each one's dictionary says, what it permits after it, and how much of
+//! the file it's over.
 //!
 //! **Nothing here says a signature is valid, or whom to trust.** A signature
 //! dictionary is words in a file anyone can write. This crate reads them, and
@@ -23,6 +24,13 @@
 //!   likewise what usage rights grant ([`Signature::rights_in`]). A later
 //!   update can change any of them and leave the signed bytes as they were,
 //!   so without that revision a signature permits nothing.
+//! - **What a signature is over** ([`Signature::shape`]): whether its
+//!   `/ByteRange` leaves out its own `/Contents` and nothing else ([`Gap`]),
+//!   and whether it ends with the file, with one of its revisions, or
+//!   elsewhere ([`End`]). Only both make a range that covers one of them
+//!   ([`Shape::covers`]). The caller gives the bytes ([`SignedFile`]) and
+//!   where the revisions end ([`Layout`]). It says nothing of whether those
+//!   bytes were changed since.
 //! - What a signature field asks of a signature made in it, whether it's
 //!   signed or not: its seed values ([`SeedValue`]) and its `/Lock`
 //!   ([`Lock::read`]). Nothing here holds a signer to them.
@@ -104,6 +112,7 @@ mod permits;
 mod read;
 mod rights;
 mod seed;
+mod shape;
 mod signature;
 mod signatures;
 #[cfg(test)]
@@ -118,6 +127,7 @@ pub use rights::{Rights, UsageRights};
 pub use seed::{
     CertFlags, CertSeed, LockDocument, PolicySeed, SeedFlags, SeedKind, SeedValue, TimeStampSeed,
 };
+pub use shape::{Covered, End, Gap, GapFault, Origin, Shape, Unplaced};
 pub use signature::{Claims, Signature, SignatureKind, SubFilter};
 pub use signatures::Signatures;
 

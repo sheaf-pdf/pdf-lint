@@ -17,6 +17,7 @@ use crate::{Error, Fault, Signature, SignatureKind, Signatures, SubFilter};
 mod file;
 mod permits;
 mod seed;
+pub(crate) mod shape;
 
 const RULES: [Rules; 2] = [Rules::Iso, Rules::Pdfium];
 

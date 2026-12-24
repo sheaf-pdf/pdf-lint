@@ -2,8 +2,9 @@
 //! under `--cfg fuzzing`.
 //!
 //! [`check`] parses a catalog and objects 1, 2, … split on `0xFF`, reads its
-//! form and its signatures by each rules, and holds what the crate promises;
-//! [`over`] does the same of a PDF file read by pdf-structure:
+//! form and its signatures by each rules, and holds what the crate promises,
+//! the input itself the file they sign; [`over`] does the same of a PDF file
+//! read by pdf-structure:
 //!
 //! 1. A read is the same whatever the sink, spends the same, and ends within
 //!    the bounds, small ones, or as [`Error::Budget`].
@@ -16,10 +17,16 @@
 //!    answers for a name as each it lists would.
 //! 4. What each field asks of a signature is the same whatever the sink, in
 //!    the memory charged for it, and is of signature fields alone.
-//! 5. No `Debug` runs past what a bounded one prints, and a claim is no more
+//! 5. A signature's shape is what its range's numbers say, added up apart:
+//!    an exact gap is a string in the file, by one origin alone; an end is at
+//!    the mark or the revision named; what's covered is every byte up to the
+//!    end but the gap; and no byte past the file's end is asked for.
+//! 6. No `Debug` runs past what a bounded one prints, and a claim is no more
 //!    than the budget's memory.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use pdf_forms::pdf_objects;
 use pdf_forms::{Field, FieldType, Form};
@@ -30,7 +37,10 @@ use pdf_objects::parse::{Limits, Parser};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value};
 
-use crate::{Access, Error, Fault, Lock, Permits, SeedValue, Signature, Signatures, Unproven};
+use crate::{
+    Access, Covered, End, Error, Fault, FileError, Gap, Layout, Lock, Origin, Permits, RevisionEnd,
+    SeedValue, Shape, Signature, Signatures, SignedFile, Unplaced, Unproven,
+};
 
 /// What each call of the body may spend.
 const ROOM: Bounds = Bounds::DEFAULT
@@ -59,17 +69,32 @@ pub const SEEDS: &[&[u8]] = &[
     b"<< /Perms << /DocMDP 1 0 R >> /AcroForm 2 0 R >>\xff<< /SubFilter /adbe.x509.rsa_sha1 /Reference 3 0 R >>\xff3 0 R\xff2 0 R",
     // Usage rights that a certification's reference is in.
     b"<< /Perms << /UR3 1 0 R >> >>\xff<< /ByteRange [0 1 2 3] /Contents <30> /Reference [<< /TransformMethod /DocMDP >>] >>",
+    // Ranges around their values: up to the input's end, counted from its
+    // first byte, header or none, and from the header; up to a mark that's a
+    // revision's, and one that's none's; and one a byte short.
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /FT /Sig /V << /ByteRange [0 0103 0109 0006] /Contents <3000> >> >>",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>%PDF-\xff<< /T (a) /FT /Sig /V << /ByteRange [0 0108 0114 0006] /Contents <3000> >> >>",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>%PDF-\xff<< /T (a) /FT /Sig /V << /ByteRange [0 0071 0077 0006] /Contents <3000> >> >>",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /FT /Sig /V << /ByteRange [0 0103 0109 0013] /Contents <3000> >> >>%%EOF\r\n\xffnull%%EOF\n\xffnull",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /FT /Sig /V << /ByteRange [0 0103 0109 0024] /Contents <3000> >> >>%%EOF\r\n\xffnull%%EOF\n\xffnull",
+    b"<< /AcroForm << /Fields [1 0 R] >> >>\xff<< /T (a) /FT /Sig /V << /ByteRange [0 0103 0108 0007] /Contents <3000> >> >>",
 ];
 
 /// Reads the signatures of a catalog and objects split on `0xFF`, and checks
 /// what the module's docs list.
 pub fn check(data: &[u8]) {
-    let mut parts = data.split(|&b| b == 0xFF);
+    let mut start = 0;
+    let mut parts = data.split(|&b| b == 0xFF).map(|part| {
+        let at = start..start + part.len();
+        start = at.end + 1;
+        at
+    });
     let mut limits = Limits::DEFAULT;
     limits.nesting = 16;
     limits.values = 512;
-    let parse = |bytes: &[u8]| {
-        Parser::at(bytes, 0)
+    // Each where it is in the input, which is the file they're of.
+    let parse = |at: Range<usize>| {
+        Parser::at(&data[..at.end], at.start)
             .rules(Rules::Pdfium)
             .limits(limits)
             .value(&mut ())
@@ -80,28 +105,52 @@ pub fn check(data: &[u8]) {
     };
     let mut objects = BTreeMap::new();
     let mut damaged = Vec::new();
-    for (index, chunk) in parts.take(24).enumerate() {
+    for (index, at) in parts.take(24).enumerate() {
         let id = ObjectId::new(index as u32 + 1, 0);
-        match parse(chunk) {
+        match parse(at) {
             Some(object) => {
                 objects.insert(id, object);
             }
             None => damaged.push(id),
         }
     }
+    let (header, revisions) = laid(data);
+    let layout = Layout {
+        header,
+        revisions: &revisions,
+    };
     let resolver = Damaged {
         objects: &objects,
         damaged: &damaged,
     };
-    read(&resolver, &catalog);
+    read(&resolver, &catalog, data, &layout);
 }
 
-/// Reads the signatures of the file whose trailer is `trailer`, and checks
+/// Where `data`'s header is and its revisions end, taken as a file: every
+/// other mark a revision's.
+fn laid(data: &[u8]) -> (u64, Vec<Option<RevisionEnd>>) {
+    let marks = data.windows(5).enumerate().filter(|(_, w)| w == b"%%EOF");
+    let ends = marks.enumerate().map(|(n, (at, _))| {
+        let eof = at as u64 + 5;
+        let line = eof + line_end(&data[at + 5..]) as u64;
+        (n % 2 == 0).then_some(RevisionEnd { eof, line })
+    });
+    let header = data.windows(5).position(|w| w == b"%PDF-");
+    (header.unwrap_or(0) as u64, ends.collect())
+}
+
+/// Reads the signatures of `file`, whose objects and trailer are `objects`
+/// and `trailer` and whose header and revisions `layout` places, and checks
 /// what the module's docs list.
-pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
+pub fn over<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    trailer: &'o Dict,
+    file: &[u8],
+    layout: &Layout<'_>,
+) {
     let root = access::dict_for_with(objects, trailer, None, b"Root", Rules::Iso, &mut ());
     if let Ok(Some((catalog, _))) = root {
-        read(objects, catalog);
+        read(objects, catalog, file, layout);
     }
 }
 
@@ -121,7 +170,12 @@ impl<'a> Resolve<'a> for &Damaged<'a> {
     }
 }
 
-fn read<'o, R: Resolve<'o> + Copy>(objects: R, catalog: &'o Dict) {
+fn read<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    catalog: &'o Dict,
+    file: &[u8],
+    layout: &Layout<'_>,
+) {
     for rules in [Rules::Iso, Rules::Pdfium] {
         let Ok(form) = Form::read(objects, catalog, rules, &mut ROOM.budget()) else {
             continue;
@@ -162,6 +216,7 @@ fn read<'o, R: Resolve<'o> + Copy>(objects: R, catalog: &'o Dict) {
             assert!(format!("{signature:?}").len() < 1 << 10);
             claims(objects, signature, rules);
             permits(objects, signature, &signatures, rules);
+            shape(signature, file, layout);
         }
         // Half of what it took runs out, and as that.
         let mut half = ROOM.with_work(budget.work_used() / 2).budget();
@@ -264,6 +319,124 @@ fn permits<'o, R: Resolve<'o> + Copy>(
     }
 }
 
+/// A file that gives no byte it wasn't to be asked for.
+struct Held<'a>(&'a [u8]);
+
+impl SignedFile for Held<'_> {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&self, range: Range<u64>) -> Result<Cow<'_, [u8]>, FileError> {
+        assert!(range.start <= range.end && range.end <= self.len());
+        assert!(range.end - range.start <= 9);
+        self.0.read_at(range)
+    }
+}
+
+/// How long the line end is that `bytes` starts with.
+fn line_end(bytes: &[u8]) -> usize {
+    match bytes {
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n', ..] => 1,
+        _ => 0,
+    }
+}
+
+/// A signature's shape by itself and by each origin, and that each is so.
+fn shape(signature: &Signature<'_>, file: &[u8], layout: &Layout<'_>) {
+    let held = Held(file);
+    let Ok(own) = signature.shape(&held, layout, &mut ROOM.budget()) else {
+        assert!(layout.revisions.len() as u64 >= ROOM.work);
+        return;
+    };
+    let at = |origin| {
+        let shape = signature.shape_at(origin, &held, layout, &mut ROOM.budget());
+        let shape = shape.expect("what the first was told within");
+        said(signature, &shape, file, layout);
+        shape
+    };
+    let (header, start) = (at(Origin::Header), at(Origin::Start));
+    assert_eq!(header.origin, Origin::Header);
+    if layout.header == 0 {
+        assert_eq!(header, start);
+        assert_eq!(own, header);
+    } else {
+        assert_eq!(start.origin, Origin::Start);
+        assert!(header.gap != Gap::Exact || start.gap != Gap::Exact);
+        let expected = if start.gap == Gap::Exact {
+            start
+        } else {
+            header
+        };
+        assert_eq!(own, expected);
+    }
+}
+
+/// That what `shape` says is so of the numbers of the signature's range and
+/// of `file`'s bytes.
+fn said(signature: &Signature<'_>, shape: &Shape, file: &[u8], layout: &Layout<'_>) {
+    let range = signature.read.and_then(|read| read.range);
+    let Some(range) = range else {
+        assert!(matches!(shape.gap, Gap::Unknown(_)));
+        assert!(matches!(shape.end, End::Unknown(_)));
+        return;
+    };
+    let numbers: Vec<i128> = (range.iter())
+        .filter_map(|n| n.as_integer().map(i128::from))
+        .collect();
+    let base = match shape.origin {
+        Origin::Header => i128::from(layout.header),
+        Origin::Start => 0,
+    };
+    let len = file.len() as i128;
+    if shape.gap == Gap::Exact {
+        let [first, length, second, _] = numbers[..] else {
+            panic!("an exact gap of {} numbers", numbers.len());
+        };
+        assert_eq!(first, 0);
+        assert!(base + second <= len);
+        let gap = &file[(base + length) as usize..(base + second) as usize];
+        assert!(matches!(gap.first(), Some(b'<' | b'(')), "{gap:?}");
+    }
+    if let End::Unknown(why) = shape.end {
+        assert!(matches!(why, Unplaced::BadRange | Unplaced::Twice));
+        assert_eq!(shape.covers(), None);
+        return;
+    }
+    let pairs = numbers.as_chunks::<2>().0.iter();
+    let named = pairs.filter(|[_, length]| *length > 0);
+    let end = named.map(|[offset, length]| base + offset + length).max();
+    let Some(end) = end else {
+        assert_eq!(shape.end, End::Elsewhere);
+        return;
+    };
+    assert_eq!(shape.end == End::PastEnd, end > len);
+    let marked = |end: i128| {
+        let end = end as usize;
+        (0..=2.min(end)).any(|taken| {
+            let (before, after) = file.split_at(end - taken);
+            before.ends_with(b"%%EOF") && taken <= line_end(after)
+        })
+    };
+    match shape.end {
+        End::File if end == len => {}
+        End::File => assert!(marked(end) && len - end == line_end(&file[end as usize..]) as i128),
+        End::Revision(index) => {
+            let revision = layout.revisions[index].expect("an end that's known");
+            assert!((revision.eof..=revision.line).contains(&(end as u64)));
+        }
+        End::StrayEnd => assert!(marked(end)),
+        End::Elsewhere => assert!(!marked(end) && end < len),
+        End::PastEnd | End::Unknown(_) => {}
+    }
+    if let Some(covered) = shape.covers() {
+        assert_eq!(covered == Covered::File, shape.end == End::File);
+        let lengths = numbers[1] + numbers[3];
+        assert_eq!(lengths, end - base - (numbers[2] - numbers[1]));
+    }
+}
+
 /// What a field asks of a signature made in it.
 fn asked<'o, R: Resolve<'o> + Copy>(objects: R, field: &Field<'o>, rules: Rules) {
     let told: &mut Vec<(Place, Fault)> = &mut Vec::new();
@@ -332,7 +505,10 @@ fn locks(permits: &Permits) {
 mod tests {
     use pdf_structure::read::{Options, Reading};
 
+    use pdf_objects::dict;
+
     use super::*;
+    use crate::GapFault;
 
     /// The seeds, and the whole files the crate's tests read.
     #[test]
@@ -343,7 +519,54 @@ mod tests {
         for file in crate::tests::files() {
             check(&file);
             let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
-            over(&reading, reading.trailer().dict());
+            let revisions = crate::tests::shape::ends(&reading);
+            let layout = Layout {
+                header: reading.facts().header_offset.unwrap() as u64,
+                revisions: &revisions,
+            };
+            over(&reading, reading.trailer().dict(), &file, &layout);
+        }
+    }
+
+    /// The seeds of ranges around their values are what they're to be, so that
+    /// a run begins from each shape.
+    #[test]
+    fn the_seeds_have_ranges_that_fit() {
+        let exact = |end, origin| Shape {
+            gap: Gap::Exact,
+            end,
+            origin,
+        };
+        let short = Shape {
+            gap: Gap::Wrong(GapFault::Contents),
+            ..exact(End::File, Origin::Header)
+        };
+        let shapes = [
+            exact(End::File, Origin::Header),
+            exact(End::File, Origin::Start),
+            exact(End::File, Origin::Header),
+            exact(End::Revision(0), Origin::Header),
+            exact(End::StrayEnd, Origin::Header),
+            short,
+        ];
+        for (seed, expected) in SEEDS[SEEDS.len() - shapes.len()..].iter().zip(shapes) {
+            let at = seed.iter().position(|&b| b == 0xFF).unwrap() + 1;
+            let field = Parser::at(seed, at).value(&mut ()).unwrap();
+            let objects = BTreeMap::from([(ObjectId::new(1, 0), field)]);
+            let fields = vec![Object::from(ObjectId::new(1, 0))];
+            let catalog = dict! { "AcroForm" => dict! { "Fields" => fields } };
+            let budget = &mut ROOM.budget();
+            let form = Form::read(&objects, &catalog, Rules::Iso, budget).unwrap();
+            let form = form.as_ref();
+            let read = Signatures::read(&objects, &catalog, form, Rules::Iso, budget, &mut ());
+            let read = read.unwrap();
+            let (header, revisions) = laid(seed);
+            let layout = Layout {
+                header,
+                revisions: &revisions,
+            };
+            let shape = read.signed()[0].shape(&seed[..], &layout, budget);
+            assert_eq!(shape, Ok(expected), "{}", seed.escape_ascii());
         }
     }
 

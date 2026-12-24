@@ -1,12 +1,14 @@
-//! What the crate's messages and `Debug`s print of a file: each fault's and
-//! error's message one line for a person, quoting nothing of the file; and
-//! each value's `Debug` bounded, a text never whole past 64 bytes.
+//! What the crate's messages and `Debug`s print of a file: each fault's,
+//! reason's and error's message one line for a person, quoting nothing of the
+//! file; and each value's `Debug` bounded, a text never whole past 64 bytes.
 
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId, Unreadable, Why, chain, dict};
 
-use crate::{Error, Fault, FileError, Layout, Lock, SeedValue, Signatures, SubFilter};
+use crate::{
+    Error, Fault, FileError, GapFault, Layout, Lock, SeedValue, Signatures, SubFilter, Unplaced,
+};
 
 /// Panics unless `words` are one line for a person: no control or format
 /// character, and no space but U+0020.
@@ -29,6 +31,24 @@ fn each_message_is_one_line() {
         Fault::MissingSignatures,
     ];
     let mut said: Vec<String> = faults.iter().map(ToString::to_string).collect();
+    let gaps = [
+        GapFault::Pairs,
+        GapFault::Start,
+        GapFault::Order,
+        GapFault::Compressed,
+        GapFault::NotDirect,
+        GapFault::Contents,
+    ];
+    said.extend(gaps.iter().map(ToString::to_string));
+    let unplaced = [
+        Unplaced::Unreadable,
+        Unplaced::NoRange,
+        Unplaced::BadRange,
+        Unplaced::NoContents,
+        Unplaced::Twice,
+        Unplaced::NoPlace,
+    ];
+    said.extend(unplaced.iter().map(ToString::to_string));
     let exhausted = Bounds::DEFAULT
         .budget()
         .charge_memory(usize::MAX)
