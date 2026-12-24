@@ -72,6 +72,12 @@ pub enum Fault {
         "damaged content, Type 3 CharProc, appearance stream, or output intent profile skipped"
     )]
     SkippedStream,
+    /// An annotation of the page past a constant of pdf-annots'
+    /// ([`Error::Limit`](pdf_annots::Error::Limit), its action chain's
+    /// among them), which isn't drawn. The page's others are, as PDFium draws
+    /// them.
+    #[error("not drawn: {}", pdf_objects::chain(.0))]
+    UnreadAnnot(pdf_annots::UnreadAnnot),
     /// A widget with no appearance written whose appearance couldn't be
     /// made is drawn as nothing, and why it couldn't, as pdf-forms says it
     /// ([`Unmade`](pdf_forms::appearance::Unmade)): any reason but the

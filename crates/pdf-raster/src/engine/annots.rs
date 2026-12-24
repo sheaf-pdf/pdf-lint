@@ -4,7 +4,7 @@
 #[cfg(feature = "text-layout")]
 use pdf_annots::Annot;
 use pdf_annots::{
-    AppearanceEntry, AppearanceMode, Appearances as AnnotAppearances, TypedAnnot, page_annots_with,
+    AppearanceMode, Appearances as AnnotAppearances, TypedAnnot, page_annots_each,
     placement_matrix, synth_annot,
 };
 use pdf_content_streams::{Concat, FillRule, ResourceNeeds};
@@ -48,7 +48,7 @@ where
     check_cancelled(opts)?;
     let annots = {
         let mut asink = AnnotSinkAdapter(sink);
-        page_annots_with(
+        page_annots_each(
             objects,
             page_dict,
             page_id,
@@ -64,6 +64,20 @@ where
 
     for annot in &annots {
         check_cancelled(opts)?;
+        let annot = match annot {
+            Ok(annot) => annot,
+            // Only one past a constant, which nothing the caller sets moves:
+            // an object that doesn't read is the render's, as any it draws by.
+            Err(unread) => {
+                if !matches!(unread.error, pdf_annots::Error::Limit(_)) {
+                    return Err(unread.error.clone().into());
+                }
+                let at = Place::new(unread.id.or(page_id), None);
+                sink.fault(at, Fault::UnreadAnnot(unread.clone()));
+                state.approximated = true;
+                continue;
+            }
+        };
         let visible = match opts.medium {
             RenderMedium::Display => annot.is_visible_on_screen(),
             RenderMedium::Print => annot.is_printable(),
@@ -129,16 +143,26 @@ where
             continue;
         }
 
-        // The states of an annotation with no `/AS`, none of them drawn: PDFium
-        // draws nothing there (as of chromium/8152), but for a check box or a
-        // radio button, for which it shows a placeholder, and an appearance is
-        // made here.
-        let undrawn_states = opts.rules == Rules::Pdfium
-            && written.is_some_and(|ap| {
-                ap.state.as_deref().is_none_or(<[u8]>::is_empty)
-                    && matches!(ap.normal, Some(AppearanceEntry::States(_)))
-            });
-        if undrawn_states && !is_widget {
+        // An appearance that's written and gives nothing to draw, a state
+        // `/AS` names that there isn't among them: PDFium makes none in its
+        // place (as of chromium/8152) where a widget has an `/AP` at all, or
+        // another annotation an `/N` that's a dictionary. But for a check box
+        // or a radio button, for which it shows a placeholder, and an
+        // appearance is made here.
+        let undrawn = opts.rules == Rules::Pdfium
+            && match is_widget {
+                true => access::dict_for_with(
+                    objects,
+                    annot.dict(),
+                    annot.id(),
+                    b"AP",
+                    opts.rules,
+                    &mut (),
+                )?
+                .is_some(),
+                false => written.is_some_and(|ap| ap.normal.is_some()),
+            };
+        if undrawn && !is_widget {
             continue;
         }
 
@@ -169,7 +193,7 @@ where
                         ctx,
                         form,
                         annot,
-                        undrawn_states,
+                        undrawn,
                         page_to_device,
                         canvas,
                         state,

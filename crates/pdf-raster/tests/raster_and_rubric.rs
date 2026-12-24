@@ -5507,8 +5507,8 @@ fn a_meshs_decode_of_another_length_draws_nothing() {
 /// The appearance drawn of an annotation whose `/AP /N` is a state
 /// dictionary and that has no `/AS`: by PDFium's rules the state `/V` names,
 /// or `Off`, whether or not appearances are made, and none, with none made
-/// in its place, where that's no stream; by ISO's one made, or the only
-/// state there is.
+/// in its place, where that's no stream, or `/AS` names none; by ISO's one
+/// made, or the only state there is.
 #[test]
 fn states_with_no_as_are_drawn_by_the_rules() {
     let ints = |v: &[i64]| v.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
@@ -5600,11 +5600,11 @@ fn states_with_no_as_are_drawn_by_the_rules() {
         ),
         (dict! {}, dict! { "Yes" => yes() }, NOTHING, YES, YES),
         (dict! {}, dict! {}, NOTHING, MADE, NOTHING),
-        // An `/AS` that names no state is as it was: one is made.
+        // An `/AS` that names no state: PDFium makes none there either.
         (
             dict! { "AS" => Object::name("Nope") },
             dict! { "Yes" => yes(), "Off" => off() },
-            MADE,
+            NOTHING,
             MADE,
             NOTHING,
         ),
@@ -5616,10 +5616,9 @@ fn states_with_no_as_are_drawn_by_the_rules() {
             pdfium,
             "{at}"
         );
-        let written = if pdfium == MADE { NOTHING } else { pdfium };
         assert_eq!(
             drawn(Rules::Pdfium, Appearances::WrittenOnly),
-            written,
+            pdfium,
             "{at}"
         );
         assert_eq!(drawn(Rules::Iso, Appearances::Synthesize), iso, "{at}");
@@ -5628,5 +5627,140 @@ fn states_with_no_as_are_drawn_by_the_rules() {
             iso_written,
             "{at}"
         );
+    }
+}
+
+/// A page whose `/Annots` are `annots`, `form` its document's `/AcroForm`,
+/// drawn by `rules`, appearances made: how many pixels aren't white, the summary, and
+/// what was told.
+fn draw_annots(
+    annots: Vec<Object>,
+    form: Dict,
+    more: Vec<(u32, Object)>,
+    rules: Rules,
+) -> (usize, pdf_raster::RenderSummary, Vec<pdf_raster::Fault>) {
+    let ints = |v: &[i64]| v.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
+    let catalog = dict! {
+        "Type" => Object::name("Catalog"),
+        "Pages" => Object::reference(2),
+        "AcroForm" => form,
+    };
+    let mut objects = vec![
+        (1, Object::from(catalog)),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+            }),
+        ),
+        (
+            3,
+            Object::from(dict! {
+                "Type" => Object::name("Page"),
+                "Parent" => Object::reference(2),
+                "MediaBox" => ints(&[0, 0, 100, 100]),
+                "Annots" => annots,
+            }),
+        ),
+    ];
+    objects.extend(more);
+    let pdf = build_pdf_bytes(objects);
+    let mut opts = RenderOpts::page_width(100);
+    opts.rules = rules;
+    let (pix, summary, told) = render_pdf_bytes(&pdf, &opts);
+    let pixels = pix.as_bytes().as_chunks::<4>().0;
+    let drawn = pixels.iter().filter(|pixel| **pixel != [255; 4]).count();
+    (drawn, summary, told)
+}
+
+/// Where a widget has an `/AP` that gives nothing to draw, PDFium makes no
+/// appearance in its place, whatever the `/AP` holds; where another
+/// annotation's `/N` is no dictionary or stream, it makes one. By ISO's rules
+/// one is made of either.
+#[cfg(feature = "text-layout")]
+#[test]
+fn none_is_made_where_pdfium_makes_none() {
+    let rect = || [10, 10, 90, 40].map(Object::from).to_vec();
+    let square = dict! {
+        "Subtype" => Object::name("Square"), "Rect" => rect(),
+        "C" => [0, 1, 0].map(Object::from).to_vec(),
+    };
+    let text = dict! {
+        "Subtype" => Object::name("Widget"), "Rect" => rect(), "FT" => Object::name("Tx"),
+        "T" => Object::text("a"), "V" => Object::text("Hello"),
+        "DA" => Object::text("/Helv 12 Tf 0 g"),
+    };
+    let form = || dict! { "Fields" => vec![Object::reference(10)] };
+    let n = |held: Object| Some(Object::from(dict! { "N" => held }));
+    // Each `/AP`, and whether PDFium makes a square's appearance and a text
+    // field's.
+    let cases = [
+        (None, true, true),
+        (Some(Object::null()), true, true),
+        (Some(Object::from(4)), true, true),
+        (Some(Object::from(dict! {})), true, false),
+        (n(Object::from(4)), true, false),
+        (n(Object::reference(99)), true, false),
+        (n(Object::from(dict! {})), false, false),
+        (n(Object::from(dict! { "B" => 4 })), false, false),
+    ];
+    for (ap, of_square, of_text) in cases {
+        for (annot, made) in [(&square, of_square), (&text, of_text)] {
+            let mut annot = annot.clone();
+            annot.set("AS", Object::name("B"));
+            if let Some(ap) = &ap {
+                annot.set("AP", ap.clone());
+            }
+            for (rules, made) in [(Rules::Pdfium, made), (Rules::Iso, true)] {
+                let held = vec![(10, Object::from(annot.clone()))];
+                let page = vec![Object::reference(10)];
+                let (drawn, ..) = draw_annots(page, form(), held, rules);
+                assert_eq!(drawn > 0, made, "{annot:?} {rules:?}");
+            }
+        }
+    }
+}
+
+/// An annotation that doesn't read for a constant, its actions past the cap, is
+/// told and the render marked approximated; the page and its others are
+/// drawn.
+#[test]
+fn a_page_is_drawn_without_an_annotation_that_doesnt_read() {
+    let rect = || [10, 10, 90, 40].map(Object::from).to_vec();
+    let act = |next: Option<u32>| {
+        let mut act = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
+        if let Some(next) = next {
+            act.set("Next", Object::reference(next));
+        }
+        Object::from(act)
+    };
+    let last = 100 + pdf_semantics::ACTION_CHAIN as u32;
+    let mut more: Vec<_> = (100..last).map(|n| (n, act(Some(n + 1)))).collect();
+    more.push((last, act(None)));
+    let link = dict! { "Subtype" => Object::name("Link"), "Rect" => rect(), "A" => Object::reference(100) };
+    let square = dict! {
+        "Subtype" => Object::name("Square"), "Rect" => rect(),
+        "C" => [0, 1, 0].map(Object::from).to_vec(),
+    };
+    more.push((10, Object::from(link)));
+    more.push((11, Object::from(square)));
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        let page = [10, 11].map(Object::reference).to_vec();
+        let (drawn, summary, told) = draw_annots(page, dict! {}, more.clone(), rules);
+        assert!(drawn > 0);
+        assert_eq!((summary.annots_drawn, summary.approximated), (1, true));
+        let unread = told.iter().filter_map(|fault| match fault {
+            pdf_raster::Fault::UnreadAnnot(unread) => Some((unread.index, unread.id)),
+            _ => None,
+        });
+        assert_eq!(
+            unread.collect::<Vec<_>>(),
+            [(0, Some(ObjectId::new(10, 0)))]
+        );
+        let page = vec![Object::reference(11)];
+        let (alone, summary, _) = draw_annots(page, dict! {}, more.clone(), rules);
+        assert_eq!((alone, summary.approximated), (drawn, false));
     }
 }

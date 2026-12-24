@@ -2295,6 +2295,14 @@ fn pdfium_and_rust_draw_the_same_state_of_an_annotation_with_no_as() {
             NOTHING,
         ),
         ("yes-only", None, dict! { "Yes" => yes() }, NOTHING),
+        // One `/AS` names that there isn't.
+        (
+            "as-other",
+            Some(("AS", Object::name("Other"))),
+            dict! { "Yes" => yes(), "Off" => off() },
+            NOTHING,
+        ),
+        ("no-states", None, dict! {}, NOTHING),
     ];
     let button = |flags: i64| dict! { "Subtype" => Object::name("Widget"), "FT" => Object::name("Btn"), "Ff" => flags, "T" => Object::text("a") };
     let kinds = [
