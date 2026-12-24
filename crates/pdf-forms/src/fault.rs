@@ -33,6 +33,10 @@ pub enum Fault {
     /// The same field is reached a second time (a cycle through `/Kids`, or one
     /// field listed twice); the second is left out.
     FieldLoop(ObjectId),
+    /// A field's `/Kids` is an array another field has too, whose kids are
+    /// that field's: it's told once at the field, not for each kid, and only
+    /// kids written in place in the array are the field's as well.
+    KidsShared,
     /// A field lies deeper than [`FIELD_DEPTH`](crate::FIELD_DEPTH); it and
     /// its descendants are left out.
     TooDeep,
@@ -109,6 +113,7 @@ impl fmt::Display for Fault {
             Self::FieldNotDict => f.write_str("a field entry is not a dictionary"),
             Self::DirectField => f.write_str("a field is a direct dictionary"),
             Self::FieldLoop(id) => write!(f, "field {id} is reached more than once"),
+            Self::KidsShared => f.write_str("a field's /Kids is another field's too"),
             Self::TooDeep => f.write_str("the field tree is deeper than the depth limit"),
             Self::MissingFieldType => f.write_str("a field has no field type"),
             Self::ParentMismatch => f.write_str("a field's /Parent doesn't name its parent"),

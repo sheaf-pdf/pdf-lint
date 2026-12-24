@@ -15,7 +15,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::field::Widget;
-use crate::form::{Node, Walk, enter, node, type_from};
+use crate::form::{Node, Walk, array_key, enter, node, type_from};
 use crate::pages::Key;
 use crate::read::{ArrayAt, DictAt, Reader};
 
@@ -288,6 +288,12 @@ pub(crate) struct Widgets {
     names: Option<HashMap<String, usize>>,
     /// What's been loaded, each once.
     tried: HashSet<Key>,
+    /// How many elements of a `/Kids` array ([`array_key`]) were loaded, and
+    /// how deep they are: loaded again so deep, each would change nothing, so
+    /// a widget that has the array too goes on from there.
+    loaded: HashMap<(usize, usize), usize>,
+    /// Whether `at` has every widget of the tree, or those one page lists.
+    whole: bool,
 }
 
 /// Whether `dict` is a widget annotation as PDFium asks it: a `/Subtype`
@@ -302,22 +308,54 @@ fn is_field(dict: &Dict) -> bool {
 }
 
 impl Widgets {
-    /// The widgets of the tree `walk` read.
-    pub(crate) fn of(walk: &Walk<'_>, budget: &mut Budget) -> Result<Self, Error> {
-        let mut at = HashMap::new();
-        for (index, field) in walk.fields.iter().enumerate() {
-            let entry = size_of::<(Key, (usize, usize))>();
-            budget.charge_memory(field.widgets.len().saturating_mul(entry))?;
-            for widget in &field.widgets {
-                let key = Key::of(widget.dict, widget.id);
-                at.entry(key).or_insert((index, widget.index));
-            }
-        }
-        Ok(Self {
-            at,
+    /// The widgets of the tree `walk` read, or, of them, those of the keys
+    /// `alone`, all that a form read with one page has to find until one is
+    /// to be loaded ([`Self::complete`]).
+    pub(crate) fn of(
+        walk: &Walk<'_>,
+        alone: Option<&HashSet<Key>>,
+        budget: &mut Budget,
+    ) -> Result<Self, Error> {
+        let mut widgets = Self {
+            at: HashMap::new(),
             names: None,
             tried: HashSet::new(),
-        })
+            loaded: HashMap::new(),
+            whole: false,
+        };
+        match alone {
+            Some(alone) => widgets.index(walk, |key| alone.contains(key), budget)?,
+            None => widgets.complete(walk, budget)?,
+        }
+        Ok(widgets)
+    }
+
+    /// Has every widget of the tree in the index, as what's loaded asks of
+    /// any. Nothing was loaded before.
+    pub(crate) fn complete(&mut self, walk: &Walk<'_>, budget: &mut Budget) -> Result<(), Error> {
+        if !self.whole {
+            self.whole = true;
+            self.index(walk, |_| true, budget)?;
+        }
+        Ok(())
+    }
+
+    fn index(
+        &mut self,
+        walk: &Walk<'_>,
+        wanted: impl Fn(&Key) -> bool,
+        budget: &mut Budget,
+    ) -> Result<(), Error> {
+        for (index, field) in walk.fields.iter().enumerate() {
+            for widget in &field.widgets {
+                let key = Key::of(widget.dict, widget.id);
+                if wanted(&key) {
+                    budget.charge_memory(size_of::<(Key, (usize, usize))>())?;
+                    self.at.entry(key).or_insert((index, widget.index));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The field and the index there of the widget `key`.
@@ -360,16 +398,40 @@ impl Widgets {
             Some((first, _)) if !is_field(first) => {
                 self.terminal(reader, walk, (dict, id), within, kids, level)
             }
-            Some(_) => {
-                for raw in entries {
-                    reader.budget.charge_work(1)?;
-                    if let Some(kid) = reader.dict_element(raw, kids_within)? {
-                        self.load(reader, walk, kid, kids_within, level + 1)?;
-                    }
+            Some(_) => self.each_kid(entries, level, |widgets, raw| {
+                reader.budget.charge_work(1)?;
+                match reader.dict_element(raw, kids_within)? {
+                    Some(kid) => widgets.load(reader, walk, kid, kids_within, level + 1),
+                    None => Ok(()),
                 }
-                Ok(())
-            }
+            }),
         }
+    }
+
+    /// Loads by `load` each element of `entries`, a `/Kids` array `level`
+    /// deep, that wasn't loaded so deep before, for another widget that has
+    /// the array. One that fails is loaded again by the next, which finds
+    /// what was loaded of it.
+    fn each_kid<'o>(
+        &mut self,
+        entries: &'o [Object],
+        level: usize,
+        mut load: impl FnMut(&mut Self, &'o Object) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Some(key) = array_key(entries).map(|key| (key, level)) else {
+            return Ok(());
+        };
+        let mut done = self.loaded.get(&key).copied().unwrap_or(0);
+        let mut result = Ok(());
+        for raw in &entries[done..] {
+            result = load(self, raw);
+            if result.is_err() {
+                break;
+            }
+            done += 1;
+        }
+        self.loaded.insert(key, done);
+        result
     }
 
     /// Finds or makes the field `dict` is a terminal field or a widget of,
@@ -418,17 +480,18 @@ impl Widgets {
         };
 
         if let Some((entries, kids_within)) = kids {
-            for raw in entries {
+            self.each_kid(entries, level, |widgets, raw| {
                 reader.budget.charge_work(1)?;
-                let Some(kid) = reader.dict_element(raw, kids_within)? else {
-                    continue;
-                };
-                if is_field(kid.0) {
-                    self.load(reader, walk, kid, kids_within, level + 1)?;
-                } else if is_widget(kid.0) {
-                    self.attach(reader, walk, field, kid, kids_within, false)?;
+                match reader.dict_element(raw, kids_within)? {
+                    Some(kid) if is_field(kid.0) => {
+                        widgets.load(reader, walk, kid, kids_within, level + 1)
+                    }
+                    Some(kid) if is_widget(kid.0) => {
+                        widgets.attach(reader, walk, field, kid, kids_within, false)
+                    }
+                    _ => Ok(()),
                 }
-            }
+            })?;
         }
         if is_widget(dict) {
             self.attach(reader, walk, field, (dict, id), within, kids.is_some())?;

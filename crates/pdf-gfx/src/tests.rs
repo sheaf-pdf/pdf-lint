@@ -3006,6 +3006,47 @@ fn a_space_is_no_en_space_of_a_simple_fonts() {
     assert_eq!(code, [0, 0x20]);
 }
 
+/// A character at a two-byte code whose last byte is 0 is never written as
+/// its first alone, which would be read with what follows it: a font laid out
+/// as itself has no code for it, as for its other codes of two bytes, and an
+/// encoder over it writes both.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_two_byte_code_that_ends_in_zero_isnt_written_as_one() {
+    use crate::LayoutFont;
+
+    let mut store = Store::default();
+    let to_unicode = b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+                       2 beginbfchar <4100> <0058> <4101> <0059> endbfchar";
+    let to_unicode = store.put_stream(dict! {}, to_unicode.to_vec());
+    let dict = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("Type0"),
+        "BaseFont" => Object::name("Test"),
+        "Encoding" => Object::name("Identity-H"),
+        "DescendantFonts" => vec![Object::from(dict! {
+            "Type" => Object::name("Font"),
+            "Subtype" => Object::name("CIDFontType2"),
+            "BaseFont" => Object::name("Test"),
+            "CIDSystemInfo" => dict! {
+                "Registry" => Object::text("Adobe"),
+                "Ordering" => Object::text("Identity"),
+                "Supplement" => 0,
+            },
+            "DW" => 1000,
+        })],
+        "ToUnicode" => to_unicode,
+    };
+    let font = font_of(&store, &dict);
+    let encoder = crate::FontEncoder::new(&font);
+    for (ch, code) in [('X', [0x41, 0]), ('Y', [0x41, 1])] {
+        let mut out = Vec::new();
+        assert!(!font.encode_char(ch, &mut out), "{ch}: {out:?}");
+        assert!(encoder.encode_char(ch, &mut out));
+        assert_eq!(out, code);
+    }
+}
+
 /// Over Adobe's CMaps of mixed bytes, whose code 0x20 is a collection's
 /// half-width space, read as U+2002, a space is that byte, and U+2002 keeps
 /// it; over one of two bytes a space is its own code.

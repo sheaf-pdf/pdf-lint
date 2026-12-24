@@ -821,3 +821,102 @@ fn a_field_a_page_made_is_told_from_the_trees() {
     let (form, _) = file.form(&[2], Rules::Iso);
     assert!(form.fields().iter().all(|field| !field.is_adopted()));
 }
+
+/// Fields that share one `/Kids` array: its kids are the first's, as each is
+/// read once, but one written in place is each field's; the others are told
+/// once each, not for every kid; and the array is read once however many
+/// have it, in the tree and among a page's widgets.
+#[test]
+fn a_kids_array_many_fields_share_is_read_once() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [3 0 R 4 0 R] >> >>"),
+        (2, "<< /Annots [6 0 R] >>"),
+        (3, "<< /T (a) /FT /Tx /Kids 5 0 R >>"),
+        (4, "<< /T (b) /FT /Tx /Kids 5 0 R >>"),
+        (5, "[6 0 R << /Subtype /Widget >> 7 0 R null 9 0 R]"),
+        (6, "<< /Subtype /Widget >>"),
+        (7, "<< /Subtype /Widget >>"),
+    ]);
+    for rules in BOTH {
+        let (form, told) = file.form(&[2], rules);
+        let widgets = |field: usize| form.fields()[field].widgets().len();
+        assert_eq!((widgets(0), widgets(1)), (3, 1));
+        assert_eq!(places(&form), [at(0, 0, "a", 0)]);
+        let shared = told.iter().filter(|(_, fault)| *fault == Fault::KidsShared);
+        let shared: Vec<_> = shared.map(|(place, _)| place.object).collect();
+        assert_eq!(shared, [Some(id(4))]);
+        assert!(!told.iter().any(|(_, f)| matches!(f, Fault::FieldLoop(_))));
+    }
+
+    // Three hundred fields over one array of as many kids, which `/Fields`
+    // lists or a page does.
+    const MANY: u32 = 300;
+    let refs = |from: u32| -> String { (from..from + MANY).map(|n| format!("{n} 0 R ")).collect() };
+    let kids = format!("[{}]", refs(1000));
+    let (listed, paged) = (
+        format!("<< /AcroForm << /Fields [{}] >> >>", refs(10)),
+        format!("<< /Annots [{}] >>", refs(10)),
+    );
+    for kid in [
+        "<< /Subtype /Widget >>",
+        "<< /T (k) /FT /Tx /Subtype /Widget >>",
+    ] {
+        let fields: Vec<_> = (0..MANY)
+            .map(|n| format!("<< /T (f{n}) /FT /Tx /Subtype /Widget /Kids 3 0 R >>"))
+            .collect();
+        for (catalog, page) in [(listed.as_str(), "<< >>"), ("<< >>", paged.as_str())] {
+            let mut objects = vec![(1, catalog), (2, page), (3, kids.as_str())];
+            objects.extend((10..).zip(fields.iter().map(String::as_str)));
+            objects.extend((1000..1000 + MANY).map(|n| (n, kid)));
+            let file = File::of(&objects);
+            let work = u64::from(MANY) * 20;
+            for rules in BOTH {
+                let read = file.read(&[2], rules, Bounds::DEFAULT.with_work(work));
+                let (form, told) = read.unwrap();
+                if page == "<< >>" {
+                    let shared = told.iter().filter(|(_, fault)| *fault == Fault::KidsShared);
+                    assert_eq!(shared.count(), MANY as usize - 1);
+                    assert!(form.unwrap().fields().len() >= MANY as usize);
+                }
+            }
+        }
+    }
+}
+
+/// A form read with one page finds what one read with more does of that page,
+/// though it looks for that page's widgets alone.
+#[test]
+fn one_page_alone_has_the_places_it_has_among_others() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [5 0 R 9 0 R] >> >>"),
+        (2, "<< /Annots [7 0 R 8 0 R 9 0 R 7 0 R] >>"),
+        (3, "<< /Annots [7 0 R 10 0 R 11 0 R 6 0 R] >>"),
+        (4, "<< >>"),
+        (5, "<< /T (a) /FT /Tx /Kids [6 0 R 7 0 R] >>"),
+        (6, "<< /Parent 5 0 R /Subtype /Widget >>"),
+        (7, "<< /Parent 5 0 R /Subtype /Widget >>"),
+        (8, "<< /Subtype /Text >>"),
+        (9, "<< /T (b) /FT /Tx /Subtype /Widget >>"),
+        // In no field: one of its own, and one that joins `a`, with a widget
+        // of `a`'s among its kids.
+        (10, "<< /T (c) /FT /Tx /Subtype /Widget >>"),
+        (11, "<< /T (a) /FT /Tx /Kids [6 0 R 12 0 R] >>"),
+        (12, "<< /Subtype /Widget >>"),
+        (13, "<< /Annots [11 0 R 12 0 R 6 0 R] >>"),
+        (
+            14,
+            "<< /T (a) /FT /Tx /Subtype /Widget /Kids [6 0 R 12 0 R] >>",
+        ),
+        (15, "<< /Annots [14 0 R 12 0 R 6 0 R] >>"),
+    ]);
+    for rules in BOTH {
+        for page in [2, 3, 13, 15] {
+            let (alone, told) = file.form(&[page], rules);
+            let (among, told_among) = file.form(&[page, 4], rules);
+            assert_eq!(places(&alone), places(&among), "{page}");
+            assert_eq!(fields(&alone), fields(&among), "{page}");
+            assert_eq!(told, told_among, "{page}");
+            assert!(!places(&alone).is_empty());
+        }
+    }
+}

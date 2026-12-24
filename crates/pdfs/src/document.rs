@@ -549,9 +549,10 @@ impl<'p> Document<'p> {
     ///
     /// Shared resources (including [`GlyphlessFont`](pdf_fonts::GlyphlessFont))
     /// are deduplicated across all pages of the document via its resource
-    /// cache, and existing page streams stay isolated in `q ... Q` without
-    /// decompressing untouched base streams so incremental updates remain
-    /// compact.
+    /// cache. The page's own streams stay as they are, so incremental updates
+    /// remain compact, with the `q`s and `Q`s around them that put the layer
+    /// in the page's own space whatever they leave unbalanced: they're read
+    /// for that, within a budget of [`Document::bounds`].
     ///
     /// # Errors
     ///
@@ -566,13 +567,16 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
+        let streams = self.read.as_ref().map(|r| r.streams as &dyn Streams);
         build::add_invisible_text_in(
             &mut self.doc,
+            streams,
             &mut self.written,
             page_id,
             words,
             opts,
             deflate(),
+            &mut self.bounds.budget(),
         )
     }
 
@@ -592,13 +596,16 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
+        let streams = self.read.as_ref().map(|r| r.streams as &dyn Streams);
         build::add_invisible_text_lines_in(
             &mut self.doc,
+            streams,
             &mut self.written,
             page_id,
             lines,
             opts,
             deflate(),
+            &mut self.bounds.budget(),
         )
     }
 
@@ -619,7 +626,7 @@ impl<'p> Document<'p> {
             self.place_pages(deflate())?;
         }
         let streams = self.read.as_ref().map(|r| r.streams as &dyn Streams);
-        build::strip_invisible_text_with_streams(
+        build::strip_invisible_text(
             &mut self.doc,
             streams,
             page_id,

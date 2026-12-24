@@ -881,10 +881,10 @@ fn the_caps_and_the_budget_hold() {
     let faults: Vec<_> = sink.into_iter().map(|(_, fault)| fault).collect();
     assert_eq!(faults, [Fault::TooDeep]);
 
-    // Six fields and a widget each, a unit of work each and a field's size
-    // of memory, and the six that are named their name's byte: within that and
-    // no less.
-    let nodes = 12;
+    // Six fields and a widget each, a unit of work each and one more as an
+    // element of a `/Kids`, but for the first, and a field's size of memory,
+    // and the six that are named their name's byte: within that and no less.
+    let nodes = 12 + 11;
     assert_eq!(read(&store, &catalog).fields().len(), 6);
     let within = |bounds: Bounds| {
         Form::read(

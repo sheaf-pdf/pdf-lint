@@ -630,9 +630,7 @@ impl BuiltAnnot {
         }
         {
             let mut m = AnnotMut::new(&mut d);
-            if let Some(sc) = style.stroke {
-                m.set_color(sc);
-            }
+            m.set_color(style.stroke.unwrap_or(AnnotColor::Transparent));
             if let Some(ic) = style.fill {
                 m.set_interior_color(ic);
             }

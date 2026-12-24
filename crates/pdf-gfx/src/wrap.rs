@@ -195,7 +195,10 @@ fn find_single_byte_code(font: &Font, target: char) -> Option<u8> {
         let Some((range, code)) = font.codes(&buf).next() else {
             continue;
         };
+        // A byte that starts a longer code is read as that code, with 0 for the
+        // bytes it hasn't, so its number is another.
         if range.len() == 1
+            && code == u32::from(byte)
             && let Some(txt) = font.code_text(code)
             && txt.chars().count() == 1
             && txt.starts_with(target)

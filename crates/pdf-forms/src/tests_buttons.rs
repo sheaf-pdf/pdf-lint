@@ -1255,3 +1255,40 @@ fn the_button_and_choice_seeds_reach_what_they_hold() {
         fuzz::check_group(seed);
     }
 }
+
+/// By PDFium's rules a button's on state is the least of its normal
+/// appearance's names but `Off`, whatever it holds, so one in a state that
+/// has a stream may be off (`GetOnStateName`, as of chromium/8152); by ISO's
+/// it's the first that has a stream.
+#[test]
+fn an_on_state_that_holds_no_stream_is_one_by_pdfiums_rules_alone() {
+    let mut store = Store::default();
+    let stream = store.form();
+    let mut widget = |held: Object, state: &str| {
+        store.put(dict! {
+            "T" => Object::text("c"),
+            "FT" => Object::name("Btn"),
+            "Subtype" => Object::name("Widget"),
+            "Rect" => rect(),
+            "AS" => Object::name(state),
+            "AP" => dict! { "N" => dict! { "Yes" => stream, "A" => held, "Off" => stream } },
+        })
+    };
+    let ids: Vec<_> = [Object::from(4), Object::null(), Object::reference(999)]
+        .into_iter()
+        .flat_map(|held| [(held.clone(), "Yes"), (held, "A")])
+        .map(|(held, state)| widget(held, state))
+        .collect();
+    let catalog = catalog_of(refs(&ids));
+    let form = read(&store, &catalog);
+    assert_eq!(form.fields().len(), 6);
+    for (index, field) in form.fields().iter().enumerate() {
+        for (rules, on) in [(Rules::Iso, "Yes"), (Rules::Pdfium, "A")] {
+            let states = field.widgets()[0].states(&store.objects, rules).unwrap();
+            assert_eq!(states.on_state.as_deref(), Some(on.as_bytes()));
+            let state = ["Yes", "A"][index % 2];
+            assert_eq!(states.is_on(), state == on, "{index} {rules:?}");
+            assert!(states.has_off);
+        }
+    }
+}

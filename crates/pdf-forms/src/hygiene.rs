@@ -49,6 +49,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::FieldNotDict,
         Fault::DirectField,
         Fault::FieldLoop(id),
+        Fault::KidsShared,
         Fault::TooDeep,
         Fault::MissingFieldType,
         Fault::ParentMismatch,

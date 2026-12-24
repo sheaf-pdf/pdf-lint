@@ -99,13 +99,15 @@ where
     S: Sink<Fault> + ?Sized,
     P: IntoIterator<Item = FormPage<'o>>,
 {
-    let mut widgets = Widgets::of(walk, reader.budget)?;
+    // The tree's widgets, indexed at the first page that lists annotations.
+    let mut widgets: Option<Widgets> = None;
     walk.adopting = true;
     // Each widget the pages list, and where: one that's in no field yet may
     // be made one's by a later one, whose kid it is.
     let mut listed = Vec::new();
     let mut told = HashSet::new();
-    for page in pages {
+    let mut pages = pages.into_iter().peekable();
+    while let Some(page) = pages.next() {
         reader.budget.charge_work(1)?;
         // Read quietly, as what's wrong in the array is told where the
         // page's annotations are read, but for what doesn't read.
@@ -127,8 +129,20 @@ where
             }
         };
         reader.budget.charge_work(items.len() as u64)?;
+        let widgets = match &mut widgets {
+            Some(widgets) => widgets,
+            None => {
+                // Of a page read alone, as a render reads one, those it lists
+                // are all there are to find.
+                let alone = match pages.peek() {
+                    None => Some(keys_of(reader, items, within)?),
+                    Some(_) => None,
+                };
+                widgets.insert(Widgets::of(walk, alone.as_ref(), reader.budget)?)
+            }
+        };
         for (slot, item) in items.iter().enumerate() {
-            match widget_at(reader, walk, &mut widgets, &mut told, item, within) {
+            match widget_at(reader, walk, widgets, &mut told, item, within) {
                 Ok(Some(key)) => listed.push((page.index, slot, key)),
                 Ok(None) => {}
                 Err(error) => pass_over(reader, within, Some(item), error)?,
@@ -138,7 +152,7 @@ where
 
     let mut placed = Vec::new();
     for (page, slot, key) in listed {
-        if let Some((field, widget)) = widgets.get(key) {
+        if let Some((field, widget)) = widgets.as_ref().and_then(|widgets| widgets.get(key)) {
             reader.budget.charge_memory(size_of::<Placed>())?;
             placed.push(Placed {
                 page,
@@ -151,6 +165,22 @@ where
     }
     phase!(DEBUG, "form_pages", placed = placed.len());
     Ok(placed)
+}
+
+/// Which dictionaries the elements `items` of a page's `/Annots`, in the
+/// object `within`, are: none of one that doesn't read, which is told where
+/// it's looked for.
+fn keys_of<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    items: &'o [Object],
+    within: Option<ObjectId>,
+) -> Result<HashSet<Key>, Error> {
+    let kept = items.len().saturating_mul(size_of::<Key>());
+    reader.budget.charge_memory(kept)?;
+    let dicts = items
+        .iter()
+        .filter_map(|item| reader.dict_element(item, within).ok().flatten());
+    Ok(dicts.map(|(dict, id)| Key::of(dict, id)).collect())
 }
 
 /// Which widget the element `item` of a page's `/Annots`, in the object
@@ -184,6 +214,7 @@ fn widget_at<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(id.or(within), at, Fault::WidgetInNoField);
     }
     if known.is_none() && reader.rules == Rules::Pdfium {
+        widgets.complete(walk, reader.budget)?;
         // What fails partway leaves what was read before it: the widget may
         // be a field's already.
         if let Err(error) = widgets.load(reader, walk, (dict, id), within, 0) {

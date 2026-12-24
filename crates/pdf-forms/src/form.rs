@@ -506,6 +506,10 @@ pub(crate) struct Walk<'o> {
     pub(crate) by_id: HashMap<ObjectId, usize>,
     values: HashMap<(ObjectId, &'static str), Option<Arc<FieldValue<'o>>>>,
     pub(crate) seen: HashSet<ObjectId>,
+    /// The `/Kids` arrays read to their ends, by [`array_key`], each with the
+    /// places of its kids written in place: every other element was read
+    /// then, so a field that has the array too reads those alone.
+    kids_read: HashMap<usize, Arc<[usize]>>,
     count: usize,
     /// How deep a field is read ([`FIELD_DEPTH`](crate::FIELD_DEPTH)).
     pub(crate) depth: usize,
@@ -537,6 +541,13 @@ impl<'o> Walk<'o> {
         }
         Ok(())
     }
+}
+
+/// What tells the array `entries` from every other of the file: where it's
+/// held, which is one place however many entries name it. None for one of no
+/// elements, which is nowhere.
+pub(crate) fn array_key(entries: &[Object]) -> Option<usize> {
+    (!entries.is_empty()).then_some(entries.as_ptr() as usize)
 }
 
 /// A form as it's read: its own entries, and the walk over its fields, which
@@ -643,6 +654,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         by_id: HashMap::new(),
         values: HashMap::new(),
         seen: HashSet::new(),
+        kids_read: HashMap::new(),
         count: 0,
         depth: caps.depth,
         adopting: false,
@@ -1012,16 +1024,37 @@ pub(crate) fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(id.or(within), None, Fault::TooDeep);
         return Ok(Node::Skipped);
     }
+    // An array another field has too was read for that one, and each kid it
+    // names is read once: only those written in place are read again, so many
+    // fields with one array cost what they hold, not that many times it.
+    let key = kids.and_then(|(entries, _)| array_key(entries));
+    let again = key.and_then(|key| walk.kids_read.get(&key).cloned());
+    let kids = kids.map(|(entries, kids_within)| {
+        let count = again.as_ref().map_or(entries.len(), |places| places.len());
+        let place = {
+            let again = again.clone();
+            move |nth: usize| again.as_ref().map_or(nth, |places| places[nth])
+        };
+        let kids = (0..count).map(move |nth| (place(nth), &entries[place(nth)]));
+        (entries, kids, kids_within)
+    });
+    if let Some((entries, kids, _)) = &kids {
+        // Each is looked at here, whatever it's found to be.
+        reader.budget.charge_work(kids.len() as u64)?;
+        if kids.len() < entries.len() {
+            reader.say(id.or(within), None, Fault::KidsShared);
+        }
+    }
     // Whether a kid is a field, which makes the field no terminal one and,
     // by ISO's rules, each nameless kid a field too. By PDFium's a nameless
     // kid is a widget of the field whatever its siblings are
     // (`CPDF_InteractiveForm::AddTerminalField`, as of chromium/8152).
     let mut mixed = false;
-    if let Some((entries, kids_within)) = kids
+    if let Some((_, kids, kids_within)) = &kids
         && depth + 1 < walk.depth
     {
-        for raw in entries {
-            if is_field_kid(reader, &walk.seen, raw, kids_within)? {
+        for (_, raw) in kids.clone() {
+            if is_field_kid(reader, &walk.seen, raw, *kids_within)? {
                 mixed = true;
                 break;
             }
@@ -1047,10 +1080,10 @@ pub(crate) fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut field_type = handed.field_type;
 
     match kids {
-        Some((entries, kids_within)) => {
+        Some((entries, kids, kids_within)) => {
             // Whether the first kid is a widget.
             let mut leads = false;
-            for (place, raw) in entries.iter().enumerate() {
+            for (place, raw) in kids {
                 match node(
                     reader,
                     walk,
@@ -1070,6 +1103,11 @@ pub(crate) fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     }
                     Node::Skipped => {}
                 }
+            }
+            if let Some(key) = key.filter(|_| again.is_none()) {
+                let direct = |&place: &usize| entries[place].as_dict().is_some();
+                let places = (0..entries.len()).filter(direct).collect();
+                walk.kids_read.insert(key, places);
             }
             // By PDFium's rules a field with no `/FT` entry of its own takes
             // the type of its first widget that has one: a field whose first
