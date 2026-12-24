@@ -72,6 +72,7 @@ use crate::{Encoding, GlyphBox, glyph_text, name_code_point, type1};
 
 pub(crate) mod charstrings;
 pub(crate) mod keys;
+mod names;
 
 /// A font's program, read, as FreeType opens it: its format, its units per
 /// em, what its face says of its heights, and what drawing its glyphs
@@ -1767,13 +1768,7 @@ impl<'a> Charmaps<'a> {
                     && post.version().to_major_minor() != (3, 0)
                 {
                     charmaps.glyph_names = true;
-                    for gid in 0..charmaps.glyphs.min(u32::from(u16::MAX)) {
-                        if let Some(name) =
-                            post.glyph_name(skrifa::raw::types::GlyphId16::new(gid as u16))
-                        {
-                            named.push((gid, name.as_bytes().to_vec()));
-                        }
-                    }
+                    named = names::of(&post, charmaps.glyphs);
                 }
                 if let Ok(cmap) = font.cmap() {
                     let data = cmap.offset_data().as_bytes();
