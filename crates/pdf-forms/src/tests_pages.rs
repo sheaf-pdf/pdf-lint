@@ -882,3 +882,41 @@ fn a_kids_array_many_fields_share_is_read_once() {
         }
     }
 }
+
+/// A form read with one page finds what one read with more does of that page,
+/// though it looks for that page's widgets alone.
+#[test]
+fn one_page_alone_has_the_places_it_has_among_others() {
+    let file = File::of(&[
+        (1, "<< /AcroForm << /Fields [5 0 R 9 0 R] >> >>"),
+        (2, "<< /Annots [7 0 R 8 0 R 9 0 R 7 0 R] >>"),
+        (3, "<< /Annots [7 0 R 10 0 R 11 0 R 6 0 R] >>"),
+        (4, "<< >>"),
+        (5, "<< /T (a) /FT /Tx /Kids [6 0 R 7 0 R] >>"),
+        (6, "<< /Parent 5 0 R /Subtype /Widget >>"),
+        (7, "<< /Parent 5 0 R /Subtype /Widget >>"),
+        (8, "<< /Subtype /Text >>"),
+        (9, "<< /T (b) /FT /Tx /Subtype /Widget >>"),
+        // In no field: one of its own, and one that joins `a`, with a widget
+        // of `a`'s among its kids.
+        (10, "<< /T (c) /FT /Tx /Subtype /Widget >>"),
+        (11, "<< /T (a) /FT /Tx /Kids [6 0 R 12 0 R] >>"),
+        (12, "<< /Subtype /Widget >>"),
+        (13, "<< /Annots [11 0 R 12 0 R 6 0 R] >>"),
+        (
+            14,
+            "<< /T (a) /FT /Tx /Subtype /Widget /Kids [6 0 R 12 0 R] >>",
+        ),
+        (15, "<< /Annots [14 0 R 12 0 R 6 0 R] >>"),
+    ]);
+    for rules in BOTH {
+        for page in [2, 3, 13, 15] {
+            let (alone, told) = file.form(&[page], rules);
+            let (among, told_among) = file.form(&[page, 4], rules);
+            assert_eq!(places(&alone), places(&among), "{page}");
+            assert_eq!(fields(&alone), fields(&among), "{page}");
+            assert_eq!(told, told_among, "{page}");
+            assert!(!places(&alone).is_empty());
+        }
+    }
+}

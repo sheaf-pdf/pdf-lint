@@ -292,6 +292,8 @@ pub(crate) struct Widgets {
     /// how deep they are: loaded again so deep, each would change nothing, so
     /// a widget that has the array too goes on from there.
     loaded: HashMap<(usize, usize), usize>,
+    /// Whether `at` has every widget of the tree, or those one page lists.
+    whole: bool,
 }
 
 /// Whether `dict` is a widget annotation as PDFium asks it: a `/Subtype`
@@ -306,23 +308,54 @@ fn is_field(dict: &Dict) -> bool {
 }
 
 impl Widgets {
-    /// The widgets of the tree `walk` read.
-    pub(crate) fn of(walk: &Walk<'_>, budget: &mut Budget) -> Result<Self, Error> {
-        let mut at = HashMap::new();
-        for (index, field) in walk.fields.iter().enumerate() {
-            let entry = size_of::<(Key, (usize, usize))>();
-            budget.charge_memory(field.widgets.len().saturating_mul(entry))?;
-            for widget in &field.widgets {
-                let key = Key::of(widget.dict, widget.id);
-                at.entry(key).or_insert((index, widget.index));
-            }
-        }
-        Ok(Self {
-            at,
+    /// The widgets of the tree `walk` read, or, of them, those of the keys
+    /// `alone`, all that a form read with one page has to find until one is
+    /// to be loaded ([`Self::complete`]).
+    pub(crate) fn of(
+        walk: &Walk<'_>,
+        alone: Option<&HashSet<Key>>,
+        budget: &mut Budget,
+    ) -> Result<Self, Error> {
+        let mut widgets = Self {
+            at: HashMap::new(),
             names: None,
             tried: HashSet::new(),
             loaded: HashMap::new(),
-        })
+            whole: false,
+        };
+        match alone {
+            Some(alone) => widgets.index(walk, |key| alone.contains(key), budget)?,
+            None => widgets.complete(walk, budget)?,
+        }
+        Ok(widgets)
+    }
+
+    /// Has every widget of the tree in the index, as what's loaded asks of
+    /// any. Nothing was loaded before.
+    pub(crate) fn complete(&mut self, walk: &Walk<'_>, budget: &mut Budget) -> Result<(), Error> {
+        if !self.whole {
+            self.whole = true;
+            self.index(walk, |_| true, budget)?;
+        }
+        Ok(())
+    }
+
+    fn index(
+        &mut self,
+        walk: &Walk<'_>,
+        wanted: impl Fn(&Key) -> bool,
+        budget: &mut Budget,
+    ) -> Result<(), Error> {
+        for (index, field) in walk.fields.iter().enumerate() {
+            for widget in &field.widgets {
+                let key = Key::of(widget.dict, widget.id);
+                if wanted(&key) {
+                    budget.charge_memory(size_of::<(Key, (usize, usize))>())?;
+                    self.at.entry(key).or_insert((index, widget.index));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The field and the index there of the widget `key`.
