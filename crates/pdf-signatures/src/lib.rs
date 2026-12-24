@@ -93,6 +93,7 @@ struct ReadmeDoctests;
 
 mod error;
 mod fault;
+mod file;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -110,6 +111,7 @@ mod tests;
 
 pub use error::Error;
 pub use fault::Fault;
+pub use file::{FileError, Layout, RevisionEnd, SignedFile};
 pub use lock::{FieldLock, Lock, Names};
 pub use permits::{Access, Permits, Unproven};
 pub use rights::{Rights, UsageRights};

@@ -14,6 +14,7 @@ use pdf_structure::read::{Options, Reading};
 
 use crate::{Error, Fault, Signature, SignatureKind, Signatures, SubFilter};
 
+mod file;
 mod permits;
 mod seed;
 

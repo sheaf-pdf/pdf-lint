@@ -6,7 +6,7 @@ use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId, Unreadable, Why, chain, dict};
 
-use crate::{Error, Fault, Lock, SeedValue, Signatures, SubFilter};
+use crate::{Error, Fault, FileError, Layout, Lock, SeedValue, Signatures, SubFilter};
 
 /// Panics unless `words` are one line for a person: no control or format
 /// character, and no space but U+0020.
@@ -34,7 +34,12 @@ fn each_message_is_one_line() {
         .charge_memory(usize::MAX)
         .unwrap_err();
     let unreadable = Unreadable::new(id, Why::Locked, "4 0 R doesn't read");
-    for error in [Error::Budget(exhausted), Error::Unreadable(unreadable)] {
+    let file = FileError::new("the disk failed");
+    for error in [
+        Error::Budget(exhausted),
+        Error::Unreadable(unreadable),
+        Error::File(file),
+    ] {
         said.push(chain(&error).to_string());
     }
     for (at, words) in said.iter().enumerate() {
@@ -104,6 +109,13 @@ fn debug_output_is_bounded_and_escaped() {
         format!("{signature:?}"),
         format!("{:?}", SubFilter::Other(&[b'x'; 500])),
         format!("{claims:?}"),
+        format!(
+            "{:?}",
+            Layout {
+                header: 0,
+                revisions: &[None; 500]
+            }
+        ),
     ] {
         one_line(&debug);
         assert!(!debug.contains(&"x".repeat(65)), "{debug}");

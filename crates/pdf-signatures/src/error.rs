@@ -3,6 +3,8 @@
 use pdf_objects::Unreadable;
 use pdf_objects::limits::BudgetExhausted;
 
+use crate::file::FileError;
+
 /// Why a read failed. A signature that doesn't read for the file's own damage
 /// is no error: it's listed, and told as a [`Fault`](crate::Fault).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -19,4 +21,9 @@ pub enum Error {
     /// resolver's.
     #[error(transparent)]
     Unreadable(#[from] Unreadable),
+    /// The file didn't give bytes of its own that were asked of it
+    /// ([`SignedFile::read_at`](crate::SignedFile::read_at)): a disk that
+    /// failed, say, and never that the signature is wrong.
+    #[error(transparent)]
+    File(#[from] FileError),
 }

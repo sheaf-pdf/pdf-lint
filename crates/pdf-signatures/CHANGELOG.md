@@ -11,4 +11,5 @@ First release. Until `0.1.0` stabilizes, alpha releases may include breaking API
 - `Signature::permits_in` and `Permits`: what a signature permits after it, `Access` by its DocMDP references and its fields' `/Lock`, and the fields it locks (`Lock`, `Names`), the strictest of all that hold it, read from the revision it signed, where it's found by its `/ByteRange` and `/Contents`. Where that can't be known it permits nothing, and `Unproven` says why.
 - `Signature::rights_in`, `UsageRights` and `Rights`: what a usage rights signature grants, read from the revision it signed.
 - `SeedValue::read` and `Lock::read`: what a signature field asks of a signature made in it, its `/SV` (`SeedValue`, `CertSeed`, and what they hold) and its `/Lock` (`FieldLock`), whether it's signed or not.
+- `SignedFile`, `FileError`, `Layout` and `RevisionEnd`: a signed file as its caller gives it, its bytes by range (`[u8]` is one), and where its header is and its revisions end. A file that doesn't give its bytes is `Error::File`.
 - `Fault`, told to a `pdf_objects::fault::Sink`, and `Error`.
