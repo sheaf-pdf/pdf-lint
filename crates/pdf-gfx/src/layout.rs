@@ -15,12 +15,17 @@
 //!   inter-word spaces (`' '`) and inter-line breaks (`'\n'`), by the gap `TJ` and
 //!   `Tc` leave within an object and by the glyphs' widths between two;
 //! - marks soft-wrapped line-end hyphens (`'-'` and `U+00AD` between letters);
-//! - reorders visual RTL runs into logical reading order via `unicode-bidi`;
+//! - gives a ligature's or another presentation form's letters, and a space or hyphen
+//!   for WinAnsi's second ones, for the character drawn;
+//! - reorders visual RTL runs into logical reading order via `unicode-bidi`, a line
+//!   more of whose words are RTL read from its right, and turns their brackets about,
+//!   where a font says which each is seen as;
 //! - provides hit-testing ([`TextPage::char_index_at`]), rectangular text
 //!   queries ([`TextPage::text_in_rect`]), merged per-line selection quads
 //!   ([`TextPage::selection_quads`]), and Unicode search ([`TextPage::search`]).
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
@@ -31,11 +36,12 @@ use pdf_fonts::{Font, FontKind, Fonts};
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::{ObjectId, Resolve, Streams};
-use unicode_bidi::{BidiClass, BidiInfo};
+use unicode_bidi::{BidiClass, BidiInfo, Level};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::geom::{Matrix, Point, Quad, Rect};
+use crate::geom::{Matrix, Point, Quad, Rect, Rotation};
 use crate::interp::{Forms, Kind, Opts, Summary, Wants, holding, interpret_held};
 use crate::marked::Marks;
 use crate::phases::phase;
@@ -88,6 +94,10 @@ pub struct TextPageOpts {
     /// reading order via the Unicode Bidirectional Algorithm (`true` by
     /// default, matching PDFium).
     pub bidi: bool,
+    /// How the page is turned to be shown, its `/Rotate`: which way is across it,
+    /// by which text drawn level is put in order. `None` (by default) takes the way
+    /// most of the page's text runs.
+    pub rotation: Option<Rotation>,
 }
 
 impl TextPageOpts {
@@ -100,6 +110,7 @@ impl TextPageOpts {
         dedup_overlaps: true,
         actual_text: true,
         bidi: true,
+        rotation: None,
     };
 
     /// These options, with [`forms`](Self::forms) set.
@@ -134,6 +145,13 @@ impl TextPageOpts {
     #[must_use]
     pub const fn with_bidi(mut self, bidi: bool) -> Self {
         self.bidi = bidi;
+        self
+    }
+
+    /// These options, with [`rotation`](Self::rotation) set.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: Option<Rotation>) -> Self {
+        self.rotation = rotation;
         self
     }
 }
@@ -496,7 +514,8 @@ struct ActualPending {
     replacement: String,
     /// The first object the text replaces, of one cluster.
     object: TextObject,
-    bounds: Rect,
+    /// What it takes, as the way its text runs is across and what's left of that up.
+    room: Rect,
     tight: Rect,
     proj_end: f32,
 }
@@ -1059,15 +1078,16 @@ impl Collector {
             return;
         };
         let mut object = open.object;
-        let quads = object.clusters.iter().map(|c| c.quad.bounds());
-        let bounds = quads.reduce(|a, b| a.union(b)).unwrap_or_default();
+        let way = self.actual.as_ref().map_or(object.dir, |a| a.object.dir);
+        let quads = (object.clusters.iter()).map(|c| turned(c.quad, back(way)).bounds());
+        let room = quads.reduce(|a, b| a.union(b)).unwrap_or_default();
         let boxes = object.clusters.iter().map(|c| c.tight_box);
         let tight = boxes.reduce(|a, b| a.union(b)).unwrap_or_default();
         let ends = object.clusters.iter().map(|c| c.proj_end);
         let proj_end = ends.fold(f32::NEG_INFINITY, f32::max);
         match &mut self.actual {
             Some(pend) => {
-                pend.bounds = pend.bounds.union(bounds);
+                pend.room = pend.room.union(room);
                 pend.tight = pend.tight.union(tight);
                 pend.proj_end = pend.proj_end.max(proj_end);
                 pend.object.last = object.last;
@@ -1078,7 +1098,7 @@ impl Collector {
                     key,
                     replacement,
                     object,
-                    bounds,
+                    room,
                     tight,
                     proj_end,
                 });
@@ -1094,7 +1114,7 @@ impl Collector {
         };
         // PDFium lays a space out for one that doesn't print.
         let shown = |c: char| if c.is_ascii() && !prints(c) { ' ' } else { c };
-        let text = normalize_pdfium_chars(&pend.replacement)
+        let text = plain_text(&pend.replacement)
             .chars()
             .filter(|c| !matches!(c, '\u{FFFD}'..))
             .map(shown)
@@ -1110,11 +1130,25 @@ impl Collector {
         self.kept += text.len();
         cluster.text = text;
         cluster.code = None;
-        cluster.quad = Quad::from_rect(pend.bounds);
+        cluster.quad = turned(Quad::from_rect(pend.room), pend.object.dir);
         cluster.tight_box = pend.tight;
         cluster.proj_end = pend.proj_end;
         self.objects.push(pend.object);
     }
+}
+
+/// `quad` turned about the page's origin, what's along x to run along `way`, a unit
+/// long.
+fn turned(quad: Quad, way: Point) -> Quad {
+    Quad(
+        quad.0
+            .map(|p| Point::new(p.x * way.x - p.y * way.y, p.x * way.y + p.y * way.x)),
+    )
+}
+
+/// The way that [`turned`] turns back by what it turns by `way`.
+fn back(way: Point) -> Point {
+    Point::new(way.x, -way.y)
 }
 
 /// Which way a string runs, and its scale onto PageSpace.
@@ -1200,11 +1234,14 @@ impl OpenObject {
                 ),
                 None => (Point::new(local_at, 0.0), Point::new(local_at, 0.0)),
             };
-            let text = match glyph.text() {
-                Some(s) => normalize_pdfium_chars(&s),
+            let text = glyph.text();
+            let said = text.as_deref().is_some_and(|text| text != "\u{FFFD}");
+            let text = match text {
+                Some(_) if font.draws_hyphen(code) => String::from("-"),
+                Some(s) => plain_text(&s),
                 None => char::from_u32(code).unwrap_or('\u{FFFD}').to_string(),
             };
-            let b = glyph_room(font, code, text == " ");
+            let b = glyph_room(font, code, text == " ", said);
             let [x0, y0, x1, y1] = [b.x0, b.y0, b.x1, b.y1].map(|v| v * show.size / 1000.0);
             let taken = Rect::new(
                 x0 + origin_local.x,
@@ -1311,16 +1348,18 @@ impl OpenObject {
 
 /// The box of `code`'s glyph, in thousandths of the font size: its outline's, or,
 /// where that isn't known, none of a space's, and of another's a cell as wide as it
-/// moves the pen on and as high as its font.
-fn glyph_room(font: &Font, code: u32, space: bool) -> Rect {
+/// moves the pen on and as high as its font; `said` whether the font says its text.
+fn glyph_room(font: &Font, code: u32, space: bool, said: bool) -> Rect {
     let boxed = if font.outlined() {
-        font.char_box(code).or(Some(Default::default()))
+        font.char_box(code)
     } else {
         font.glyph_box(code)
     };
     match boxed {
         Some(b) => Rect::new(b.x0, b.y0, b.x1, b.y1),
         None if space || font.kind() == FontKind::Type3 => Rect::default(),
+        // Nor is there one of a code whose CMap says no glyph and whose text isn't said.
+        None if font.cid(code) == Some(0) && !said => Rect::default(),
         None => {
             let metrics = font.metrics();
             Rect::new(0.0, metrics.descent, font.width(code), metrics.ascent)
@@ -1413,10 +1452,14 @@ impl TextObject {
     }
 }
 
-/// The way across the page, of its four, that most of `objects`' text runs nearest to:
-/// what's horizontal on the page as it's shown, a page set sideways being turned.
-fn across_page(objects: &[TextObject]) -> Point {
+/// The way across the page as `rotation` shows it, or, where that isn't said, the one
+/// of its four that most of `objects`' text runs nearest to: a page set sideways is
+/// turned to be read.
+fn across_page(objects: &[TextObject], rotation: Option<Rotation>) -> Point {
     let ways = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)].map(|(x, y)| Point::new(x, y));
+    if let Some(rotation) = rotation {
+        return ways[usize::from(rotation.quarter_turns())];
+    }
     let mut shown = [0; 4];
     for object in objects {
         let nearest = |way: &Point| way.x * object.dir.x + way.y * object.dir.y > FRAC_1_SQRT_2;
@@ -1443,8 +1486,8 @@ fn level_within(prev: &TextObject, next: &TextObject) -> f32 {
 /// width of the furthest across it so far, are put in order across it
 /// ([`across_page`]). Text set another way stays as it's drawn, as it does there. A
 /// space shown alone is passed over, and put where it lies in what it's drawn among.
-fn in_order(mut objects: Vec<TextObject>) -> Vec<TextObject> {
-    let way = across_page(&objects);
+fn in_order(mut objects: Vec<TextObject>, rotation: Option<Rotation>) -> Vec<TextObject> {
+    let way = across_page(&objects, rotation);
     let along = |o: &TextObject| o.origin.x * way.x + o.origin.y * way.y;
     let across = |o: &TextObject| o.origin.y * way.x - o.origin.x * way.y;
     let mut from = 0;
@@ -1531,14 +1574,21 @@ fn space_between(prev: &TextObject, next: &TextObject) -> bool {
         && (moved.abs() > threshold + last.width() || moved > width + last.width())
 }
 
-fn normalize_pdfium_chars(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '\u{00A0}' => ' ',
-            '\u{00AD}' => '\u{00AD}',
-            other => other,
-        })
-        .collect()
+/// `s` as a page's text has it: a space for U+00A0, and the letters of a presentation
+/// form, a Latin ligature's (`U+FB01`), a Hebrew letter's or an Arabic one's.
+fn plain_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\u{00A0}' => out.push(' '),
+            // A mark's form alone is spaced; what it's drawn over isn't.
+            '\u{FB00}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}' => {
+                out.extend(c.nfkc().skip_while(|&c| c == ' '));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn tight_glyph_box(
@@ -1589,7 +1639,7 @@ fn assemble_page(
 
     // 1. Put the objects in reading order, and break them into lines.
     budget.charge_memory(objects.len().saturating_mul(size_of::<TextObject>()))?;
-    let objects = in_order(objects);
+    let objects = in_order(objects, opts.rotation);
     let mut lines: Vec<Range<usize>> = Vec::new();
     // The last object that gave a character.
     let mut prev: Option<&TextObject> = None;
@@ -1612,6 +1662,12 @@ fn assemble_page(
     // 2. Expand each line: its objects' characters as they're drawn, adjacent
     //    overlap dedup, synthetic space insertion, and Unicode BiDi
     //    visual-to-logical reorder.
+    // Text written right to left: a font says of a bracket either which one its glyph is
+    // seen as, as most do, and as PDFium takes all to, or which one it's read as, the
+    // other of the pair. The way by which more of a line's brackets open before they
+    // close is taken, or where a line's don't say, the way most of the page's lines do.
+    let mut turned_lines = [0u32; 2];
+    let mut unsaid: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut expanded_lines: Vec<(Point, Point, Vec<PageChar>)> = Vec::with_capacity(lines.len());
 
     for (line_idx, line) in lines.into_iter().enumerate() {
@@ -1619,8 +1675,7 @@ fn assemble_page(
         let mut blank: Option<&TextObject> = None;
         let clusters: usize = line.iter().map(|o| o.clusters.len()).sum();
         let mut line_chars: Vec<PageChar> = Vec::with_capacity(clusters + 4);
-        // The code and font each of `line_chars` was drawn by.
-        let mut drawn_by: Vec<Option<(u32, Option<ObjectId>)>> = Vec::with_capacity(clusters + 4);
+        let mut glyphs: Vec<GlyphOf> = Vec::with_capacity(clusters + 4);
         let mut prev: Option<&TextObject> = None;
         let mut prev_end = 0.0f32;
 
@@ -1641,9 +1696,9 @@ fn assemble_page(
                 if opts.dedup_overlaps
                     && by.is_some()
                     && !cluster.text.is_empty()
-                    && (line_chars.iter().zip(&drawn_by).rev().take(SAME_WITHIN)).any(
-                        |(before, drawn)| {
-                            *drawn == by
+                    && (line_chars.iter().zip(&glyphs).rev().take(SAME_WITHIN)).any(
+                        |(before, glyph)| {
+                            glyph.by == by
                                 && (before.origin.x - cluster.origin.x).abs() < object.near
                                 && (before.origin.y - cluster.origin.y).abs() < object.near
                         },
@@ -1692,16 +1747,26 @@ fn assemble_page(
                         space.proj_start = drawn.proj_start;
                         space.proj_end = drawn.proj_end;
                     }
-                    drawn_by.push(None);
+                    let nth = glyphs.last().map_or(0, |last| last.nth + 1);
+                    glyphs.push(GlyphOf {
+                        nth,
+                        by: None,
+                        rtl: false,
+                    });
                     line_chars.push(space);
                 }
 
                 let count = cluster.text.chars().count().max(1);
                 let span_proj = (cluster.proj_end - cluster.proj_start).max(0.0);
+                // Right-to-left text of one glyph begins at its right.
+                let nth = glyphs.last().map_or(0, |last| last.nth + 1);
+                let from_right = cluster.text.chars().next().is_some_and(is_rtl);
                 for (ci, raw_ch) in cluster.text.chars().enumerate() {
                     if raw_ch == ' ' && line_chars.last().is_some_and(|c| c.ch == ' ') {
                         continue;
                     }
+                    let at = if from_right { count - 1 - ci } else { ci };
+                    let (t0, t1) = (at as f32 / count as f32, (at + 1) as f32 / count as f32);
                     let (sub_quad, sub_tight, sub_p0, sub_p1) = if count == 1 {
                         (
                             cluster.quad,
@@ -1710,27 +1775,19 @@ fn assemble_page(
                             cluster.proj_end,
                         )
                     } else {
-                        let t0 = ci as f32 / count as f32;
-                        let t1 = (ci + 1) as f32 / count as f32;
-                        let b = cluster.quad.bounds();
-                        let w = b.width();
-                        let sub_b = Rect::new(b.x0 + w * t0, b.y0, b.x0 + w * t1, b.y1);
-                        let tw = cluster.tight_box.width();
-                        let sub_t = Rect::new(
-                            cluster.tight_box.x0 + tw * t0,
-                            cluster.tight_box.y0,
-                            cluster.tight_box.x0 + tw * t1,
-                            cluster.tight_box.y1,
-                        );
                         (
-                            Quad::from_rect(sub_b),
-                            sub_t,
+                            part_along(cluster.quad, t0, t1),
+                            part_of_box(cluster.tight_box, object.dir, t0, t1),
                             cluster.proj_start + span_proj * t0,
                             cluster.proj_start + span_proj * t1,
                         )
                     };
 
-                    drawn_by.push(by);
+                    glyphs.push(GlyphOf {
+                        nth,
+                        by,
+                        rtl: false,
+                    });
                     line_chars.push(PageChar {
                         ch: raw_ch,
                         byte_offset: 0,
@@ -1761,16 +1818,39 @@ fn assemble_page(
             .is_some_and(|c| c.generated && c.ch == ' ')
         {
             line_chars.pop();
+            glyphs.pop();
         }
 
         if opts.bidi && line_chars.len() > 1 {
-            reorder_visual_to_logical(&mut line_chars);
+            reorder_visual_to_logical(&mut line_chars, &mut glyphs);
+            let (at, as_is) = turnable(&line_chars, &glyphs);
+            match as_is {
+                Ordering::Greater => turned_lines[0] = turned_lines[0].saturating_add(1),
+                Ordering::Less => {
+                    turned_lines[1] = turned_lines[1].saturating_add(1);
+                    turn(&mut line_chars, &at);
+                }
+                Ordering::Equal if at.is_empty() => {}
+                Ordering::Equal => {
+                    budget.charge_memory(
+                        size_of::<(usize, Vec<usize>)>()
+                            .saturating_add(at.len().saturating_mul(size_of::<usize>())),
+                    )?;
+                    unsaid.push((expanded_lines.len(), at));
+                }
+            }
         }
 
         if !line_chars.is_empty() {
             budget.charge_memory(size_of::<(Point, Point, Vec<PageChar>)>())?;
             let line_origin = line_chars[0].origin;
             expanded_lines.push((line_origin, line[0].dir, line_chars));
+        }
+    }
+
+    if turned_lines[1] >= turned_lines[0] {
+        for (line, at) in unsaid {
+            turn(&mut expanded_lines[line].2, &at);
         }
     }
 
@@ -1877,19 +1957,121 @@ fn assemble_page(
     })
 }
 
-fn has_rtl_char(chars: &[PageChar]) -> bool {
-    chars.iter().any(|c| {
-        matches!(
-            unicode_bidi::bidi_class(c.ch),
-            BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
-        )
-    })
+/// The glyph of its line a character is of.
+#[derive(Clone, Copy)]
+struct GlyphOf {
+    /// Which, counted along the line; a space synthesized is one.
+    nth: usize,
+    /// The code and font it was drawn by, but for a space synthesized or an
+    /// `/ActualText`.
+    by: Option<(u32, Option<ObjectId>)>,
+    /// Whether it's of text written right to left.
+    rtl: bool,
+}
+
+/// The part of `quad` from `t0` of the way along its text to `t1`.
+fn part_along(quad: Quad, t0: f32, t1: f32) -> Quad {
+    let [p0, p1, p2, p3] = quad.0;
+    let at = |a: Point, b: Point, t: f32| Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    Quad([
+        at(p0, p1, t0),
+        at(p0, p1, t1),
+        at(p3, p2, t1),
+        at(p3, p2, t0),
+    ])
+}
+
+/// The part of `b` from `t0` of the way along text that runs along `dir` to `t1`, by
+/// the side of it nearest to `dir`.
+fn part_of_box(b: Rect, dir: Point, t0: f32, t1: f32) -> Rect {
+    let part = |from: f32, to: f32, runs_on: bool| {
+        let (t0, t1) = if runs_on {
+            (t0, t1)
+        } else {
+            (1.0 - t1, 1.0 - t0)
+        };
+        (from + (to - from) * t0, from + (to - from) * t1)
+    };
+    if dir.x.abs() >= dir.y.abs() {
+        let (x0, x1) = part(b.x0, b.x1, dir.x >= 0.0);
+        Rect { x0, x1, ..b }
+    } else {
+        let (y0, y1) = part(b.y0, b.y1, dir.y >= 0.0);
+        Rect { y0, y1, ..b }
+    }
+}
+
+/// Whether `c` is a letter of a script written right to left.
+fn is_rtl(c: char) -> bool {
+    matches!(
+        unicode_bidi::bidi_class(c),
+        BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+    )
+}
+
+/// Brackets that turn about in text written right to left, each with the other of its
+/// pair, which it opens (Unicode's `Bidi_Mirroring_Glyph`).
+const BRACKETS: [(char, char); 11] = [
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('«', '»'),
+    ('‹', '›'),
+    ('⁅', '⁆'),
+    ('⁽', '⁾'),
+    ('₍', '₎'),
+    ('〈', '〉'),
+    ('⟨', '⟩'),
+    ('（', '）'),
+];
+
+/// The character `c` is seen as in text written right to left, and the one that's seen
+/// as `c`: for a bracket, and a sign that's one of a pair as they are.
+fn mirrored(c: char) -> char {
+    let other = |&(open, close): &(char, char)| match c {
+        _ if c == open => Some(close),
+        _ if c == close => Some(open),
+        _ => None,
+    };
+    let pairs = BRACKETS.iter().chain(&[('<', '>'), ('≤', '≥')]);
+    pairs.into_iter().find_map(other).unwrap_or(c)
+}
+
+/// The way `text`, a line as it's seen, is read: right to left where more of its words
+/// are written so than the other way (`CFX_BidiString`), its first word being the last
+/// read.
+fn base_level(text: &str) -> Level {
+    let (mut rtl, mut ltr) = (0u32, 0u32);
+    let mut before = None;
+    for c in text.chars() {
+        let way = match unicode_bidi::bidi_class(c) {
+            BidiClass::R | BidiClass::AL => Some(true),
+            BidiClass::L => Some(false),
+            BidiClass::NSM => before,
+            _ => None,
+        };
+        if way != before {
+            match way {
+                Some(true) => rtl = rtl.saturating_add(1),
+                Some(false) => ltr = ltr.saturating_add(1),
+                None => {}
+            }
+        }
+        before = way;
+    }
+    if rtl > ltr {
+        Level::rtl()
+    } else {
+        Level::ltr()
+    }
 }
 
 /// Converts a visually ordered left-to-right slice of [`PageChar`]s into
-/// logical reading order using UAX #9 level reversal (`unicode-bidi`).
-fn reorder_visual_to_logical(chars: &mut [PageChar]) {
-    if !has_rtl_char(chars) {
+/// logical reading order using UAX #9 level reversal (`unicode-bidi`), `glyphs` the
+/// glyph each is of: one glyph's text is in order already. Its brackets
+/// are left as they are ([`turnable`]).
+fn reorder_visual_to_logical(chars: &mut [PageChar], glyphs: &mut [GlyphOf]) {
+    if !chars.iter().any(|c| is_rtl(c.ch)) {
         return;
     }
     let mut line_str = String::with_capacity(chars.len() * 2);
@@ -1899,14 +2081,20 @@ fn reorder_visual_to_logical(chars: &mut [PageChar]) {
         line_str.push(c.ch);
     }
 
-    let bidi = BidiInfo::new(&line_str, None);
+    let bidi = BidiInfo::new(&line_str, Some(base_level(&line_str)));
     if bidi.paragraphs.is_empty() {
         return;
     }
-    let levels: Vec<u8> = byte_starts
+    let mut levels: Vec<u8> = byte_starts
         .iter()
         .map(|&b| bidi.levels[b].number())
         .collect();
+    // A glyph's characters are read together, as its first is.
+    for i in 1..levels.len() {
+        if glyphs[i].nth == glyphs[i - 1].nth {
+            levels[i] = levels[i - 1];
+        }
+    }
 
     let max_level = levels.iter().copied().max().unwrap_or(0);
     let min_odd = levels
@@ -1917,6 +2105,9 @@ fn reorder_visual_to_logical(chars: &mut [PageChar]) {
         .unwrap_or(0);
     if max_level == 0 || min_odd == 0 {
         return;
+    }
+    for (glyph, level) in glyphs.iter_mut().zip(&levels) {
+        glyph.rtl = level % 2 == 1 && glyph.by.is_some();
     }
 
     // UAX #9 Rule L2: reverse every contiguous sequence at `level >= lv` from
@@ -1932,12 +2123,57 @@ fn reorder_visual_to_logical(chars: &mut [PageChar]) {
                     j += 1;
                 }
                 chars[i..j].reverse();
+                glyphs[i..j].reverse();
+                // Each glyph's own characters stay as they were.
+                let mut from = i;
+                while from < j {
+                    let nth = glyphs[from].nth;
+                    let to = (from..j).find(|&k| glyphs[k].nth != nth).unwrap_or(j);
+                    chars[from..to].reverse();
+                    from = to;
+                }
                 i = j;
             } else {
                 i += 1;
             }
         }
     }
+}
+
+/// Turns the characters of `line` at `at` about.
+fn turn(line: &mut [PageChar], at: &[usize]) {
+    for &i in at {
+        line[i].ch = mirrored(line[i].ch);
+    }
+}
+
+/// The brackets, and signs that are one of a pair as they are, that `chars`, a line in
+/// reading order, has in text written right to left, by where they are in it; and
+/// whether more of the line's brackets open before they close with those as they are
+/// (`Greater`), or each turned about (`Less`).
+fn turnable(chars: &[PageChar], glyphs: &[GlyphOf]) -> (Vec<usize>, Ordering) {
+    let mut at = Vec::new();
+    // The brackets open so far, and those that closed none, each way.
+    let mut open = [0u32; 2];
+    let mut lone = [0u32; 2];
+    for (i, (c, glyph)) in chars.iter().zip(glyphs).enumerate() {
+        let turned = if glyph.rtl { mirrored(c.ch) } else { c.ch };
+        if turned != c.ch {
+            at.push(i);
+        }
+        for (way, ch) in [c.ch, turned].into_iter().enumerate() {
+            if BRACKETS.iter().any(|pair| pair.0 == ch) {
+                open[way] = open[way].saturating_add(1);
+            } else if BRACKETS.iter().any(|pair| pair.1 == ch) {
+                match open[way].checked_sub(1) {
+                    Some(left) => open[way] = left,
+                    None => lone[way] = lone[way].saturating_add(1),
+                }
+            }
+        }
+    }
+    let [as_is, turned] = [0, 1].map(|way| open[way].saturating_add(lone[way]));
+    (at, turned.cmp(&as_is))
 }
 
 fn merge_selection(slice: &[PageChar], lines: &[TextLine]) -> Vec<(Quad, Rect)> {

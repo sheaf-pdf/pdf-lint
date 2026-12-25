@@ -22,6 +22,9 @@ thiserror = "2"
 # Optional Unicode Bidirectional Algorithm support for visual-to-logical RTL
 # reordering in `TextPage` (`text-layout` feature).
 unicode-bidi = { version = "0.3.17", optional = true }
+# Optional compatibility decomposition of the presentation forms a font's text is
+# given in, ligatures' and Arabic letters', in `TextPage` (`text-layout` feature).
+unicode-normalization = { version = "0.1.26", optional = true }
 # Optional extended grapheme clusters (Unicode Standard Annex #29), so that
 # layout can keep a character and its marks together (`text-layout` feature:
 # `TextBoxStyle::clusters`).
@@ -38,7 +41,7 @@ programs = ["pdf-fonts/programs"]
 # Enables `TextPage` reading-order assembly, synthetic spaces/lines, BiDi
 # reordering, selection quads, text search, and multiline `Canvas` layout,
 # in one font or several, a character or a grapheme cluster at a time.
-text-layout = ["dep:unicode-bidi", "dep:unicode-segmentation"]
+text-layout = ["dep:unicode-bidi", "dep:unicode-normalization", "dep:unicode-segmentation"]
 # Forwards `pdf-fonts/predefined-cmaps` so Type 0 fonts using Adobe's
 # predefined CJK CMaps resolve character codes and CIDs from the bundle.
 predefined-cmaps = ["pdf-fonts/predefined-cmaps"]

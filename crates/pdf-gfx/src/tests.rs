@@ -2528,10 +2528,19 @@ fn build_wide_truetype_a() -> Vec<u8> {
     out
 }
 
-/// `content`'s text, `/F1` Helvetica and `/F2` a Type 0 font of codes of two bytes,
-/// its space, code 3, 200 wide and every other glyph 1000.
+/// `content`'s text, `/F1` Helvetica, `/F2` a Type 0 font of codes of two bytes, its
+/// space, code 3, 200 wide and every other glyph 1000, and `/F3` Helvetica with a
+/// `/ToUnicode` that says its digits are, from 1, a ligature of f and i, a Hebrew alef
+/// and bet, a shin with its dot, a soft hyphen, a character past U+FFFF, and an Arabic
+/// ligature of lam and alef.
 #[cfg(feature = "text-layout")]
 fn text_shown(content: &str) -> crate::TextPage {
+    text_shown_by(content, crate::TextPageOpts::DEFAULT)
+}
+
+/// [`text_shown`], by `opts`.
+#[cfg(feature = "text-layout")]
+fn text_shown_by(content: &str, opts: crate::TextPageOpts) -> crate::TextPage {
     let mut store = Store::default();
     let to_unicode = store.put_stream(
         dict! {},
@@ -2559,14 +2568,23 @@ fn text_shown(content: &str) -> crate::TextPage {
         "DescendantFonts" => vec![Object::from(descendant)],
         "ToUnicode" => to_unicode,
     };
-    let fonts = dict! { "F1" => Std14::Helvetica.dict(), "F2" => wide };
+    let mut mapped = Std14::Helvetica.dict();
+    let to_unicode = store.put_stream(
+        dict! {},
+        b"1 begincodespacerange <00> <FF> endcodespacerange\n\
+          7 beginbfchar <31> <FB01> <32> <05D0> <33> <05D1> <34> <FB2A> <35> <00AD> \
+          <36> <D835DEFD> <37> <FEFB> endbfchar"
+            .to_vec(),
+    );
+    mapped.set("ToUnicode", to_unicode);
+    let fonts = dict! { "F1" => Std14::Helvetica.dict(), "F2" => wide, "F3" => mapped };
     let resources = Object::from(dict! { "Font" => fonts });
     crate::TextPage::extract(
         store.as_streams(),
         &Concat::new(&[content.as_bytes()]),
         Some(&resources),
         &Fonts::default(),
-        crate::TextPageOpts::DEFAULT,
+        opts,
         &mut Budget::default(),
     )
     .expect("within the budget")
@@ -2626,6 +2644,181 @@ fn text_page_puts_spaces_and_line_ends_where_pdfium_does() {
         let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
         assert_eq!(page.text(), expected, "{content}");
     }
+}
+
+/// What a page's text has for what its fonts say: as PDFium (chromium/8152) reads the
+/// page.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_reads_the_characters_pdfium_does() {
+    for (content, expected) in [
+        // A presentation form is its letters, in the order they're read.
+        ("(of1ce) Tj", "office"),
+        ("(4) Tj", "\u{5E9}\u{5C1}"),
+        ("(7) Tj", "\u{644}\u{627}"),
+        ("(6) Tj", "\u{1D6FD}"),
+        // WinAnsi's second hyphen is a hyphen; a font may say it's a soft one.
+        ("/F1 12 Tf (well\\255known) Tj", "well-known"),
+        ("(par5ty) Tj", "par\u{AD}ty"),
+        // Text written right to left, each of its glyphs where it's seen.
+        ("(32) Tj", "\u{5D0}\u{5D1}"),
+        // Its brackets are turned about.
+        ("(\\(32\\)) Tj", "(\u{5D0}\u{5D1})"),
+        ("([32]) Tj", "[\u{5D0}\u{5D1}]"),
+        // A line most of whose words are, is; one of whose are the other way isn't.
+        ("(32 ab 23) Tj", "\u{5D1}\u{5D0} ab \u{5D0}\u{5D1}"),
+        ("(ab 32 cd) Tj", "ab \u{5D0}\u{5D1} cd"),
+        // An /ActualText is in the order it's read.
+        (
+            "/Span << /ActualText <FEFF05D005D1> >> BDC (ab) Tj EMC",
+            "\u{5D0}\u{5D1}",
+        ),
+        (
+            "/Span << /ActualText <FEFF05D0002805D10029> >> BDC (ab) Tj EMC",
+            "\u{5D0}(\u{5D1})",
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F3 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), expected, "{content}");
+    }
+}
+
+/// A bracket in text written right to left that its font says is the one it's read as is
+/// left as it is, as the brackets of its line, or else of the page's others, show by
+/// which of them open.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_reads_a_bracket_the_way_its_line_s_open() {
+    for (content, expected) in [
+        ("(\\)32\\() Tj", "(\u{5D0}\u{5D1})"),
+        // One alone, by itself as it's seen, and by the page's others.
+        ("(32\\() Tj", ")\u{5D0}\u{5D1}"),
+        (
+            "(\\)32\\() Tj 0 -14 Td (32\\() Tj",
+            "(\u{5D0}\u{5D1})\n(\u{5D0}\u{5D1}",
+        ),
+        (
+            "(\\(32\\)) Tj 0 -14 Td (32\\)) Tj",
+            "(\u{5D0}\u{5D1})\n(\u{5D0}\u{5D1}",
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F3 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), expected, "{content}");
+    }
+}
+
+/// One glyph's characters, a ligature's or an `/ActualText`'s, share its room along the
+/// way they run, whichever way that is: right to left where they're read so.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_shares_a_glyph_s_room_along_its_text() {
+    let up = "0 1 -1 0 300 200 Tm";
+    for (content, x) in [
+        ("50 700 Td (1) Tj", true),
+        ("50 700 Td (7) Tj", true),
+        (&format!("{up} (1) Tj")[..], false),
+        (
+            &format!("/Span << /ActualText (Up) >> BDC {up} (ab) Tj EMC"),
+            false,
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F3 12 Tf {content} ET"));
+        let [first, second] = page.chars() else {
+            panic!("two characters of {content}: {:?}", page.text());
+        };
+        let [a, b] = [first, second].map(|c| c.quad.bounds());
+        // Read right to left, the first is the one further on.
+        let [a, b] = if a.x0 > b.x0 || a.y0 > b.y0 {
+            [b, a]
+        } else {
+            [a, b]
+        };
+        assert_eq!(
+            content.contains("(7)"),
+            first.quad.bounds() == b,
+            "{content}"
+        );
+        let (met, level) = if x {
+            ([a.x1, b.x0], [a.y0, b.y0, a.y1, b.y1])
+        } else {
+            ([a.y1, b.y0], [a.x0, b.x0, a.x1, b.x1])
+        };
+        assert!((met[0] - met[1]).abs() < 0.001, "{content}: {a:?} {b:?}");
+        assert!(
+            (level[0] - level[1]).abs() < 0.001,
+            "{content}: {a:?} {b:?}"
+        );
+        assert!(
+            (level[2] - level[3]).abs() < 0.001,
+            "{content}: {a:?} {b:?}"
+        );
+        // Each runs the way its text does.
+        for c in [first, second] {
+            let [from, to, ..] = c.quad.0;
+            let (on, off) = if x {
+                (to.x - from.x, to.y - from.y)
+            } else {
+                (to.y - from.y, to.x - from.x)
+            };
+            assert!(on > 1.0 && off.abs() < 0.001, "{content}: {:?}", c.quad);
+        }
+    }
+}
+
+/// What's level on a page as its `/Rotate` shows it is put in order across it, though
+/// most of its text runs another way.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_takes_the_way_across_from_the_page_s_rotation() {
+    let content = "BT /F1 12 Tf 0 1 -1 0 300 260 Tm (world) Tj 0 1 -1 0 300 220 Tm (hello) Tj \
+        1 0 0 1 50 700 Tm (a line of text that runs along the page) Tj ET";
+    let read = |rotation| {
+        let opts = crate::TextPageOpts::DEFAULT.with_rotation(rotation);
+        let page = text_shown_by(content, opts);
+        page.text().lines().next().map(String::from)
+    };
+    assert_eq!(read(None).as_deref(), Some("world hello"));
+    assert_eq!(read(Some(Rotation::R0)).as_deref(), Some("world hello"));
+    assert_eq!(read(Some(Rotation::R90)).as_deref(), Some("hello world"));
+}
+
+/// A glyph shown alone whose outline can't be told, one of a font FreeType draws only
+/// hinted, is read; a space of it is only where the gap it's in is one.
+#[cfg(all(feature = "text-layout", feature = "programs"))]
+#[test]
+fn text_page_reads_a_glyph_of_no_known_outline() {
+    let program = build_wide_truetype_a();
+    let mut store = Store::default();
+    let file = store.put_stream(dict! { "Length1" => program.len() as i64 }, program);
+    let descriptor = store.put(Object::from(dict! {
+        "Type" => Object::name("FontDescriptor"),
+        "FontName" => Object::name("DFKaiShu"),
+        "Flags" => 32,
+        "Ascent" => 800,
+        "Descent" => -200,
+        "FontFile2" => file,
+    }));
+    let font = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("TrueType"),
+        "BaseFont" => Object::name("DFKaiShu"),
+        "FirstChar" => 65,
+        "LastChar" => 65,
+        "Widths" => vec![Object::from(600)],
+        "Encoding" => Object::name("WinAnsiEncoding"),
+        "FontDescriptor" => descriptor,
+    };
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => font } });
+    let page = crate::TextPage::extract(
+        store.as_streams(),
+        &Concat::new(&[b"BT /F1 10 Tf 50 700 Td (A) Tj ET"]),
+        Some(&resources),
+        &Fonts::default(),
+        crate::TextPageOpts::DEFAULT,
+        &mut Budget::default(),
+    )
+    .expect("within the budget");
+    assert_eq!(page.text(), "A");
 }
 
 /// A space drawn is itself, where it's drawn, and one put in a gap is generated.
