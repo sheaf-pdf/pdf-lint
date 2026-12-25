@@ -599,10 +599,10 @@ linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-stru
 
 # Package pdfs as a publish would, pdf-objects, pdf-crypt, pdf-color,
 # pdf-images, pdf-filters, pdf-structure, pdf-content-streams,
-# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster and
-# pdf-linearize beside it while the versions it and they name aren't
-# published; `_package` says what's checked.
-pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
+# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-signatures,
+# pdf-raster and pdf-linearize beside it while the versions it and they name
+# aren't published; `_package` says what's checked.
+pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-signatures" "pdf-raster" "pdf-linearize")
 
 # Package pdf-arlington as a publish would, the model it embeds with its
 # licence and notice beside its sources, and pdf-objects, pdf-color and

@@ -883,6 +883,7 @@ dependencies = [
  "pdf-objects",
  "pdf-raster",
  "pdf-semantics",
+ "pdf-signatures",
  "pdf-structure",
  "pdf-tokenizer",
  "thiserror",

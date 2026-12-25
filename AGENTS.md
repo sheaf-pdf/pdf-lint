@@ -10,10 +10,10 @@ This document gives developers and coding agents a fast mental model of the work
 
 ```text
                      ┌───────────────┐                         ┌───────────────┐
-                     │     pdfs      │                         │   pdf-lint    │
-                     └─┬─────┬───┬───┘                         └─┬─────┬─────┬─┘
-                   ┌───┘     ┆   └──────┬─────┐       ┌──────┬───┘     │     └──────────────┐
-                   │         ▼          │     ▼       ▼      │         │                    ▼
+        ┌┄┄┄┄┄┄┄┄┄┄┄┄┤     pdfs      │                         │   pdf-lint    │
+        ┆            └─┬─────┬───┬───┘                         └─┬─────┬─────┬─┘
+        ┆          ┌───┘     ┆   └──────┬─────┐       ┌──────┬───┘     │     └──────────────┐
+        ▼          │         ▼          │     ▼       ▼      │         │                    ▼
 ┌───────────────┐  │ ┌───────────────┐  │ ┌───────────────┐  │         │            ┌───────────────┐
 │pdf-signatures │┌─│─┤  pdf-raster   │  │ │ pdf-linearize ├┐ │         │            │ pdf-arlington │
 └───────┬───────┘│ │ └───────┬───────┘  │ └─┬─────┬─────┬─┘│ │         │            └───────────┬───┘
@@ -93,7 +93,7 @@ What each of the workspace's crates depends on of the family's (its members, `cc
 | `pdf-signatures` | zero-io | `pdf-forms`, `pdf-objects` |  |
 | `pdf-raster` | zero-io | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images`, `pdf-objects`, `pdf-semantics` |  |
 | `pdf-raster-oracle` | internal | `pdf-gfx`, `pdf-raster`, `pdfs` | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-images`, `pdf-objects`, `pdf-semantics` |
-| `pdfs` | io | `ccitt`, `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-crypt`, `pdf-filters`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images?`, `pdf-linearize`, `pdf-objects`, `pdf-raster?`, `pdf-semantics`, `pdf-structure`, `pdf-tokenizer` |  |
+| `pdfs` | io | `ccitt`, `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-crypt`, `pdf-filters`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images?`, `pdf-linearize`, `pdf-objects`, `pdf-raster?`, `pdf-semantics`, `pdf-signatures?`, `pdf-structure`, `pdf-tokenizer` |  |
 | `pdf-linearize` | zero-io | `pdf-content-streams?`, `pdf-objects`, `pdf-semantics?`, `pdf-structure?` |  |
 | `pdf-linearize-lopdf` | internal | `pdf-linearize` |  |
 | `pdf-arlington` | zero-io | `pdf-color`, `pdf-objects` |  |
@@ -176,7 +176,7 @@ Every recipe builds without incremental state, as CI does: the justfile exports 
 Several automated tests enforce strict consistency across code and documentation:
 
 1. **Feature-matrix compilation & rustdoc (`ci/feature-matrix.tsv`; `just clippy`, `just test`, `just doc`, `just msrv`):**
-   One table (`ci/feature-matrix.tsv`, validated against `cargo metadata` by `crates/pdf-fixtures/tests/layers.rs`) drives the per-crate feature combinations across `clippy`, `test`, `doc`, and `msrv` (e.g., `pdf-color` with and without `icc`, `pdf-images` without default features and with `icc`/`simd`/`zlib-rs`, `pdf-semantics` without `clock`, `pdf-linearize` without `family`, `pdf-fonts` without `programs` and with `embed` alone, `pdf-gfx`, `pdf-annots`, and `pdf-forms` without `programs`/`text-layout`, `pdf-gfx` and `pdf-forms` with `embed` alone and with `embed` and `text-layout`, `pdf-signatures`, whose own `pdf-forms` has no features, `pdf-raster` without `programs`/`text-layout`/`icc`, `pdfs` without default features, with `images` alone, with `raster` alone, with `embed` alone, with `text-layout` alone (linted), and with `pdfium` alone, `pdf-filters` with only `zlib-rs`). Avoid unguarded `[`intra_doc_links`]` or doctests that reference feature-gated items when those features are off.
+   One table (`ci/feature-matrix.tsv`, validated against `cargo metadata` by `crates/pdf-fixtures/tests/layers.rs`) drives the per-crate feature combinations across `clippy`, `test`, `doc`, and `msrv` (e.g., `pdf-color` with and without `icc`, `pdf-images` without default features and with `icc`/`simd`/`zlib-rs`, `pdf-semantics` without `clock`, `pdf-linearize` without `family`, `pdf-fonts` without `programs` and with `embed` alone, `pdf-gfx`, `pdf-annots`, and `pdf-forms` without `programs`/`text-layout`, `pdf-gfx` and `pdf-forms` with `embed` alone and with `embed` and `text-layout`, `pdf-signatures`, whose own `pdf-forms` has no features, `pdf-raster` without `programs`/`text-layout`/`icc`, `pdfs` without default features, with `images` alone, with `raster` alone, with `embed` alone, with `text-layout` alone (linted), with `pdfium` alone, with `signatures` alone, and with `signatures` beside its defaults, which its signature tests run in alone, `pdf-filters` with only `zlib-rs`). Avoid unguarded `[`intra_doc_links`]` or doctests that reference feature-gated items when those features are off.
 2. **README doctests & `lib.rs` first-example parity:**
    Each library crate compiles its `README.md` via `#[cfg(doctest)] #[doc = include_str!("../README.md")]`. A single workspace test in `crates/pdf-fixtures/tests/layers.rs` (`every_published_crates_readme_keeps_its_links_and_first_example`) asserts for `pdfs`, `pdf-raster`, `pdf-signatures`, `pdf-forms`, `pdf-annots`, `pdf-gfx`, `pdf-fonts`, `pdf-images`, `pdf-crypt`, `pdf-linearize`, `pdf-semantics`, `pdf-content-streams`, and `pdf-objects` that the **first** ` ```rust ` block in `README.md` matches the **first** ` ``` ` block in `src/lib.rs` (`//!`) line-for-line.
 3. **README URLs & license links:**

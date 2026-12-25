@@ -659,37 +659,16 @@ impl<S: ByteSource> Pdf<S> {
         sink: &mut K,
     ) -> Result<Option<pdf_forms::Form<'_>>, Error> {
         phase!(DEBUG, "form");
-        use pdf_semantics::Error::Pages;
-
-        let catalog = self.catalog()?;
-        // A tree that's no use for its pages is no reason to go without the
-        // form; one that doesn't read may be, read otherwise.
-        let table = match self.cached_page_table() {
-            Ok(table) => Some(table),
-            Err(Error::Semantics(Pages(
-                pages::Error::NoPages
-                | pages::Error::Cycle
-                | pages::Error::ParentLoop
-                | pages::Error::TooDeep
-                | pages::Error::TooManyPages,
-            ))) => None,
-            Err(error) => return Err(error),
-        };
-        let listed = table.into_iter().flat_map(|table| {
-            (0..table.len()).filter_map(|index| {
-                let page = table.get(&self.reading, index)?;
-                Some(pdf_forms::FormPage::new(index, page.dict?, page.id))
-            })
-        });
-        let read = pdf_forms::Form::read_on(
-            &self.reading,
+        let (reading, catalog) = (&self.reading, self.catalog()?);
+        let table = pages_if_any(self.cached_page_table())?;
+        form_of(
+            reading,
             catalog,
-            listed,
+            table,
             self.rules,
             &mut self.budget(),
             sink,
-        );
-        Ok(read?)
+        )
     }
 
     pub(crate) fn cached_page_table(&self) -> Result<&pages::PageTable, Error> {
@@ -698,8 +677,7 @@ impl<S: ByteSource> Pdf<S> {
         }
         phase!(DEBUG, "pages", pdfium = matches!(self.rules, Rules::Pdfium));
         let catalog = self.catalog()?;
-        let walked = pages::pages(&self.reading, catalog, self.rules, &mut ())?;
-        let tbl = pages::PageTable::from_pages(&self.reading, &walked);
+        let tbl = page_table(&self.reading, catalog, self.rules)?;
         let _ = self.pages_cache.set(tbl);
         Ok(self.pages_cache.get().expect("just initialized"))
     }
@@ -871,6 +849,55 @@ impl<S: ByteSource> Pdf<S> {
     pub fn faults(&self) -> Vec<(Place, read::Fault)> {
         self.reading.faults()
     }
+}
+
+/// The pages of the file `reading` reads, whose catalog is `catalog`.
+pub(crate) fn page_table<S: ByteSource>(
+    reading: &Reading<S>,
+    catalog: &Dict,
+    rules: Rules,
+) -> Result<pages::PageTable, Error> {
+    let walked = pages::pages(reading, catalog, rules, &mut ())?;
+    Ok(pages::PageTable::from_pages(reading, &walked))
+}
+
+/// The pages a form is read on: none where the tree is no use for them, which
+/// is no reason to go without the form. A tree that doesn't read may be, read
+/// otherwise, and is an error still.
+pub(crate) fn pages_if_any<T>(table: Result<T, Error>) -> Result<Option<T>, Error> {
+    use pdf_semantics::Error::Pages;
+    match table {
+        Ok(table) => Ok(Some(table)),
+        Err(Error::Semantics(Pages(
+            pages::Error::NoPages
+            | pages::Error::Cycle
+            | pages::Error::ParentLoop
+            | pages::Error::TooDeep
+            | pages::Error::TooManyPages,
+        ))) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The form of the file `reading` reads, whose catalog is `catalog` and whose
+/// pages are `table`'s.
+pub(crate) fn form_of<'r, S: ByteSource, K: Sink<pdf_forms::Fault> + ?Sized>(
+    reading: &'r Reading<S>,
+    catalog: &'r Dict,
+    table: Option<&'r pages::PageTable>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut K,
+) -> Result<Option<pdf_forms::Form<'r>>, Error> {
+    let listed = table.into_iter().flat_map(|table| {
+        (0..table.len()).filter_map(|index| {
+            let page = table.get(reading, index)?;
+            Some(pdf_forms::FormPage::new(index, page.dict?, page.id))
+        })
+    });
+    Ok(pdf_forms::Form::read_on(
+        reading, catalog, listed, rules, budget, sink,
+    )?)
 }
 
 /// A file's pages, in order, as [`Pdf::pages`] lists them: pdf-semantics'

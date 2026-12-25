@@ -185,8 +185,9 @@
 # catalog, `/Info`, claims, pages, each page's content joined within its bounds
 # and its operations walked, its fonts and its text, which fails only as its
 # content does, its linearization's verdict, holding only where it's
-# linearized, and its form's fields; its file edited, a page added and a
-# `/FreeText` whose font the form is to hold, and saved, written or refused,
+# linearized, its form's fields, and its signatures, each held to its bytes;
+# its file edited, a page added and a `/FreeText` whose font the form is to
+# hold, and saved, written or refused,
 # the font in the form's fonts under the name its `/DA` gives wherever it's
 # added; and its document written in the clear and under a new
 # encryption, its key drawn from the input, read locked, each page's content
@@ -276,10 +277,11 @@ pdf-forms = { path = "../crates/pdf-forms", features = ["embed"], optional = tru
 pdf-linearize = { path = "../crates/pdf-linearize", features = ["insecure-test-writer"], optional = true }
 # The library alone, without the command line's crates.
 pdf-lint = { path = "../crates/pdf-lint", default-features = false, optional = true }
-# With its defaults, as a user builds it, and its test writer, so the pdfs
+# With its defaults, as a user builds it; with signatures, which are off by
+# default and which the pdfs target reads; and with its test writer, so the
 # target's new encryption is drawn from the input and every IV derived: an
 # input writes the same bytes each run, and a saved one reruns as it ran.
-pdfs = { path = "../crates/pdfs", features = ["insecure-test-writer"], optional = true }
+pdfs = { path = "../crates/pdfs", features = ["insecure-test-writer", "signatures"], optional = true }
 pdf-objects = { path = "../crates/pdf-objects", optional = true }
 pdf-raster = { path = "../crates/pdf-raster", optional = true }
 # With its default features, so the semantics target fuzzes the clock's
