@@ -113,12 +113,14 @@ impl Cms {
     }
 
     /// A timestamp token whose imprint is `value`, by `digest`: what its own
-    /// signed attributes hold is another digest.
+    /// signed attributes hold is the digest of the TSTInfo the imprint is in.
     fn token(digest: &'static str, value: &[u8]) -> Self {
+        let info = tst_info(digest, value);
         Self {
             content_type: TST_INFO,
-            content: Some(tst_info(digest, value)),
-            ..Self::new(SHA256, &[9; 32])
+            digests: Self::new(SHA256, &sha256(&info)).digests,
+            content: Some(info),
+            ..Self::new(SHA256, &[])
         }
     }
 
@@ -871,7 +873,8 @@ fn a_key_is_charged_for() {
 }
 
 /// A timestamp is checked by the imprint in its token, not by the digest its
-/// signed attributes hold, which is of the token's own content.
+/// signed attributes hold, which is of the token's own content, and is held to
+/// that: an imprint written over in a token that was signed says nothing.
 #[test]
 fn a_timestamp_is_held_to_its_imprint() {
     let file = signed_by(|signed| Cms::token(SHA512, &Sha512::digest(signed)).der());
@@ -882,6 +885,33 @@ fn a_timestamp_is_held_to_its_imprint() {
     file[at] ^= 1;
     let broken = Integrity::Broken(checked(Digest::Sha512));
     assert_eq!(whole(&file)[0].0, broken);
+
+    // The imprint made to match, and the digest of what it's in left as it
+    // was: with signed attributes, and with a value alone.
+    let honest = Cms::token(SHA256, &sha256(b"what was stamped"));
+    let written_over = Cms {
+        content: Some(tst_info(SHA256, &sha256(DATA))),
+        ..honest.clone()
+    };
+    let encapsulated = unknown(Unchecked::Encapsulated);
+    assert_eq!(of(&written_over.der()), encapsulated);
+    assert_eq!(of(&indefinite(&written_over.der())), encapsulated);
+    let broken = Integrity::Broken(checked(Digest::Sha256));
+    assert_eq!(of(&honest.der()), broken);
+    let valued = |content: &[u8]| Cms {
+        content_type: TST_INFO,
+        content: Some(tst_info(SHA256, &sha256(DATA))),
+        ..Cms::valued(value(&info(SHA256, &sha256(content))), own_certificate())
+    };
+    let stamped = tst_info(SHA256, &sha256(DATA));
+    assert_eq!(of(&valued(&stamped).der()), INTACT);
+    assert_eq!(of(&valued(b"another").der()), encapsulated);
+    // A digest of the content that isn't computed can't be held to it.
+    let gost = Cms {
+        digest: GOST,
+        ..Cms::token(SHA256, &sha256(DATA))
+    };
+    assert_eq!(of(&gost.der()), unknown(Unchecked::Algorithm(GOST.into())));
 
     // A token of no content, and of content that's no TSTInfo.
     let token = Cms::token(SHA256, &sha256(DATA));

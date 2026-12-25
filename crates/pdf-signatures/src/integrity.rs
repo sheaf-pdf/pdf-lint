@@ -167,8 +167,9 @@ pub enum Unchecked {
     #[error("the signature's algorithm, {0}, isn't one that's checked here")]
     Algorithm(Box<str>),
     /// It holds content of its own, and its digest isn't the file's: it may
-    /// be that content's. Or, in an `adbe.pkcs7.sha1` signature, whose content
-    /// is the file's digest, it isn't that content's.
+    /// be that content's. Or, in an `adbe.pkcs7.sha1` signature or a timestamp
+    /// token, whose content holds the file's digest, it isn't that content's:
+    /// the content was changed since, or was never what was signed.
     #[error("the signature holds content of its own, and its digest isn't told to be the file's")]
     Encapsulated,
     /// The bytes named, or some of them, were made to have the SHA-1 digest
@@ -227,7 +228,8 @@ impl Signature<'_> {
     /// **It doesn't say the signature is valid** ([`Integrity`]).
     ///
     /// The digest is the one the signature's signed attributes hold (RFC
-    /// 5652, 11.2), or a timestamp token's imprint (RFC 3161, 2.4.2). A
+    /// 5652, 11.2), or a timestamp token's imprint (RFC 3161, 2.4.2), where
+    /// the token's attributes hold the digest of the content it's in. A
     /// signature that signs no attributes has it in its value alone, which is
     /// opened with the RSA key of the certificate it names: whose that is, it
     /// doesn't say, and anyone could have put it there. The two deprecated

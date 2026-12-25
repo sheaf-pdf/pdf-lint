@@ -138,11 +138,16 @@ impl Signed {
         })
     }
 
-    /// The digest it says the file's bytes have.
+    /// The digest it says the file's bytes have: of a timestamp token, its
+    /// imprint, once the token's own digest is held to the content the imprint
+    /// is in (RFC 5652, 5.4).
     pub(crate) fn claim(&self, budget: &mut Budget) -> Result<Claim, Stop> {
         if self.content.econtent_type == TST_INFO {
             let info = self.content.econtent.as_ref();
-            return imprint(info.ok_or(Unchecked::Malformed)?);
+            let info = octets(info.ok_or(Unchecked::Malformed)?)?;
+            let claim = imprint(&info)?;
+            self.hold(&info, budget)?;
+            return Ok(claim);
         }
         Ok(Claim {
             encapsulated: self.content.econtent.is_some(),
@@ -168,9 +173,17 @@ impl Signed {
         if content.len() != length {
             return self.claim(budget);
         }
+        self.hold(&content, budget)?;
+        Ok(Claim::new(Digest::Sha1, &content)?)
+    }
+
+    /// Holds its own digest to `content`, its content:
+    /// [`Unchecked::Encapsulated`] where it's of something else, so that what
+    /// the content says of the file isn't what was signed.
+    fn hold(&self, content: &[u8], budget: &mut Budget) -> Result<(), Stop> {
         let own = self.content_digest(budget)?;
-        let whole = 0..length as u64;
-        let hash = hashed(own.digest, &content[..], slice::from_ref(&whole), budget)?;
+        let whole = 0..content.len() as u64;
+        let hash = hashed(own.digest, content, slice::from_ref(&whole), budget)?;
         let signed = match &own.opened {
             Some(value) => value.signs(own.digest, &hash, budget)?,
             None => true,
@@ -178,7 +191,7 @@ impl Signed {
         if hash != own.value || !signed {
             return Err(Unchecked::Encapsulated.into());
         }
-        Ok(Claim::new(Digest::Sha1, &content)?)
+        Ok(())
     }
 
     /// The digest of its content: what its signed attributes hold, or, of one
@@ -219,11 +232,10 @@ pub(crate) fn reader(ber: &[u8]) -> Result<SliceReader<'_>, Stop> {
     )?)
 }
 
-/// A timestamp token's messageImprint, out of the TSTInfo (RFC 3161, 2.4.2)
-/// that `content`, its content, holds.
-fn imprint(content: &Any) -> Result<Claim, Stop> {
-    let info = octets(content)?;
-    let (named, value) = reader(&info)?.sequence(|info| {
+/// A timestamp token's messageImprint, out of its content, the TSTInfo `info`
+/// (RFC 3161, 2.4.2).
+fn imprint(info: &[u8]) -> Result<Claim, Stop> {
+    let (named, value) = reader(info)?.sequence(|info| {
         // The version, and the authority's policy.
         let _: (AnyRef<'_>, AnyRef<'_>) = (info.decode()?, info.decode()?);
         let imprint = info.sequence(digest_info)?;
