@@ -1,0 +1,508 @@
+//! What a form's template reads as: its fields by the names an AcroForm gives
+//! them, and each way it doesn't read.
+
+use pdf_objects::fault::Place;
+use pdf_objects::limits::Bounds;
+use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::{ObjectId, WithStreams};
+
+use super::tests::{A, B, WHOLE, catalog, datasets, objects, text, to};
+use super::{Encoding, Part, Stop, StopWhy, Unread, Xfa, XfaFieldKind};
+use crate::hygiene::{bounded, long, one_line};
+use crate::limits::Caps;
+use crate::{Error, Fault};
+
+/// A template packet that holds `inside`.
+fn template(inside: &str) -> String {
+    format!("<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\">{inside}</template>")
+}
+
+/// What `with` makes of the XFA whose packets are `named`, one or two, each
+/// a name and its data, or the one stream with no name, and of what's told;
+/// what's read is alike with no sink.
+fn read_in<T>(
+    named: &[(Option<&str>, &[u8])],
+    caps: &Caps,
+    bounds: &Bounds,
+    with: impl Fn(&Xfa<'_>, Vec<(Place, Fault)>) -> T,
+) -> Result<T, Error> {
+    let store = objects(vec![]);
+    let mut array = Vec::new();
+    for (at, (name, _)) in named.iter().enumerate() {
+        array.extend([text(name.unwrap_or_default()), to(at as u32 + 1)]);
+    }
+    let catalog = match named {
+        [(None, _)] => catalog(to(1)),
+        _ => catalog(array),
+    };
+    let file = WithStreams::new(&store, |id: ObjectId, _: usize| {
+        Ok(named[id.number as usize - 1].1.to_vec())
+    });
+    let mut told: Vec<(Place, Fault)> = Vec::new();
+    let budget = &mut bounds.budget();
+    let read = Xfa::read_under(file, &catalog, Rules::Pdfium, caps, budget, &mut told);
+    let budget = &mut bounds.budget();
+    let quiet = Xfa::read_under(file, &catalog, Rules::Pdfium, caps, budget, &mut ());
+    let (read, quiet) = match (read, quiet) {
+        (Ok(read), Ok(quiet)) => (read.unwrap(), quiet.unwrap()),
+        (Err(error), Err(_)) => return Err(error),
+        (read, quiet) => panic!("{read:?} and {quiet:?} with no sink"),
+    };
+    assert_eq!(format!("{read:?}"), format!("{quiet:?}"));
+    // A long name over many fields would be built for each.
+    if read.fields().len() < 1_000 {
+        assert_eq!(names(&read), names(&quiet));
+    }
+    Ok(with(&read, told))
+}
+
+/// The full name of each of `xfa`'s fields, which ends in its own name.
+fn names(xfa: &Xfa<'_>) -> Vec<String> {
+    let each = xfa.fields().iter().enumerate().map(|(index, field)| {
+        let full = xfa.full_name(index).unwrap();
+        if let Some(name) = field.name() {
+            let own = full.rsplit_once('[').unwrap().0;
+            assert!(own.ends_with(&name.replace('.', "\\.")), "{full} {name}");
+        }
+        full
+    });
+    each.collect()
+}
+
+/// How far the template packet `packet` read, its fields' names, and what's
+/// told.
+fn read(packet: &[u8]) -> (Part, Vec<String>, Vec<Fault>) {
+    let named = [(Some("template"), packet)];
+    let read = read_in(&named, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, told| {
+        assert_eq!(xfa.datasets(), &Part::Absent);
+        let told = told.into_iter().map(|(_, fault)| fault).collect();
+        (xfa.template().clone(), names(xfa), told)
+    });
+    read.unwrap()
+}
+
+/// Holds the fields of a template that holds `inside`, read whole with nothing
+/// told, to be named `expected`.
+#[track_caller]
+fn named(inside: &str, expected: &[&str]) {
+    let (part, names, told) = read(template(inside).as_bytes());
+    assert_eq!((part, told), (WHOLE, vec![]), "{inside}");
+    assert_eq!(names, expected);
+}
+
+/// A named object is counted among those of its name, whatever their kinds, in
+/// the object they're in.
+#[test]
+fn a_named_object_is_placed_among_its_name() {
+    named(
+        "<subform name=\"form1\">\
+         <field name=\"a\"/><field name=\"b\"/><field name=\"a\"/>\
+         <draw name=\"a\"/><field name=\"a\"/>\
+         <subform name=\"Row\"><field name=\"a\"/></subform>\
+         <subform name=\"Row\"><field name=\"a\"/><exclGroup name=\"a\"/></subform>\
+         <exclGroup name=\"Row\"/>\
+         </subform>\
+         <subform name=\"form1\"><field name=\"a\"/></subform>",
+        &[
+            "form1[0].a[0]",
+            "form1[0].b[0]",
+            "form1[0].a[1]",
+            "form1[0].a[3]",
+            "form1[0].Row[0].a[0]",
+            "form1[0].Row[1].a[0]",
+            "form1[0].Row[1].a[1]",
+            "form1[0].Row[2]",
+            "form1[1].a[0]",
+        ],
+    );
+}
+
+/// An object with no name goes by its kind, and is counted among all of that
+/// kind, named ones too. An empty name is none.
+#[test]
+fn an_unnamed_object_is_placed_among_its_kind() {
+    named(
+        "<subform name=\"f\">\
+         <field/><field name=\"a\"/><field name=\"\"/><draw/><exclGroup/>\
+         <subform name=\"s\"/><subform><field/></subform>\
+         <exclGroup name=\"g\"/><exclGroup/>\
+         <area><field name=\"in\"/></area><subformSet><field name=\"in\"/></subformSet>\
+         </subform>",
+        &[
+            "f[0].#field[0]",
+            "f[0].a[0]",
+            "f[0].#field[2]",
+            "f[0].#exclGroup[0]",
+            "f[0].#subform[1].#field[3]",
+            "f[0].g[0]",
+            "f[0].#exclGroup[2]",
+            "f[0].#area[0].in[0]",
+            "f[0].#subformSet[0].in[1]",
+        ],
+    );
+}
+
+/// An unnamed subform counts nothing of its own: what's in it is counted with
+/// what's around it, however deep.
+#[test]
+fn an_unnamed_subform_lends_its_count() {
+    named(
+        "<subform name=\"f\"><field name=\"a\"/>\
+         <subform><field name=\"a\"/><subform><subform><field name=\"a\"/></subform></subform></subform>\
+         <subform><field name=\"a\"/></subform><field name=\"a\"/></subform>",
+        &[
+            "f[0].a[0]",
+            "f[0].#subform[0].a[1]",
+            "f[0].#subform[0].#subform[1].#subform[2].a[2]",
+            "f[0].#subform[3].a[3]",
+            "f[0].a[4]",
+        ],
+    );
+    // One at the top, with no named one around it.
+    named(
+        "<subform><field name=\"a\"/><subform/></subform><subform><field name=\"a\"/></subform>",
+        &["#subform[0].a[0]", "#subform[2].a[1]"],
+    );
+}
+
+/// An area and a set of subforms count nothing of their own either, with a name
+/// or without, and are in the path.
+#[test]
+fn areas_and_sets_of_subforms_lend_their_count() {
+    for object in ["area", "subformSet"] {
+        named(
+            &format!(
+                "<subform name=\"f\"><{object} name=\"o\"><field name=\"a\"/>\
+                 <subform name=\"s\"><field name=\"a\"/></subform></{object}>\
+                 <{object} name=\"o\"><field name=\"a\"/></{object}>\
+                 <field name=\"a\"/><subform name=\"s\"><field name=\"a\"/></subform></subform>"
+            ),
+            &[
+                "f[0].o[0].a[0]",
+                "f[0].o[0].s[0].a[0]",
+                "f[0].o[1].a[1]",
+                "f[0].a[2]",
+                "f[0].s[1].a[0]",
+            ],
+        );
+    }
+}
+
+/// A set of pages counts its own, unnamed too, so a page's field isn't the
+/// body's; an unnamed page is counted in its set.
+#[test]
+fn a_set_of_pages_counts_its_own() {
+    named(
+        "<subform name=\"f\"><pageSet>\
+         <pageArea name=\"Page1\"><contentArea name=\"a\"/><field name=\"a\"/></pageArea>\
+         <pageArea><contentArea/><field name=\"b\"/></pageArea>\
+         <pageArea><field name=\"b\"/></pageArea></pageSet>\
+         <subform name=\"Page1\"><field name=\"a\"/></subform><field name=\"b\"/></subform>",
+        &[
+            "f[0].#pageSet[0].Page1[0].a[1]",
+            "f[0].#pageSet[0].#pageArea[1].b[0]",
+            "f[0].#pageSet[0].#pageArea[2].b[1]",
+            "f[0].Page1[0].a[0]",
+            "f[0].b[0]",
+        ],
+    );
+}
+
+/// The fields in an exclusion group are its buttons, and nothing in a field is
+/// one; an unnamed group's are counted with what's around it.
+#[test]
+fn a_groups_buttons_are_no_fields() {
+    named(
+        "<subform name=\"f\">\
+         <exclGroup name=\"g\"><field name=\"a\"/><field name=\"b\"/></exclGroup>\
+         <field name=\"a\"><field name=\"b\"/><subform name=\"s\"><field name=\"c\"/></subform></field>\
+         <exclGroup><field name=\"a\"/><field/></exclGroup>\
+         <field name=\"a\"/><field/></subform>",
+        &[
+            "f[0].g[0]",
+            "f[0].a[0]",
+            "f[0].#exclGroup[1]",
+            "f[0].a[2]",
+            "f[0].#field[4]",
+        ],
+    );
+    let packet = template("<field name=\"a\"/><exclGroup name=\"b\"/><field/>");
+    let packets = [(Some("template"), packet.as_bytes())];
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+        let each = xfa.fields().iter();
+        each.map(|field| (field.name().map(str::to_owned), field.kind()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        read.unwrap(),
+        [
+            (Some("a".to_owned()), XfaFieldKind::Field),
+            (Some("b".to_owned()), XfaFieldKind::ExclGroup),
+            (None, XfaFieldKind::Field),
+        ]
+    );
+}
+
+/// A period in a name is escaped, and nothing else is.
+#[test]
+fn a_period_in_a_name_is_escaped() {
+    named(
+        "<subform name=\"a.b\"><field name=\"e.g.\"/><field name=\"x\\y[1]&lt;&#233;\"/></subform>",
+        &["a\\.b[0].e\\.g\\.[0]", "a\\.b[0].x\\y[1]<\u{e9}[0]"],
+    );
+}
+
+/// A prototype is no part of the form, whatever's in it, and takes no place;
+/// nor is what's in an element that holds no fields.
+#[test]
+fn prototypes_and_other_elements_are_left_out() {
+    named(
+        "<proto><subform name=\"f\"><field name=\"ghost\"/></subform></proto>\
+         <subform name=\"f\"><proto><field name=\"a\"/><field/></proto>\
+         <variables><field name=\"a\"/></variables><field name=\"a\"/><field/></subform>",
+        &["f[0].a[0]", "f[0].#field[1]"],
+    );
+}
+
+/// The template is one in any version of its namespace, or in none, and so is
+/// each of its elements, whatever its own version.
+#[test]
+fn a_templates_elements_are_in_any_of_its_namespaces() {
+    let base = "http://www.xfa.org/schema/xfa-template/";
+    let long = "9".repeat(65);
+    for version in ["2.1/", "3.6/", "", &"9".repeat(64)] {
+        let packet = format!(
+            "<t:template xmlns:t=\"{base}{version}\" xmlns:o=\"{base}2.0/\" xmlns:l=\"{base}{long}\">\
+             <t:field name=\"a\"/><field name=\"b\"/><o:subform name=\"c\"><t:field name=\"d\"/></o:subform>\
+             <l:field name=\"no\"/><x:field xmlns:x=\"x\" name=\"no\"/><t:field t:name=\"e\"/></t:template>"
+        );
+        let expected = ["a[0]", "b[0]", "c[0].d[0]", "#field[2]"].map(str::to_owned);
+        assert_eq!(read(packet.as_bytes()), (WHOLE, expected.to_vec(), vec![]));
+    }
+    let packet = format!("<template><o:field xmlns:o=\"{base}2.0/\" name=\"a\"/></template>");
+    let expected = vec!["a[0]".to_owned()];
+    assert_eq!(read(packet.as_bytes()), (WHOLE, expected, vec![]));
+    for root in [
+        format!("<template xmlns=\"{base}{long}\"/>"),
+        "<template xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"/>".to_owned(),
+        "<field name=\"a\"/>".to_owned(),
+        datasets("<a/>"),
+    ] {
+        let (part, names, told) = read(root.as_bytes());
+        let (packet, why) = (Some("template"), Unread::Root);
+        assert_eq!((part, names), (Part::Unread(why.clone()), vec![]), "{root}");
+        assert_eq!(told, [Fault::XfaUnread { packet, why }]);
+    }
+}
+
+/// How far each part read of what [`read_in`] is given, how many fields and
+/// data nodes there are, and what's told.
+fn parts(packets: &[(Option<&str>, &str)]) -> (Part, usize, Part, usize, Vec<Fault>) {
+    let packets: Vec<_> = (packets.iter())
+        .map(|&(name, packet)| (name, packet.as_bytes()))
+        .collect();
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, told| {
+        let told = told.into_iter().map(|(_, fault)| fault).collect();
+        let (template, datasets) = (xfa.template().clone(), xfa.datasets().clone());
+        (
+            template,
+            xfa.fields().len(),
+            datasets,
+            xfa.data().len(),
+            told,
+        )
+    });
+    read.unwrap()
+}
+
+/// The template and the datasets are each their own packet's, or both the one
+/// stream's, and one that doesn't read doesn't take the other.
+#[test]
+fn the_template_and_the_datasets_are_apart() {
+    let (fields, data) = (template("<field/>"), datasets("<a/><b/>"));
+    let (template_, datasets_) = (Some("template"), Some("datasets"));
+    let whole = |of: &str| format!("<xdp xmlns=\"http://ns.adobe.com/xdp/\">{of}</xdp>");
+    let both = (WHOLE, 1, WHOLE, 2, vec![]);
+    assert_eq!(parts(&[(template_, &fields), (datasets_, &data)]), both);
+    assert_eq!(parts(&[(datasets_, &data), (template_, &fields)]), both);
+    for one in [
+        format!("{fields}{data}"),
+        format!("{data}<config/>{fields}"),
+    ] {
+        assert_eq!(parts(&[(None, &whole(&one))]), both);
+    }
+    let alone = (WHOLE, 1, Part::Absent, 0, vec![]);
+    assert_eq!(parts(&[(None, &fields)]), alone);
+    assert_eq!(parts(&[(template_, &fields)]), alone);
+    assert_eq!(parts(&[(template_, &whole(&fields))]), alone);
+    // A packet gives the part it's named for alone.
+    assert_eq!(
+        parts(&[(template_, &whole(&format!("{fields}{data}")))]),
+        alone
+    );
+    let none = (Part::Absent, 0, WHOLE, 2, vec![]);
+    assert_eq!(parts(&[(None, &data)]), none);
+    assert_eq!(parts(&[(datasets_, &data)]), none);
+
+    let twice = Fault::XfaPacketTwice("template");
+    let more = template("<field/><field/>");
+    let two = parts(&[(template_, &fields), (template_, &more)]);
+    assert_eq!(two, (WHOLE, 1, Part::Absent, 0, vec![twice.clone()]));
+    let two = parts(&[(None, &whole(&format!("{fields}{more}")))]);
+    assert_eq!(two, (WHOLE, 1, Part::Absent, 0, vec![twice]));
+
+    let root = |packet| {
+        let why = Unread::Root;
+        (Part::Unread(why.clone()), Fault::XfaUnread { packet, why })
+    };
+    let (part, told) = root(template_);
+    let swapped = parts(&[(template_, &data), (datasets_, &data)]);
+    assert_eq!(swapped, (part, 0, WHOLE, 2, vec![told]));
+    // Nothing of the one stream is told once, of both.
+    let (part, told) = root(None);
+    let neither = parts(&[(None, "<a/>")]);
+    assert_eq!(neither, (part.clone(), 0, part, 0, vec![told]));
+    let why = Unread::Encoding(Encoding::Declared("latin1".into()));
+    let packet = format!(
+        "<?xml version=\"1.0\" encoding=\"latin1\"?>{}",
+        whole(&fields)
+    );
+    let part = Part::Unread(why.clone());
+    let told = Fault::XfaUnread { packet: None, why };
+    let neither = parts(&[(None, &packet)]);
+    assert_eq!(neither, (part.clone(), 0, part, 0, vec![told]));
+
+    // A stop is the part's it's in, and that of one that comes after it.
+    let packet = format!(
+        "<xdp xmlns=\"http://ns.adobe.com/xdp/\">{fields}{}",
+        &data[..data.len() - 1]
+    );
+    let (template, fields, datasets, nodes, told) = parts(&[(None, &packet)]);
+    assert_eq!((template, fields, nodes, told.len()), (WHOLE, 1, 2, 1));
+    assert!(matches!(datasets, Part::Read { stopped: Some(_) }));
+    let packet = &packet[..packet.find("</template>").unwrap()];
+    let (template, fields, datasets, nodes, told) = parts(&[(None, packet)]);
+    assert_eq!((fields, nodes, told.len()), (1, 0, 1));
+    let stopped = |stop: Stop| (stop.stream, stop.at, stop.why);
+    let end = (A, packet.len(), StopWhy::EndsEarly);
+    let (
+        Part::Read {
+            stopped: Some(read),
+        },
+        Part::Unread(Unread::Stopped(unread)),
+    ) = (template, datasets)
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!((stopped(read), stopped(unread)), (end, end));
+}
+
+/// A second packet is told at its stream.
+#[test]
+fn a_second_template_is_told_at_its_stream() {
+    let packet = template("");
+    let packets = [(Some("template"), packet.as_bytes()); 2];
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |_, told| told);
+    let at = Place::new(Some(B), None);
+    assert_eq!(read.unwrap(), [(at, Fault::XfaPacketTwice("template"))]);
+}
+
+/// A template cut at every byte reads without a panic: whole only at its end,
+/// each field it gives named as the whole's.
+#[test]
+fn a_template_cut_anywhere_is_told() {
+    let packet = template(
+        "\n<subform name=\"f\"><pageSet><pageArea/></pageSet><field name=\"a.&#233;\"/>\
+         <area><field/></area><exclGroup name=\"g\"><field/></exclGroup><!-- --></subform>",
+    );
+    let (part, whole, told) = read(packet.as_bytes());
+    assert_eq!((part, whole.len(), told), (WHOLE, 3, vec![]));
+    for cut in 0..packet.len() {
+        let (part, names, told) = read(&packet.as_bytes()[..cut]);
+        assert!(
+            matches!(part, Part::Unread(_) | Part::Read { stopped: Some(_) }),
+            "{cut}"
+        );
+        assert_eq!(told.len(), 1, "{cut}");
+        assert_eq!(names, whole[..names.len()], "{cut}");
+    }
+}
+
+/// Each bound is a refusal, not a panic: whatever the budget's left, the read
+/// fails for it or reads all.
+#[test]
+fn a_small_budget_is_an_error_in_a_template() {
+    let packet = template(
+        "<subform name=\"f\"><field name=\"a\"/><field name=\"b\"/><draw name=\"c\"/></subform>",
+    );
+    let packets = [(Some("template"), packet.as_bytes())];
+    let of = |bounds: Bounds| match read_in(&packets, &Caps::DEFAULT, &bounds, |xfa, _| names(xfa))
+    {
+        Ok(names) => {
+            assert_eq!(names, ["f[0].a[0]", "f[0].b[0]"]);
+            true
+        }
+        Err(error) => {
+            assert!(matches!(error, Error::Budget(_)), "{error:?}");
+            false
+        }
+    };
+    let work: Vec<bool> = (0..32)
+        .map(|work| of(Bounds::DEFAULT.with_work(work)))
+        .collect();
+    assert!(!work[0] && work[31] && work.is_sorted(), "{work:?}");
+    let memory: Vec<bool> = (0..128)
+        .map(|n| of(Bounds::DEFAULT.with_memory(n * 32)))
+        .collect();
+    assert!(
+        !memory[0] && memory[127] && memory.is_sorted(),
+        "{memory:?}"
+    );
+}
+
+/// Many fields under one long name cost what they and the name do, not one by
+/// the other: neither is a name built, nor charged, for each.
+#[test]
+fn a_long_name_over_many_fields_is_kept_once() {
+    const FIELDS: usize = 100_000;
+    let long = "n".repeat(60_000);
+    let packet = template(&format!(
+        "<subform name=\"{long}\"><subform name=\"{long}\">{}</subform></subform>",
+        "<field name=\"a\"/>".repeat(FIELDS)
+    ));
+    let packets = [(Some("template"), packet.as_bytes())];
+    // An element and an attribute are a unit of work each, and what's kept of
+    // a field is less than 256 bytes.
+    let bounds = Bounds::DEFAULT
+        .with_work((packet.len() / 64 + 2 * FIELDS + 10) as u64)
+        .with_memory(packet.len() + long.len() + 256 * FIELDS);
+    let last = read_in(&packets, &Caps::DEFAULT, &bounds, |xfa, _| {
+        assert_eq!(xfa.fields().len(), FIELDS);
+        xfa.fields().last().map(|field| field.name().map(str::len))
+    });
+    assert_eq!(last.unwrap(), Some(Some(1)));
+}
+
+/// No `Debug` shows a name past its first bytes, and no fault anything of the
+/// packet.
+#[test]
+fn debug_is_bounded() {
+    let long = long();
+    let packet = template(&format!(
+        "<field name=\"{long}\"/><subform name=\"{long}&{long};\"/><{long} {long}/></{long}>"
+    ));
+    let packets = [(Some("template"), packet.as_bytes())];
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, told| {
+        bounded("Xfa", &format!("{xfa:?}"));
+        assert_eq!(xfa.fields().len(), 1);
+        bounded("XfaField", &format!("{:?}", xfa.fields()[0]));
+        told
+    });
+    let told = read.unwrap();
+    assert_eq!(told.len(), 3, "{told:?}");
+    for (_, fault) in &told {
+        bounded("Fault", &format!("{fault:?}"));
+        one_line(&fault.to_string());
+        assert!(!fault.to_string().contains("sss"), "{fault}");
+    }
+}

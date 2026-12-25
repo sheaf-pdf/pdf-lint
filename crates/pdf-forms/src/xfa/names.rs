@@ -1,4 +1,4 @@
-//! The names of a packet's elements, each kept once and known by a number.
+//! The names a packet gives, each kept once and known by a number.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,6 +39,11 @@ impl Names {
     /// The number of a name that was met.
     pub(super) fn find(&self, name: &str) -> Option<u32> {
         self.numbers.get(name).copied()
+    }
+
+    /// The name of a number given, to keep beside this.
+    pub(super) fn shared(&self, number: u32) -> Arc<str> {
+        (self.list.get(number as usize)).map_or_else(|| "".into(), Arc::clone)
     }
 
     /// The name of a number given.

@@ -16,6 +16,7 @@ use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
 use quick_xml::NsReader;
 use quick_xml::errors::{Error as XmlError, SyntaxError};
 use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::name::{Namespace, NamespaceError, ResolveResult};
 
@@ -249,7 +250,40 @@ impl<'x> Xml<'x> {
             let (namespace, _) = self.reader.resolver().resolve_attribute(attribute.key);
             matches!(namespace, ResolveResult::Bound(Namespace(name)) if within(name))
         })?;
-        let value = found.normalized_value(quick_xml::XmlVersion::Implicit1_0);
+        self.value(&found, sink)
+    }
+
+    /// The values of `tag`'s attributes `names`, each with no prefix, as
+    /// [`attribute`](Self::attribute) gives one.
+    pub(super) fn attributes<'t, const N: usize, S: Sink<Fault> + ?Sized>(
+        &self,
+        tag: &'t BytesStart<'x>,
+        names: [&[u8]; N],
+        sink: &mut S,
+    ) -> [Option<Cow<'t, str>>; N] {
+        let mut first: [Option<Attribute<'t>>; N] = [const { None }; N];
+        let mut attributes = tag.attributes();
+        attributes.with_checks(false);
+        for attribute in attributes.filter_map(Result::ok) {
+            let named = names
+                .iter()
+                .position(|name| *name == attribute.key.as_ref());
+            if let Some(slot) = named.map(|at| &mut first[at])
+                && slot.is_none()
+            {
+                *slot = Some(attribute);
+            }
+        }
+        first.map(|found| self.value(&found?, sink))
+    }
+
+    /// An attribute's value, or none and told where it doesn't read.
+    fn value<'t, S: Sink<Fault> + ?Sized>(
+        &self,
+        attribute: &Attribute<'t>,
+        sink: &mut S,
+    ) -> Option<Cow<'t, str>> {
+        let value = attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0);
         if value.is_err() {
             self.tell(sink, Fault::XfaAttribute);
         }

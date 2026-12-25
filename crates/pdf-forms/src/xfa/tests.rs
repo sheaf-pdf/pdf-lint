@@ -16,18 +16,18 @@ use crate::{Error, Fault, FormKind, XFA_BINDINGS, XFA_DEPTH};
 const DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
 
 /// The number of the file's streams, their data, and its other objects.
-const A: ObjectId = ObjectId::new(1, 0);
-const B: ObjectId = ObjectId::new(2, 0);
+pub(super) const A: ObjectId = ObjectId::new(1, 0);
+pub(super) const B: ObjectId = ObjectId::new(2, 0);
 
 /// Objects 1 and 2, streams, and `more`.
-fn objects(more: Vec<(u32, Object)>) -> BTreeMap<ObjectId, Object> {
+pub(super) fn objects(more: Vec<(u32, Object)>) -> BTreeMap<ObjectId, Object> {
     let streams = [(1, Object::stream(dict! {})), (2, Object::stream(dict! {}))];
     let each = streams.into_iter().chain(more);
     each.map(|(n, object)| (ObjectId::new(n, 0), object))
         .collect()
 }
 
-fn catalog(xfa: impl Into<Object>) -> Dict {
+pub(super) fn catalog(xfa: impl Into<Object>) -> Dict {
     dict! { "AcroForm" => dict! { "Fields" => Vec::<Object>::new(), "XFA" => xfa.into() } }
 }
 
@@ -59,11 +59,11 @@ fn packets(xfa: &Object, more: &[(u32, Object)], rules: Rules) -> Listed {
     (list, told.into_iter().map(|(_, fault)| fault).collect())
 }
 
-fn text(s: &str) -> Object {
+pub(super) fn text(s: &str) -> Object {
     Object::text(s)
 }
 
-fn to(n: u32) -> Object {
+pub(super) fn to(n: u32) -> Object {
     Object::reference(n)
 }
 
@@ -367,10 +367,10 @@ fn data_of(inside: &str) -> Datasets {
     data
 }
 
-const WHOLE: Part = Part::Read { stopped: None };
+pub(super) const WHOLE: Part = Part::Read { stopped: None };
 
 /// A datasets packet whose `data` holds `inside`.
-fn datasets(inside: &str) -> String {
+pub(super) fn datasets(inside: &str) -> String {
     format!(
         "<xfa:datasets xmlns:xfa=\"{DATA_NS}\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\
          <xfa:data>{inside}</xfa:data></xfa:datasets>"
@@ -780,7 +780,7 @@ fn another_encoding_is_unread_and_told() {
         let (part, data, told) = read(&packet);
         assert_eq!(part, Part::Unread(why.clone()));
         assert!(data.is_empty());
-        let packet = "datasets";
+        let packet = Some("datasets");
         assert_eq!(told, [Fault::XfaUnread { packet, why }]);
     }
     // UTF-8 by any of its names, marked, and by none.
@@ -1069,7 +1069,7 @@ fn a_packet_past_a_streams_bound_is_unread() {
     let xfa = xfa.unwrap().unwrap();
     let why = Unread::TooLong;
     assert_eq!(xfa.datasets(), &Part::Unread(why.clone()));
-    let packet = "datasets";
+    let packet = Some("datasets");
     assert_eq!(told[0].1, Fault::XfaUnread { packet, why });
 }
 

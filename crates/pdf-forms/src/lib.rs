@@ -68,8 +68,9 @@
 //!   `text-layout`) and applied into a store.
 //! - With `xfa`, the `xfa` module reads a form's XFA copy and changes nothing:
 //!   `xfa::Packets::read` finds the packets of `/XFA` by name, decoding none,
-//!   and `xfa::Xfa::read` reads the data its datasets hold, each value at its
-//!   path (`xfa::Datasets::get`). What's absent, what doesn't read and what
+//!   and `xfa::Xfa::read` reads its template's fields, each by the full name
+//!   the AcroForm has it under (`xfa::Xfa::full_name`), and the data its
+//!   datasets hold, each value at its path (`xfa::Datasets::get`). What's absent, what doesn't read and what
 //!   was read in part are told apart (`xfa::Part`).
 //!
 //! # Example

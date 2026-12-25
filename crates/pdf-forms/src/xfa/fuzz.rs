@@ -12,24 +12,32 @@ use crate::{Error, Fault, FormKind};
 /// Seeds as [`crate::fuzz::SEEDS`] are, whose forms have XFA: a template and
 /// datasets, with groups, repeats, marks, rich text, CDATA and references; one
 /// stream that holds the whole; pairs that aren't, by reference and out of
-/// step; a DOCTYPE's entities, an attribute and an end tag that don't read;
-/// and a packet in UTF-16 and one that says it's in another encoding.
+/// step; a DOCTYPE's entities, an attribute and an end tag that don't read; a
+/// template's objects, with names and without; and a packet in UTF-16 and one
+/// that says it's in another encoding.
 #[cfg(test)]
 pub(crate) const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /Fields [] /XFA [(preamble) 1 0 R (template) 2 0 R (datasets) 3 0 R (postamble) 4 0 R] >> >>\xff<< >>\nstream\n<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/2.8/\"><subform name=\"form1\"><field name=\"a\"/></subform></template>\xff<< >>\nstream\n<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><xfa:data><form1><a>1</a><a>2 &amp; &#65;</a><b xsi:nil=\"true\"/><c.d xfa:contentType=\"text/html\"><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>x<br/>y</p></body></c.d><v xfa:dataNode=\"dataValue\">m<w>n</w></v><g xfa:dataNode=\"dataGroup\"/><e><![CDATA[<z>]]></e></form1></xfa:data></xfa:datasets>\xff<< >>\nstream\n</xdp:xdp>",
     b"<< /AcroForm << /Fields [] /XFA 1 0 R >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"UTF-8\"?><xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"/><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f><a>1</a></f></xfa:data></xfa:datasets></xdp:xdp>",
     b"<< /AcroForm << /XFA 1 0 R >> >>\xff[2 0 R 3 0 R (datasets) 4 0 R (datasets) 5 0 R /config 3 0 R (odd)]\xff(template)\xff<< >>\nstream\n<template/>\xff3 0 R\xff<< >>\nstream\n<datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"/>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<!DOCTYPE d [<!ENTITY e \"1\">]><datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"><data><a bad>&e;</a><b>fish & chips</b><c>1</d></data></datasets>",
+    b"<< /AcroForm << /XFA 1 0 R >> >>\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\"><subform name=\"f\"><pageSet><pageArea name=\"P\"><field name=\"a\"/></pageArea><pageArea/></pageSet><proto><field name=\"p\"/></proto><subform><field name=\"a.b\"/><draw name=\"a\"/><field/></subform><area name=\"r\"><field name=\"a\"/></area><subformSet><exclGroup name=\"g\"><field/></exclGroup><exclGroup><field name=\"a\"/></exclGroup></subformSet><field name=\"a\"/><field name=\"#field\"/></subform></template>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<\0d\0/\0>\0",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"windows-1252\"?><datasets/>",
 ];
 
-/// Reads `data` as the one stream of a form's XFA, and as a datasets packet.
+/// Reads `data` as the one stream of a form's XFA, and as a template and a
+/// datasets packet.
 pub(crate) fn check(data: &[u8]) {
     let stream = Object::stream(dict! {});
     let objects = resolve_fn(|id: ObjectId| (id.number == 1).then_some(&stream));
     let file = WithStreams::new(objects, |_: ObjectId, _: usize| Ok(data.to_vec()));
-    let named = Object::from(vec![Object::text("datasets"), Object::reference(1)]);
+    let named = Object::from(vec![
+        Object::text("template"),
+        Object::reference(1),
+        Object::text("datasets"),
+        Object::reference(1),
+    ]);
     let catalogs =
         [Object::reference(1), named].map(|xfa| dict! { "AcroForm" => dict! { "XFA" => xfa } });
     for catalog in &catalogs {
@@ -38,8 +46,8 @@ pub(crate) fn check(data: &[u8]) {
 }
 
 /// Reads the XFA of `catalog`'s form, held to `caps`: its packets some exactly where the
-/// form's kind has XFA, and its data a tree whose paths find their nodes; each
-/// alike under `&mut ()` and a `Vec` sink, or refused.
+/// form's kind has XFA, its fields each with a full name, and its data a tree
+/// whose paths find their nodes; each alike under `&mut ()` and a `Vec` sink, or refused.
 pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
     objects: O,
     catalog: &'o Dict,
@@ -61,21 +69,33 @@ pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
         let read = Xfa::read_under(objects, catalog, rules, caps, budget, sink)?;
         Ok(read.map(|xfa| {
             holds(xfa.data());
+            let names: Vec<_> = (0..xfa.fields().len())
+                .map(|index| xfa.full_name(index).expect("each field has a full name"))
+                .collect();
+            assert_eq!(xfa.full_name(names.len()), None);
             let nodes: Vec<_> = (xfa.data().nodes())
                 .map(|node| (format!("{node:?}"), node.text().map(str::to_owned)))
                 .collect();
-            (format!("{xfa:?}"), xfa, nodes)
+            let fields = format!("{:?}", xfa.fields());
+            (format!("{xfa:?}"), xfa, nodes, names, fields)
         }))
     });
-    let Ok(Some((_, xfa, _))) = read else { return };
+    let Ok(Some((_, xfa, ..))) = read else {
+        return;
+    };
     assert_eq!(xfa.packets(), &packets.unwrap().unwrap());
     let whole = xfa.packets().iter().any(|packet| packet.name().is_none());
-    match xfa.datasets() {
-        Part::Absent => assert!(whole || xfa.packets().get("datasets").is_none()),
-        Part::Unread(_) => {}
-        Part::Read { .. } => return,
+    for (part, name, is_empty) in [
+        (xfa.template(), "template", xfa.fields().is_empty()),
+        (xfa.datasets(), "datasets", xfa.data().is_empty()),
+    ] {
+        match part {
+            Part::Absent => assert!(whole || xfa.packets().get(name).is_none()),
+            Part::Unread(_) => {}
+            Part::Read { .. } => continue,
+        }
+        assert!(is_empty, "{name} isn't read, and holds something");
     }
-    assert!(xfa.data().is_empty());
 }
 
 /// What `call` gives within a budget of `bounds`, held to be the same

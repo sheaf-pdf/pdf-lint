@@ -97,15 +97,14 @@ pub enum Fault {
     /// The XFA has a second packet of this name; the first is read.
     #[cfg(feature = "xfa")]
     XfaPacketTwice(&'static str),
-    /// Nothing of the XFA's packet of this name was read, for a reason of its
-    /// own. (One whose stream doesn't decode is
+    /// Nothing of an XFA packet was read, for a reason of its own. (One whose stream doesn't decode is
     /// [`DamagedObject`](Self::DamagedObject) or
     /// [`Undecoded`](Self::Undecoded), and one that stopped before the part
     /// began [`XfaStopped`](Self::XfaStopped).)
     #[cfg(feature = "xfa")]
     XfaUnread {
-        /// The packet's name.
-        packet: &'static str,
+        /// The packet's name; none for the one stream that holds the whole.
+        packet: Option<&'static str>,
         /// Why it wasn't read.
         why: crate::xfa::Unread,
     },
@@ -177,9 +176,12 @@ impl fmt::Display for Fault {
             #[cfg(feature = "xfa")]
             Self::XfaPacketTwice(packet) => write!(f, "/XFA has more than one {packet} packet"),
             #[cfg(feature = "xfa")]
-            Self::XfaUnread { packet, why } => {
-                write!(f, "/XFA's {packet} packet isn't read: {why}")
-            }
+            Self::XfaUnread {
+                packet: Some(packet),
+                why,
+            } => write!(f, "/XFA's {packet} packet isn't read: {why}"),
+            #[cfg(feature = "xfa")]
+            Self::XfaUnread { packet: None, why } => write!(f, "/XFA isn't read: {why}"),
             #[cfg(feature = "xfa")]
             Self::XfaStopped(stop) => write!(f, "{stop}"),
             #[cfg(feature = "xfa")]

@@ -1,13 +1,15 @@
 //! A form's XFA copy, read and never written (`xfa`): the packets of the
-//! form's `/XFA`, and what the datasets packet holds (ISO 32000-1, §12.7.8;
-//! ISO 32000-2, §12.7.3, Table 224, and Annex K, which deprecates it).
+//! form's `/XFA`, and what the template and datasets packets hold
+//! (ISO 32000-1, §12.7.8; ISO 32000-2, §12.7.3, Table 224, and Annex K, which
+//! deprecates it).
 //!
 //! A hybrid form holds each field twice: in `/AcroForm /Fields`, which
 //! [`Form`](crate::Form) reads, and in XFA's own XML, a template and its data.
 //! [`Packets::read`] finds the packets, each an XML document or a piece of
 //! one, by name, and decodes none until its [`data`](Packet::data) is asked
-//! for. [`Xfa::read`] reads the datasets packet's XML as [`Datasets`]: the
-//! data's groups and values, each at its path.
+//! for. [`Xfa::read`] reads two of them: the template's [fields](Xfa::fields),
+//! each by the [full name](Xfa::full_name) the AcroForm has it under, and the
+//! datasets as [`Datasets`], the data's groups and values, each at its path.
 //!
 //! What isn't there, what couldn't be read, and what was read in part are
 //! told apart ([`Part`]), so a form with no data is never taken for one whose
@@ -62,29 +64,37 @@ mod datasets;
 pub(crate) mod fuzz;
 mod names;
 mod packets;
+mod template;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_template;
 mod xml;
 
 pub use datasets::{DataKind, DataNode, Datasets};
 pub use packets::{Packet, Packets};
+pub use template::{XfaField, XfaFieldKind};
 
 use packets::gone_without;
-use xml::{Halt, Item, Xml};
+use template::Fields;
+use xml::{Element, Halt, Item, Xml};
 
-/// The name of the packet that holds the form's data.
+/// The names of the packets that hold the form's template and its data.
+const TEMPLATE: &str = "template";
 const DATASETS: &str = "datasets";
 
 /// The most bytes of a name a `Debug` prints.
 const SHOWN: usize = 64;
 
-/// A form's XFA copy as one read gives it: its packets, and the data the
-/// datasets packet holds.
+/// A form's XFA copy as one read gives it: its packets, the fields its
+/// template has, and the data its datasets hold.
 ///
 /// `Debug` prints counts, and no text of the packets'.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Xfa<'o> {
     packets: Packets<'o>,
+    template: Part,
+    fields: Fields,
     datasets: Part,
     data: Datasets,
 }
@@ -94,11 +104,13 @@ impl<'o> Xfa<'o> {
     /// its form holds none ([`Packets::read`], whose words say what `rules`
     /// change).
     ///
-    /// The datasets are the first packet named `datasets`, or are in the one
-    /// stream that holds the whole; a second is told
-    /// ([`Fault::XfaPacketTwice`]). The packet's root is `datasets`, or an
-    /// `xdp` one of whose children is, in a namespace of XFA's data whatever
-    /// its version. Another root is told ([`Fault::XfaUnread`]).
+    /// The template and the datasets are the first packets named `template`
+    /// and `datasets`, or are both in the one stream that holds the whole; a
+    /// second of either is told ([`Fault::XfaPacketTwice`]). A packet's root
+    /// is the part itself, or an `xdp` one of whose children is: a `template`
+    /// in a namespace of XFA's templates whatever its version, or in none, and
+    /// `datasets` in one of XFA's data. Another root is told
+    /// ([`Fault::XfaUnread`]).
     ///
     /// Only UTF-8 is read, with a byte order mark or without. A packet that
     /// begins as UTF-16 or UTF-32 does, or whose declaration names an encoding
@@ -145,31 +157,43 @@ impl<'o> Xfa<'o> {
             return Ok(None);
         };
         phase!(DEBUG, "xfa", packets = packets.len());
-        let mut found: Vec<ObjectId> = match packets.whole {
-            true => packets.iter().map(Packet::stream).collect(),
-            false => (packets.named(DATASETS).take(2))
-                .map(Packet::stream)
-                .collect(),
-        };
-        if found.len() > 1
-            && let Some(twice) = found.pop()
-            && sink.wants()
-        {
-            let at = Place::new(Some(twice), None);
-            sink.fault(at, Fault::XfaPacketTwice(DATASETS));
-        }
-        let mut data = Datasets::default();
-        let datasets = match found.pop() {
-            Some(stream) => {
-                let whole = packets.whole;
-                read_datasets(&objects, stream, whole, caps, &mut data, budget, sink)?
+        let mut parts = Parts::default();
+        let (template, datasets) = if packets.whole {
+            // One stream, or none where that has no number.
+            match packets.iter().next().map(Packet::stream) {
+                Some(stream) => {
+                    let end = parts.read(&objects, stream, None, caps, budget, sink)?;
+                    (end.of_template(&parts), end.of_datasets(&parts))
+                }
+                None => (Part::Absent, Part::Absent),
             }
-            None => Part::Absent,
+        } else {
+            let mut read = |name: &'static str, sink: &mut S| {
+                let mut named = packets.named(name).map(Packet::stream);
+                let first = named.next();
+                if let Some(twice) = named.next()
+                    && sink.wants()
+                {
+                    let at = Place::new(Some(twice), None);
+                    sink.fault(at, Fault::XfaPacketTwice(name));
+                }
+                first
+                    .map(|stream| parts.read(&objects, stream, Some(name), caps, budget, sink))
+                    .transpose()
+            };
+            let template = read(TEMPLATE, sink)?;
+            let datasets = read(DATASETS, sink)?;
+            (
+                template.map_or(Part::Absent, |end| end.of_template(&parts)),
+                datasets.map_or(Part::Absent, |end| end.of_datasets(&parts)),
+            )
         };
         Ok(Some(Xfa {
             packets,
+            template,
+            fields: parts.template.finish(budget),
             datasets,
-            data,
+            data: parts.datasets.finish(budget)?,
         }))
     }
 
@@ -177,6 +201,12 @@ impl<'o> Xfa<'o> {
     #[must_use]
     pub const fn packets(&self) -> &Packets<'o> {
         &self.packets
+    }
+
+    /// Whether there's a template, and how far it read.
+    #[must_use]
+    pub const fn template(&self) -> &Part {
+        &self.template
     }
 
     /// Whether there are datasets, and how far they read.
@@ -192,10 +222,57 @@ impl<'o> Xfa<'o> {
     pub const fn data(&self) -> &Datasets {
         &self.data
     }
+
+    /// The template's fields, in its order: each `field`, and each `exclGroup`,
+    /// the radio buttons in which are its own and no fields. Empty where
+    /// there's no template, where it doesn't read, and where it has none,
+    /// which [`template`](Self::template) tells apart.
+    ///
+    /// They're those in the template's subforms, areas, sets of subforms and
+    /// pages; a prototype (`proto`) is no part of the form. An element is read
+    /// in any version of the template's namespace, or in none, as one template
+    /// may hold several.
+    #[must_use]
+    pub fn fields(&self) -> &[XfaField] {
+        self.fields.list()
+    }
+
+    /// The full name an AcroForm gives the field at `index` in
+    /// [`fields`](Self::fields), made when it's asked for: the names from the
+    /// template's own subform down to it, joined with periods, each with its
+    /// place (`form1[0].Row[1].cell[0]`), a period in a name written `\.`.
+    ///
+    /// It's the name Adobe's designer writes. A named object's place is among
+    /// those of its name, and one with no name is `#` and its kind
+    /// (`#subform[1]`), placed among all of that kind, named or not. They're
+    /// counted in the object they're in; but an area (`area`), a set of
+    /// subforms (`subformSet`), and any object with no name but a set of pages
+    /// (`pageSet`) counts nothing of its own, what's in it counted as if
+    /// beside it. What's drawn (`draw`) and a content area are counted too,
+    /// and aren't fields.
+    ///
+    /// A subform the form repeats has the name of its first alone, as the
+    /// template has it once.
+    #[must_use]
+    pub fn full_name(&self, index: usize) -> Option<String> {
+        self.fields.full_name(index)
+    }
 }
 
-/// Whether one part of the XFA, such as its datasets, is there, and how much of
-/// it was read.
+impl fmt::Debug for Xfa<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Xfa")
+            .field("packets", &self.packets)
+            .field("template", &self.template)
+            .field("fields", &self.fields().len())
+            .field("datasets", &self.datasets)
+            .field("data", &self.data)
+            .finish()
+    }
+}
+
+/// Whether one part of the XFA, its template or its datasets, is there, and how
+/// much of it was read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Part {
@@ -323,152 +400,198 @@ impl fmt::Display for StopWhy {
 
 /// The namespace of the `xdp` element that holds every packet.
 const XDP: &[u8] = b"http://ns.adobe.com/xdp/";
-/// What the namespaces of a template begin with, the version after it.
-const TEMPLATE: &[u8] = b"http://www.xfa.org/schema/xfa-template/";
-
-/// Reads the datasets in the packet `stream` into `data`: that packet's, or,
-/// where it's the `whole` of the XFA, one it may not have.
-fn read_datasets<S: Sink<Fault> + ?Sized>(
-    streams: &impl Streams,
-    stream: ObjectId,
-    whole: bool,
-    caps: &Caps,
-    data: &mut Datasets,
-    budget: &mut Budget,
-    sink: &mut S,
-) -> Result<Part, Error> {
-    let packet = match limits::decoded_charged(streams, stream, budget) {
-        Ok(packet) => packet,
-        Err(Refused::Unreadable(Unreadable {
-            why: Why::Limit, ..
-        })) => {
-            return Ok(unread(
-                Place::new(Some(stream), None),
-                Unread::TooLong,
-                sink,
-            ));
-        }
-        Err(refused) => {
-            gone_without(stream, refused, sink)?;
-            return Ok(Part::Unread(Unread::Undecoded));
-        }
-    };
-    phase!(DEBUG, "xfa_datasets", bytes = packet.len());
-    // Offsets and counts are kept in 32 bits.
-    let part = if u32::try_from(packet.len()).is_err() {
-        Ok(unread(
-            Place::new(Some(stream), None),
-            Unread::TooLong,
-            sink,
-        ))
-    } else {
-        datasets_in(&packet, stream, whole, caps, data, budget, sink)
-    };
-    budget.release_memory(packet.len());
-    part
+/// The parts a read gathers.
+#[derive(Default)]
+struct Parts {
+    template: template::Builder,
+    datasets: datasets::Builder,
 }
 
-/// [`read_datasets`], of the packet's decoded bytes.
-fn datasets_in<S: Sink<Fault> + ?Sized>(
-    packet: &[u8],
-    stream: ObjectId,
-    whole: bool,
-    caps: &Caps,
-    data: &mut Datasets,
-    budget: &mut Budget,
-    sink: &mut S,
-) -> Result<Part, Error> {
-    let mut builder = datasets::Builder::default();
-    let read = Xml::open(packet, stream, caps, budget)
-        .and_then(|mut xml| packet_top(&mut xml, &mut builder, budget, sink));
-    let (begun, ended) = (builder.begun(), builder.ended());
-    *data = builder.finish(budget)?;
-    let within = |start, end| Place::in_decoded(Some(stream), start, end);
-    let (root, stopped) = match read {
-        Ok(root) => (root, None),
-        Err(Halt::Budget(exhausted)) => return Err(exhausted.into()),
-        Err(Halt::Encoding(encoding, at)) => {
-            let at = within(at.start, at.end);
-            return Ok(unread(at, Unread::Encoding(encoding), sink));
+/// How the read of a packet ended.
+enum End {
+    /// Nothing of it was read, which is told.
+    Unread(Unread),
+    /// It was read, to its root's end or a stop.
+    Read(Option<Stop>),
+}
+
+impl End {
+    fn of_template(&self, parts: &Parts) -> Part {
+        self.part(parts.template.begun(), parts.template.ended())
+    }
+
+    fn of_datasets(&self, parts: &Parts) -> Part {
+        self.part(parts.datasets.begun(), parts.datasets.ended())
+    }
+
+    /// How far a part of the packet read, which began and ended as said.
+    fn part(&self, begun: bool, ended: bool) -> Part {
+        match self {
+            Self::Unread(why) => Part::Unread(why.clone()),
+            // A stop past the part's end cuts nothing of it.
+            Self::Read(stopped) if begun => Part::Read {
+                stopped: stopped.filter(|_| !ended),
+            },
+            Self::Read(Some(stop)) => Part::Unread(Unread::Stopped(*stop)),
+            Self::Read(None) => Part::Absent,
         }
-        Err(Halt::Stop(stop)) => {
-            if sink.wants() {
-                sink.fault(within(stop.at, stop.at), Fault::XfaStopped(stop));
+    }
+}
+
+impl Parts {
+    /// Reads the packet `stream`: the part it's `named` for, or, where it's
+    /// the whole of the XFA and has no name, both.
+    fn read<S: Sink<Fault> + ?Sized>(
+        &mut self,
+        streams: &impl Streams,
+        stream: ObjectId,
+        named: Option<&'static str>,
+        caps: &Caps,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<End, Error> {
+        let whole = Place::new(Some(stream), None);
+        let packet = match limits::decoded_charged(streams, stream, budget) {
+            Ok(packet) => packet,
+            Err(Refused::Unreadable(Unreadable {
+                why: Why::Limit, ..
+            })) => return Ok(unread(named, whole, Unread::TooLong, sink)),
+            Err(refused) => {
+                gone_without(stream, refused, sink)?;
+                return Ok(End::Unread(Unread::Undecoded));
             }
-            (Root::Other, Some(stop))
+        };
+        phase!(DEBUG, "xfa_packet", bytes = packet.len());
+        // Offsets and counts are kept in 32 bits.
+        let end = match u32::try_from(packet.len()) {
+            Ok(_) => self.packet(&packet, stream, named, caps, budget, sink),
+            Err(_) => Ok(unread(named, whole, Unread::TooLong, sink)),
+        };
+        budget.release_memory(packet.len());
+        end
+    }
+
+    /// [`read`](Self::read), of the packet's decoded bytes.
+    fn packet<S: Sink<Fault> + ?Sized>(
+        &mut self,
+        packet: &[u8],
+        stream: ObjectId,
+        named: Option<&'static str>,
+        caps: &Caps,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<End, Error> {
+        let within = |start, end| Place::in_decoded(Some(stream), start, end);
+        let read = Xml::open(packet, stream, caps, budget)
+            .and_then(|mut xml| self.top(&mut xml, named, budget, sink));
+        match read {
+            Ok(true) => Ok(End::Read(None)),
+            Ok(false) => Ok(unread(named, within(0, packet.len()), Unread::Root, sink)),
+            Err(Halt::Budget(exhausted)) => Err(exhausted.into()),
+            Err(Halt::Encoding(encoding, at)) => {
+                let at = within(at.start, at.end);
+                Ok(unread(named, at, Unread::Encoding(encoding), sink))
+            }
+            Err(Halt::Stop(stop)) => {
+                if sink.wants() {
+                    sink.fault(within(stop.at, stop.at), Fault::XfaStopped(stop));
+                }
+                Ok(End::Read(Some(stop)))
+            }
         }
-    };
-    Ok(match (begun, stopped) {
-        // A stop past the part's end cuts nothing of it.
-        (true, stopped) => Part::Read {
-            stopped: stopped.filter(|_| !ended),
-        },
-        (false, Some(stop)) => Part::Unread(Unread::Stopped(stop)),
-        (false, None) if whole && root == Root::Xfa => Part::Absent,
-        (false, None) => unread(within(0, packet.len()), Unread::Root, sink),
-    })
+    }
+
+    /// Reads a packet from its start through its root element's end, and
+    /// what's there of the part it's `named` for, or of both: the root, or an
+    /// `xdp`'s child. What follows the root isn't read. Whether the packet is
+    /// what it should be: one that holds the part it's named for, or any of
+    /// XFA's roots.
+    fn top<S: Sink<Fault> + ?Sized>(
+        &mut self,
+        xml: &mut Xml<'_>,
+        named: Option<&'static str>,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<bool, Halt> {
+        let tag = loop {
+            match xml.next(budget, sink)? {
+                Item::Start(tag) => break tag,
+                Item::Done => return Ok(false),
+                _ => {}
+            }
+        };
+        let root = xml.element(&tag);
+        if let Some(part) = part_of(&root) {
+            if named.is_some_and(|named| named != part) {
+                return Ok(false);
+            }
+            self.child(part, xml, named, budget, sink)?;
+        } else if root.is(b"xdp", XDP) {
+            while xml.level() > 0 {
+                let Item::Start(tag) = xml.next(budget, sink)? else {
+                    continue;
+                };
+                match part_of(&xml.element(&tag)) {
+                    Some(part) => self.child(part, xml, named, budget, sink)?,
+                    None => xml.skip(budget, sink)?,
+                }
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(match named {
+            None => true,
+            Some(TEMPLATE) => self.template.begun(),
+            Some(_) => self.datasets.begun(),
+        })
+    }
+
+    /// Reads the element that just started, which is `part`: the first of it,
+    /// where the packet is read for it.
+    fn child<S: Sink<Fault> + ?Sized>(
+        &mut self,
+        part: &'static str,
+        xml: &mut Xml<'_>,
+        named: Option<&'static str>,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<(), Halt> {
+        if named.is_some_and(|named| named != part) {
+            return xml.skip(budget, sink);
+        }
+        if part == TEMPLATE && !self.template.begun() {
+            return self.template.read(xml, budget, sink);
+        }
+        if part == DATASETS && !self.datasets.begun() {
+            return self.datasets.read(xml, budget, sink);
+        }
+        xml.tell(sink, Fault::XfaPacketTwice(part));
+        xml.skip(budget, sink)
+    }
 }
 
-/// What a packet's root element is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Root {
-    /// One of XFA's: an `xdp`, a `template`, or the `datasets`.
-    Xfa,
-    /// Another, or none.
-    Other,
+/// The part of the XFA `element` is, by its name.
+fn part_of(element: &Element<'_>) -> Option<&'static str> {
+    if element.is(b"datasets", datasets::NAMESPACE) {
+        return Some(DATASETS);
+    }
+    let template = element.local == b"template" && template::is_templates(element);
+    template.then_some(TEMPLATE)
 }
 
-/// Tells, and gives, that nothing of the datasets was read.
-fn unread<S: Sink<Fault> + ?Sized>(at: Place, why: Unread, sink: &mut S) -> Part {
+/// Tells, and gives, that nothing of the packet `named` so was read.
+fn unread<S: Sink<Fault> + ?Sized>(
+    named: Option<&'static str>,
+    at: Place,
+    why: Unread,
+    sink: &mut S,
+) -> End {
     if sink.wants() {
         let fault = Fault::XfaUnread {
-            packet: DATASETS,
+            packet: named,
             why: why.clone(),
         };
         sink.fault(at, fault);
     }
-    Part::Unread(why)
-}
-
-/// Reads a packet from its start through its root element's end, giving the
-/// datasets there, the root or an `xdp`'s child, to `builder`. What follows
-/// the root isn't read.
-fn packet_top<S: Sink<Fault> + ?Sized>(
-    xml: &mut Xml<'_>,
-    builder: &mut datasets::Builder,
-    budget: &mut Budget,
-    sink: &mut S,
-) -> Result<Root, Halt> {
-    let tag = loop {
-        match xml.next(budget, sink)? {
-            Item::Start(tag) => break tag,
-            Item::Done => return Ok(Root::Other),
-            _ => {}
-        }
-    };
-    let root = xml.element(&tag);
-    if root.is(b"datasets", datasets::NAMESPACE) {
-        builder.read(xml, budget, sink)?;
-        return Ok(Root::Xfa);
-    }
-    if root.is(b"template", TEMPLATE) || root.local == b"template" && root.namespace.is_none() {
-        return Ok(Root::Xfa);
-    }
-    if !root.is(b"xdp", XDP) {
-        return Ok(Root::Other);
-    }
-    while xml.level() > 0 {
-        let Item::Start(tag) = xml.next(budget, sink)? else {
-            continue;
-        };
-        if !xml.element(&tag).is(b"datasets", datasets::NAMESPACE) {
-            xml.skip(budget, sink)?;
-        } else if !builder.begun() {
-            builder.read(xml, budget, sink)?;
-        } else {
-            xml.tell(sink, Fault::XfaPacketTwice(DATASETS));
-            xml.skip(budget, sink)?;
-        }
-    }
-    Ok(Root::Xfa)
+    End::Unread(why)
 }

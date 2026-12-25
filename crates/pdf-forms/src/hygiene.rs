@@ -52,19 +52,17 @@ fn xfa_faults(stream: ObjectId) -> Vec<Fault> {
         Unread::Root,
     ];
     unread.extend(stops.map(Unread::Stopped));
-    let packet = "datasets";
     let mut faults = vec![
         Fault::XfaPairSkipped(3),
-        Fault::XfaPacketTwice(packet),
+        Fault::XfaPacketTwice("datasets"),
         Fault::XfaAttribute,
         Fault::XfaValue,
     ];
     faults.extend(stops.map(Fault::XfaStopped));
-    faults.extend(
-        unread
-            .into_iter()
-            .map(|why| Fault::XfaUnread { packet, why }),
-    );
+    faults.extend([None, Some("template")].into_iter().flat_map(|packet| {
+        let each = unread.iter().cloned();
+        each.map(move |why| Fault::XfaUnread { packet, why })
+    }));
     faults
 }
 
