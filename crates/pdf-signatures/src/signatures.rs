@@ -42,8 +42,9 @@ impl<'o> Signatures<'o> {
     /// that read tells it.
     ///
     /// A value that's there and doesn't read is a signature all the same,
-    /// told as [`Fault::UnreadableSignature`]; `null`, or a reference to no
-    /// object, is none.
+    /// told as [`Fault::UnreadableSignature`]. `null`, or a reference to no
+    /// object, is none; and so is an empty string, which some forms' root
+    /// passes down to all its fields, those never signed among them.
     ///
     /// # Errors
     ///
@@ -121,7 +122,10 @@ enum Held<'o> {
     Nothing,
     /// `null`, or a reference to it.
     Null,
-    /// Something, and no dictionary that reads, with the object it names.
+    /// An empty string, with the object it names. In a field's `/V` it's a
+    /// value that signs nothing.
+    Empty(Option<ObjectId>),
+    /// Something else, and no dictionary that reads, with the object it names.
     Unreadable(Option<ObjectId>),
     /// A dictionary, with its number where a reference reached it.
     Dict(&'o Dict, Option<ObjectId>),
@@ -159,6 +163,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
                 (Held::Unreadable(id), _) => Held::Unreadable(id),
                 (_, Some(FieldValue::Dict(dict, id))) => Held::Dict(dict, *id),
                 (Held::Dict(_, id), _) => Held::Unreadable(id),
+                (Held::Empty(_), _) => continue,
                 (_, Some(_)) => Held::Unreadable(None),
                 (Held::Nothing | Held::Null, None) => continue,
             };
@@ -239,13 +244,18 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
             _ => {
                 let fault = Fault::WrongType { key };
                 self.reader.say(reached.owner, reached.object.at(), fault);
-                Held::Unreadable(raw.as_reference())
+                let id = raw.as_reference();
+                match reached.object.as_bytes() {
+                    Some([]) => Held::Empty(id),
+                    _ => Held::Unreadable(id),
+                }
             }
         })
     }
 
     /// What `raw`, `/Perms`' `key`, names ([`signature`](Self::signature)):
-    /// by ISO's rules, as PDFium reads no `/Perms`.
+    /// by ISO's rules, as PDFium reads no `/Perms`. Nothing passes an empty
+    /// string down to it, so one there is a signature that doesn't read.
     fn named(
         &mut self,
         raw: &'o Object,
@@ -255,7 +265,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
         let rules = std::mem::replace(&mut self.reader.rules, Rules::Iso);
         let held = self.signature(raw, within, key);
         self.reader.rules = rules;
-        held
+        Ok(match held? {
+            Held::Empty(id) => Held::Unreadable(id),
+            held => held,
+        })
     }
 
     /// The signature `held` is at `field`, where it's one.
@@ -268,7 +281,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
     ) -> Result<Option<Signature<'o>>, Error> {
         let field_id = holders[0].and_then(|(_, id)| id);
         let (read, id) = match held {
-            Held::Nothing | Held::Null => return Ok(None),
+            Held::Nothing | Held::Null | Held::Empty(_) => return Ok(None),
             Held::Unreadable(id) => {
                 let at = field_id.or(id);
                 self.reader.say(at, None, Fault::UnreadableSignature);
@@ -329,7 +342,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
             let mut held = false;
             for signature in &mut self.signed {
                 let same = match named {
-                    Held::Nothing | Held::Null => false,
+                    Held::Nothing | Held::Null | Held::Empty(_) => false,
                     Held::Unreadable(id) => {
                         id.is_some() && signature.read.is_none() && signature.id == id
                     }

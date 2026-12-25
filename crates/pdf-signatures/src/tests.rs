@@ -480,6 +480,70 @@ fn a_value_that_does_not_read_is_a_signature_still() {
     }
 }
 
+/// An empty string is a value that signs nothing, the field's own or what a
+/// form's root passes down to every field under it, whatever its type: told,
+/// and no signature. It's the field's value all the same, so a signature over
+/// it isn't inherited; and `/Perms` passes nothing down, so one there is a
+/// certification that doesn't read.
+#[test]
+fn an_empty_string_signs_nothing() {
+    let empty = |form: Option<u32>| form.map_or_else(|| Object::text(""), reference);
+    for rules in RULES {
+        for written in [None, Some(20)] {
+            let over = dict! {
+                "T" => Object::text("form1"),
+                "V" => empty(written),
+                "Kids" => vec![reference(2), reference(3)],
+            };
+            let kid = |more: Dict| {
+                let mut kid = more;
+                kid.set("Parent", reference(1));
+                field("under", kid)
+            };
+            let mut store = Store::new([
+                (1, over.into()),
+                (2, kid(dict! {})),
+                (3, kid(dict! { "V" => reference(9) })),
+                (4, field("own", dict! { "V" => empty(written) })),
+                (9, approval().into()),
+                (20, Object::text("")),
+            ]);
+            let both = catalog(&[1, 4], 3);
+            let (signatures, told) = read(&store, &both, rules);
+            assert_eq!(listed(&signatures), [(Some(2), Some(9), true)], "{rules:?}");
+            // Once where the root has it, once where the field does.
+            let wrong = Fault::WrongType { key: "V" };
+            assert_eq!(told, [wrong.clone(), wrong], "{rules:?}");
+
+            // Alone: none's there, and none's missing.
+            let alone = catalog(&[4], 3);
+            let (signatures, _) = read(&store, &alone, rules);
+            assert_eq!(listed(&signatures), []);
+            assert!(!signatures.missing());
+
+            // Under a signature, it's the field's value.
+            let signed = dict! {
+                "T" => Object::text("over"),
+                "V" => reference(9),
+                "Kids" => vec![reference(6)],
+            };
+            store.objects.insert(5, signed.into());
+            let own = dict! { "Parent" => reference(5), "V" => empty(written) };
+            store.objects.insert(6, field("a", own));
+            let under = catalog(&[5], 3);
+            let (signatures, _) = read(&store, &under, rules);
+            assert_eq!(listed(&signatures), [], "{rules:?}");
+
+            let mut certified = catalog(&[], 0);
+            certified.set("Perms", dict! { "DocMDP" => empty(written) });
+            let (signatures, told) = read(&store, &certified, rules);
+            assert_eq!(listed(&signatures), [(None, written, false)]);
+            assert!(signatures.signed()[0].certifies());
+            assert!(told.contains(&Fault::UnreadableSignature));
+        }
+    }
+}
+
 /// A `/V` that's a reference to a reference is followed by ISO's rules; by
 /// PDFium's the form holds no value there, so it's one that doesn't read.
 #[test]

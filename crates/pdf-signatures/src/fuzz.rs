@@ -72,6 +72,9 @@ pub const SEEDS: &[&[u8]] = &[
     // What a field asks of a signature: every entry, then some of them
     // damaged, null or of another type.
     b"<< /AcroForm << /Fields [1 0 R 2 0 R 4 0 R] >> >>\xff<< /T (a) /FT /Sig /Lock 3 0 R /SV << /Type /SV /Ff 511 /Filter /Adobe.PPKLite /SubFilter [/ETSI.CAdES.detached] /DigestMethod [/SHA256] /V 3 /Reasons [(I approve)] /MDP << /P 2 >> /TimeStamp << /URL (http://example.com) /Ff 1 >> /LegalAttestation [(None)] /AddRevInfo true /LockDocument /auto /AppearanceFilter (Plain) /Cert << /Ff 127 /Subject [<30>] /Issuer [<30>] /OID [(2.16.840)] /SubjectDN [<< /CN (Ada) >>] /KeyUsage [(1X0)] /URL (http://example.com) /URLType /Browser /SignaturePolicyOID (1.2) /SignaturePolicyHashValue <00> /SignaturePolicyHashAlgorithm /SHA256 /SignaturePolicyCommitmentType [()] >> >> >>\xff<< /T (b) /FT /Sig /SV << /Ff (x) /SubFilter [7 null] /Reasons 7 /MDP << /P 4 >> /Cert << /SubjectDN [<< /CN 7 >>] >> /LockDocument true >> >>\xff<< /Action /Exclude /Fields [(b)] /P 2 >>\xff<< /T (c) /FT /Sig /SV 5 0 R /Lock 5 0 R >>\xff<< /Broken",
+    // Empty strings, one passed down to a field that's signed and to one that
+    // isn't.
+    b"<< /AcroForm << /Fields [1 0 R 4 0 R] >> >>\xff<< /T (form1) /V () /Kids [2 0 R 3 0 R] >>\xff<< /T (a) /Parent 1 0 R /FT /Sig >>\xff<< /T (b) /Parent 1 0 R /FT /Sig /V 5 0 R >>\xff<< /T (c) /FT /Sig /V 6 0 R >>\xff<< /Type /Sig >>\xff()",
     // A flag with nothing to show for it; a certification no field holds.
     b"<< /AcroForm << /Fields [] /SigFlags 1 >> >>",
     b"<< /Perms << /DocMDP 1 0 R >> /AcroForm 2 0 R >>\xff<< /SubFilter /adbe.x509.rsa_sha1 /Reference 3 0 R >>\xff3 0 R\xff2 0 R",

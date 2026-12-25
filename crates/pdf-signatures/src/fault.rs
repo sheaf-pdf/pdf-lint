@@ -42,7 +42,9 @@ pub enum Fault {
     },
     /// A signature field's `/V`, or an entry of `/Perms`, is there and no
     /// signature dictionary, or one that doesn't read. It's a signature all
-    /// the same ([`Signature::dict`](crate::Signature::dict) is none).
+    /// the same ([`Signature::dict`](crate::Signature::dict) is none). An
+    /// empty string in a `/V` isn't one, and is told as
+    /// [`WrongType`](Self::WrongType) alone.
     UnreadableSignature,
     /// The form's `/SigFlags`, or a form that doesn't read, says the file has
     /// signatures, and none was found

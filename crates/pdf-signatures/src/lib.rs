@@ -16,7 +16,8 @@
 //!
 //! - **A signature that doesn't read is one still.** A field whose value is
 //!   there and damaged, or no dictionary, is listed with no dictionary
-//!   ([`Signature::dict`]) and told.
+//!   ([`Signature::dict`]) and told. An empty string there is no value, as
+//!   some forms pass one down to every field.
 //! - **None found isn't told as none** where the file says otherwise: a file
 //!   that takes a password is an error, and [`Signatures::missing`] says where
 //!   the form has signature fields by its flags and none by its tree.
