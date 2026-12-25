@@ -16,6 +16,9 @@
 //! them. What's kept of a field, an item or a widget holds the text decoded
 //! for it: a string many of them reach by reference is kept, and charged, once
 //! for each. A reference is followed as far as `pdf-objects`' `HOPS`.
+//!
+//! A form's XFA (`xfa`) spends a unit of work each pair of `/XFA`'s array, and
+//! memory each packet found.
 
 /// How deep the field tree is read: a field this deep under `/Fields` or deeper
 /// is left out with [`Fault::TooDeep`](crate::Fault::TooDeep), and the tree

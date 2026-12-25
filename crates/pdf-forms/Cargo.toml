@@ -58,6 +58,8 @@ predefined-cmaps = [
     "pdf-gfx/predefined-cmaps",
     "pdf-fonts/predefined-cmaps",
 ]
+# Adds the `xfa` module, which finds the packets of a form's XFA copy.
+xfa = []
 # Emits `debug`-level `tracing` spans with numeric counts (never file
 # plaintext, field names, or field values).
 tracing = [
@@ -70,7 +72,7 @@ tracing = [
 ]
 
 [package.metadata.docs.rs]
-features = ["predefined-cmaps", "tracing", "embed"]
+features = ["predefined-cmaps", "tracing", "embed", "xfa"]
 
 [lib]
 bench = false

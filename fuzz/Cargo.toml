@@ -156,7 +156,8 @@
 # `annots` calls `pdf_annots::fuzz::check` and `pdf_annots::fuzz::over`, reading
 # annotations, reply threads, appearance synthesis, and page flattening plans;
 # `forms` calls `pdf_forms::fuzz::check` and `pdf_forms::fuzz::over`, walking
-# `/AcroForm` field trees, button group transitions, and widget appearances;
+# `/AcroForm` field trees, button group transitions, widget appearances, and
+# the packets and data of a form's XFA;
 # `raster` calls `pdf_raster::fuzz::check` and `pdf_raster::fuzz::over`,
 # rasterizing multi-object scenes (forms, images, patterns, shadings, soft
 # masks, Type 3 fonts, annotations) across viewports and pixel formats;
@@ -263,8 +264,9 @@ pdf-images = { path = "../crates/pdf-images", features = ["icc"], optional = tru
 pdf-gfx = { path = "../crates/pdf-gfx", optional = true }
 pdf-annots = { path = "../crates/pdf-annots", optional = true }
 # With `embed`, so `forms` draws a value in its field's font and a fallback
-# whose program is the input's, as a caller embeds one.
-pdf-forms = { path = "../crates/pdf-forms", features = ["embed"], optional = true }
+# whose program is the input's, as a caller embeds one; and `xfa`, so it reads
+# a form's XFA.
+pdf-forms = { path = "../crates/pdf-forms", features = ["embed", "xfa"], optional = true }
 # With the test writer, so the linearize target's new encryptions are drawn
 # from the input and every write's IVs derived: an input writes the same
 # bytes each run, and a saved one reruns as it ran. `check` reads as the

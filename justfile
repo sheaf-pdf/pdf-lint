@@ -762,7 +762,7 @@ msrv: (_matrix "msrv")
 # pressed, from plain data too, and its text fields', buttons' and choice
 # fields' appearances made, from plain data (a text field's in a font and a
 # TrueType or CFF-outline OpenType program the input carries as a fallback)
-# and for each widget read; `raster`, pdf-raster's page and content rasterizer across viewports,
+# and for each widget read, and its XFA's packets and data; `raster`, pdf-raster's page and content rasterizer across viewports,
 # clips, text, images, transparency, patterns, shadings and annotations;
 # `linearize`, pdf-linearize's plan of any graph, what's assembled from it, hint tables from any bytes, any facts of a file,
 # and any bytes as a file, laid out, read back and checked; `pdfs`, a file read
@@ -773,8 +773,8 @@ msrv: (_matrix "msrv")
 # `structure`, `write` and `check` begin from the seeds pdf-lint's fuzz module
 # makes, `write`'s with the third byte its input has; `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `raster`, `linearize`, `pdfs` and `arlington` from those their own crates' fuzz modules make,
 # `embed`'s by pdf-fonts with its `embed` feature, without which it has none,
-# and `forms`'s by pdf-forms with its `embed` feature, without which none
-# carries a fallback's program. The nightly is `fuzz_toolchain`. A third
+# and `forms`'s by pdf-forms with its `embed` and `xfa` features, without
+# which none carries a fallback's program or an XFA packet's. The nightly is `fuzz_toolchain`. A third
 # argument names features of fuzz/'s to build the targets with: `simd`, the
 # content streams' dependencies' SIMD, which `content` reaches (`just fuzz
 # content 300 simd`); and

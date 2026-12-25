@@ -66,6 +66,8 @@
 //!   object store, renaming it in its `/DA`. A made appearance is written as
 //!   an annotation's is, made a `pdf_annots::SynthesizedAp` (`From`, with
 //!   `text-layout`) and applied into a store.
+//! - With `xfa`, the `xfa` module reads a form's XFA copy and changes nothing:
+//!   `xfa::Packets::read` finds the packets of `/XFA` by name, decoding none.
 //!
 //! # Example
 //!
@@ -188,6 +190,8 @@ mod tests_group;
 mod tests_pages;
 #[cfg(test)]
 mod tests_register;
+#[cfg(feature = "xfa")]
+pub mod xfa;
 
 pub use error::Error;
 pub use fault::Fault;

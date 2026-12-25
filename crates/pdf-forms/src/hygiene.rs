@@ -68,6 +68,8 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::Font(pdf_fonts::Fault::NoWidths),
     ];
     let mut said: Vec<String> = faults.iter().map(ToString::to_string).collect();
+    #[cfg(feature = "xfa")]
+    said.push(Fault::XfaPairSkipped(3).to_string());
     let unreadable = Unreadable::new(id, Why::Locked, "4 0 R doesn't read");
     let exhausted = Bounds::DEFAULT
         .budget()
