@@ -110,6 +110,16 @@ pub enum Error {
     /// reason ([`Pdf::form`](crate::Pdf::form)).
     #[error(transparent)]
     Forms(pdf_forms::Error),
+    /// Reading a file's signatures, or checking one against its bytes, failed
+    /// (pdf-signatures', `signatures` feature): what the call reads, hashes
+    /// and opens past its budget, or an object that doesn't read for the
+    /// reader's own reason, a password it takes among them
+    /// ([`Pdf::signatures`](crate::Pdf::signatures),
+    /// [`Pdf::check_signatures`](crate::Pdf::check_signatures)). It's never
+    /// that a signature is wrong, which is an answer.
+    #[cfg(feature = "signatures")]
+    #[error(transparent)]
+    Signatures(pdf_signatures::Error),
     /// Decoding or re-encoding a PDF Image XObject or inline image failed
     /// (`pdf-images`'s, `images` feature).
     #[cfg(feature = "images")]
@@ -211,8 +221,8 @@ impl Error {
     /// this crate's own ([`Error::Budget`]) or that of a crate below it that
     /// the call reached, its error kept as that crate gives it (pdf-gfx's,
     /// pdf-annots', pdf-semantics' destinations', actions', outline's and
-    /// scripts', pdf-forms', pdf-images', pdf-raster's, and pdf-linearize's
-    /// plan's). So a caller can tell the budget it gave running out, which a
+    /// scripts', pdf-forms', pdf-signatures', pdf-images', pdf-raster's, and
+    /// pdf-linearize's plan's). So a caller can tell the budget it gave running out, which a
     /// larger one may not, from a constant the file was past, whichever crate
     /// ran it out. An object past the reading's own bounds
     /// ([`Options::bounds`](crate::Options::bounds)) is no budget's: it's an
@@ -250,6 +260,8 @@ impl Error {
             | Error::Linearize(pdf_linearize::family::Error::Plan(
                 pdf_linearize::plan::Error::Budget(spent),
             )) => Some(spent),
+            #[cfg(feature = "signatures")]
+            Error::Signatures(pdf_signatures::Error::Budget(spent)) => Some(spent),
             #[cfg(feature = "images")]
             Error::Images(pdf_images::Error::Budget(spent)) => Some(spent),
             #[cfg(feature = "raster")]
@@ -273,8 +285,8 @@ impl Error {
     /// - an arm that is the `Unreadable`, this crate's own
     ///   ([`Error::Unreadable`]) or that of a crate below, its error kept as
     ///   that crate gives it: pdf-gfx's, pdf-annots', pdf-forms',
-    ///   pdf-images' and pdf-raster's `Unreadable` arms, and through
-    ///   pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
+    ///   pdf-signatures', pdf-images' and pdf-raster's `Unreadable` arms, and
+    ///   through pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
     ///   pdf-forms'; pdf-semantics' page tree's, outline's, destinations',
     ///   actions' and scripts', and its writes into a store's
     ///   ([`Error::Semantics`]), and its metadata packet's reason where that's
@@ -328,6 +340,8 @@ impl Error {
                 xmp::XmpWhy::Unreadable(unreadable) => Some(unreadable),
                 _ => None,
             },
+            #[cfg(feature = "signatures")]
+            Error::Signatures(pdf_signatures::Error::Unreadable(unreadable)) => Some(unreadable),
             #[cfg(feature = "images")]
             Error::Images(pdf_images::Error::Unreadable(unreadable)) => Some(unreadable),
             #[cfg(feature = "raster")]
@@ -374,6 +388,13 @@ impl From<pdf_annots::Error> for Error {
 impl From<pdf_forms::Error> for Error {
     fn from(error: pdf_forms::Error) -> Error {
         Error::Forms(error)
+    }
+}
+
+#[cfg(feature = "signatures")]
+impl From<pdf_signatures::Error> for Error {
+    fn from(error: pdf_signatures::Error) -> Error {
+        Error::Signatures(error)
     }
 }
 
@@ -628,7 +649,10 @@ mod tests {
             form: id,
             source: u(),
         };
-        #[cfg_attr(not(any(feature = "images", feature = "raster")), allow(unused_mut))]
+        #[cfg_attr(
+            not(any(feature = "signatures", feature = "images", feature = "raster")),
+            allow(unused_mut)
+        )]
         let mut unread: Vec<(&str, Error)> = vec![
             ("its own", Error::from(u())),
             ("content", Error::from(Pushed::Decode(u()))),
@@ -666,6 +690,11 @@ mod tests {
                 )),
             ),
         ];
+        #[cfg(feature = "signatures")]
+        unread.push((
+            "signatures",
+            Error::from(pdf_signatures::Error::Unreadable(u())),
+        ));
         #[cfg(feature = "images")]
         unread.push(("images", Error::from(pdf_images::Error::Unreadable(u()))));
         #[cfg(feature = "raster")]
@@ -701,7 +730,10 @@ mod tests {
             assert_eq!(error.budget(), None, "{name}: {error:?}");
         }
 
-        #[cfg_attr(not(any(feature = "images", feature = "raster")), allow(unused_mut))]
+        #[cfg_attr(
+            not(any(feature = "signatures", feature = "images", feature = "raster")),
+            allow(unused_mut)
+        )]
         let mut out: Vec<(&str, Error)> = vec![
             ("its own", Error::from(spent)),
             ("gfx", Error::from(pdf_gfx::Error::Budget(spent))),
@@ -731,6 +763,11 @@ mod tests {
                 )),
             ),
         ];
+        #[cfg(feature = "signatures")]
+        out.push((
+            "signatures",
+            Error::from(pdf_signatures::Error::Budget(spent)),
+        ));
         #[cfg(feature = "images")]
         out.push(("images", Error::from(pdf_images::Error::Budget(spent))));
         #[cfg(feature = "raster")]

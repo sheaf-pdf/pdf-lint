@@ -53,7 +53,7 @@ See [crates/pdfs/README.md](crates/pdfs/README.md) for encryption, linearization
 
 | Crate | Role |
 |---|---|
-| **[pdfs](crates/pdfs)** | High-level facade for opening, reading text/fonts/metadata, decoding images, rasterizing pages/tiles, creating (with Standard 14 or embedded TrueType or CFF-outline OpenType fonts), editing, encrypting, and linearizing PDFs, with the `RenderBackend` traits for swappable engines (pure-Rust `RustBackend`, optional dynamic `PdfiumBackend` behind the `pdfium` feature); re-exports the library family below. |
+| **[pdfs](crates/pdfs)** | High-level facade for opening, reading text/fonts/metadata, decoding images, rasterizing pages/tiles, creating (with Standard 14 or embedded TrueType or CFF-outline OpenType fonts), editing, encrypting, and linearizing PDFs, and finding a file's signatures and holding them to its bytes (optional `signatures` feature), with the `RenderBackend` traits for swappable engines (pure-Rust `RustBackend`, optional dynamic `PdfiumBackend` behind the `pdfium` feature); re-exports the library family below. |
 | **[pdf-lint](crates/pdf-lint)** | PDF validator CLI and library built on the Arlington PDF Model and ISO 32000-2 checks, with byte-accurate spans and baseline/incremental filtering. |
 | **[pdf-structure](crates/pdf-structure)** | PDF file structure reader and writer: cross-reference tables/streams, object streams, lazy positional reads, damaged-file recovery, full saves, and incremental updates. |
 | **[pdf-linearize](crates/pdf-linearize)** | Model-agnostic engine and `pdf-structure` adapter for writing and validating linearized ("Fast Web View", Annex F) PDFs and hint tables. |
@@ -76,6 +76,7 @@ Operate over `pdf-objects`' `Resolve` and `Streams` traits without performing fi
 | **[pdf-gfx](crates/pdf-gfx)** | PDF 2D geometry (`PageGeom`, `Matrix::onto`), bounded content-stream and Form XObject interpreter, position-independent text re-encoder (`encode`), spatial `TextPage` / search, and vector/text `Canvas` (with multiline `text_box`). |
 | **[pdf-annots](crates/pdf-annots)** | PDF annotations (`Annot`, `TypedAnnot`), ISO 32000-2 §12.5.5 `/AP` placement and Form XObject synthesis, `BuiltAnnot` / `AnnotMut` builders, reply threads, and zero-I/O page flattening (`plan_flatten`). |
 | **[pdf-forms](crates/pdf-forms)** | PDF interactive forms: the `/AcroForm` field tree (`Form`, `Field`) with inherited types, flags, values, and default appearances, and each field's widgets, under ISO 32000-2 or PDFium rules; a check box or radio button field's rules for what a press or a value turns on (`group`); and the appearance a text field's, a button's, or a choice field's widget without one shows, made as PDFium makes it (`appearance`). |
+| **[pdf-signatures](crates/pdf-signatures)** | PDF digital signatures (`Signatures`, `Signature`): which a file has, those that don't read among them, what each one's dictionary says, what its `/ByteRange` covers (`Shape`), whether those bytes are as they were signed (`Integrity`), what it permits after it, read from the revision it signed (`Permits`), and what a change would do to it (`sig_impact`); nothing here says one is valid. |
 | **[pdf-raster](crates/pdf-raster)** | Zero-I/O pure-Rust 2D PDF page, tile, Form XObject, annotation, and interactive form rasterizer over `Resolve` + `Streams`: a page in, a `Pixmap` out. |
 | **[pdf-arlington](crates/pdf-arlington)** | Embedded Arlington PDF Model TSV grammar and predicate evaluator over `pdf-objects`. |
 
@@ -83,7 +84,7 @@ Operate over `pdf-objects`' `Resolve` and `Streams` traits without performing fi
 
 | Crate | Role |
 |---|---|
-| **[pdf-fixtures](crates/pdf-fixtures)** | Test PDF, TrueType and CFF-outline OpenType program builders and `qpdf` oracle runner shared across workspace test suites. |
+| **[pdf-fixtures](crates/pdf-fixtures)** | Test PDF, TrueType and CFF-outline OpenType program builders, a builder of signed files, and `qpdf` oracle runner shared across workspace test suites. |
 | **[pdf-raster-oracle](crates/pdf-raster-oracle)** | `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium (`chromium/8152`) test discovery and differential suites. |
 | **[pdf-linearize-lopdf](crates/pdf-linearize-lopdf)** | Reference adapter demonstrating `pdf-linearize` on `lopdf` documents. |
 
@@ -108,7 +109,7 @@ just ci           # run the full local CI suite (all checks except cargo-semver-
 - **qpdf oracle (`just test-qpdf`):** Downloads a pinned `qpdf` binary on Linux x86_64 (or uses `PDF_LINT_QPDF`) to cross-check file reading, writing, encryption, and linearization.
 - **Full `just ci` prerequisites:** Requires `cargo-nextest`, Rust **1.92** (workspace MSRV), `nightly` with `rust-src` (for `pdf-tokenizer`'s `core`-only build), targets `thumbv6m-none-eabi`, `x86_64-pc-windows-gnu`, and `wasm32-unknown-unknown`, and `pdfium-oracle` at the version `pdfium-oracle.lock` names, with Python 3 (for `test-pdfium`). Note that `*-package` recipes run `cargo publish --dry-run` and require network access.
 - **Semver checks (`just <crate>-semver`):** Uses [`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks) to check published crates against crates.io.
-- **Fuzzing (`just fuzz <target> [seconds] [features]`):** Runs [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz) on nightly (`tokenize`, `filters`, `crypt`, `objects`, `structure`, `write`, `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `raster`, `linearize`, `pdfs`, `arlington`, `check`), e.g. `just fuzz content 300 simd`.
+- **Fuzzing (`just fuzz <target> [seconds] [features]`):** Runs [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz) on nightly (`tokenize`, `filters`, `crypt`, `objects`, `structure`, `write`, `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `signatures`, `raster`, `linearize`, `pdfs`, `arlington`, `check`), e.g. `just fuzz content 300 simd`.
 
 ### PDFium
 
@@ -124,7 +125,7 @@ Several crates read as PDFium does under `Rules::Pdfium`, which ISO 32000-2 does
 
 ## License
 
-- `pdf-tokenizer`, `pdf-filters`, `pdf-crypt`, `pdf-objects`, `pdf-structure`, `pdf-content-streams`, `pdf-semantics`, `pdf-color`, `pdf-images`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-raster`, `pdf-linearize`, `pdfs`, `pdf-fixtures`, `pdf-raster-oracle`, and `pdf-linearize-lopdf` are dual-licensed under **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)) or **MIT** ([LICENSE-MIT](LICENSE-MIT)), at your option.
+- `pdf-tokenizer`, `pdf-filters`, `pdf-crypt`, `pdf-objects`, `pdf-structure`, `pdf-content-streams`, `pdf-semantics`, `pdf-color`, `pdf-images`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-signatures`, `pdf-raster`, `pdf-linearize`, `pdfs`, `pdf-fixtures`, `pdf-raster-oracle`, and `pdf-linearize-lopdf` are dual-licensed under **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)) or **MIT** ([LICENSE-MIT](LICENSE-MIT)), at your option.
 - `pdf-fonts` bundles Adobe Core 14 metrics, glyph lists, and code adapted from FreeType under their respective licenses, including [`FTL.TXT`](crates/pdf-fonts/FTL.TXT); see [crates/pdf-fonts/README.md](crates/pdf-fonts/README.md#license) for attribution requirements.
 - `pdf-color` includes PDFium's BSD-3-Clause unprofiled `DeviceCMYK` lookup table (`crates/pdf-color/src/cmyk_lut.rs`), and `pdf-images` depends on `jpeg-encoder` (`MIT OR Apache-2.0`, with the Independent JPEG Group binary-documentation attribution notice; see [crates/pdf-images/README.md](crates/pdf-images/README.md#license)).
 - `pdf-lint` and `pdf-arlington` (along with the embedded Arlington PDF Model) are licensed under **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)).

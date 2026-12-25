@@ -1069,6 +1069,7 @@ fn every_published_crates_readme_keeps_its_links_and_first_example() {
         "pdf-objects",
         "pdf-raster",
         "pdf-semantics",
+        "pdf-signatures",
         "pdfs",
     ];
 

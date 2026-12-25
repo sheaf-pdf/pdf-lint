@@ -50,6 +50,8 @@ struct Answers {
     pages: Result<Vec<Result<Content, String>>, String>,
     verdict: Result<Verdict, String>,
     form: Result<Option<usize>, String>,
+    #[cfg(feature = "signatures")]
+    signatures: Result<Vec<(Option<usize>, bool)>, String>,
 }
 
 /// What a page's content gave: its bytes, how many streams, and how many
@@ -102,6 +104,9 @@ pub struct Reached {
     /// Inputs edited whose form was given a `/FreeText`'s font, under the
     /// name its `/DA` gives.
     pub registered: usize,
+    /// Signatures checked under the default options that cover the file or a
+    /// revision of it, what they permit read there.
+    pub covering: usize,
 }
 
 /// `error`'s words, each of its causes' among them, as an answer keeps it;
@@ -130,6 +135,68 @@ fn words(error: Error) -> String {
         "an object that doesn't read isn't found in {error:?}"
     );
     words
+}
+
+/// `pdf`'s signatures, each its field and whether it reads; and each held to
+/// the file, whose answers, a promise of [`Pdf::check_signatures`]' at a time,
+/// are of the same bytes, permit nothing where they prove nothing, and are
+/// those of a signature checked alone, and of one asked what it permits alone,
+/// where both are of the same bytes; and what its usage rights grant, which is
+/// nothing where that isn't proven. What a check says isn't compared
+/// between a file and one written of it, whose bytes are others.
+#[cfg(feature = "signatures")]
+fn signatures<S: ByteSource>(
+    pdf: &Pdf<S>,
+    reached: &mut Reached,
+) -> Result<Vec<(Option<usize>, bool)>, String> {
+    use pdf_signatures::{Integrity, Signature, Signatures};
+
+    let row = |signature: &Signature<'_>| (signature.field(), signature.dict().is_some());
+    let rows = |signatures: &Signatures<'_>| signatures.signed().iter().map(row).collect();
+    let read = pdf.signatures().map_err(words);
+    let listed: Result<Vec<_>, String> = read.as_ref().map(rows).map_err(Clone::clone);
+    let mut faults = Vec::new();
+    let with = pdf.signatures_with(&mut faults).map_err(words);
+    assert_eq!(
+        listed,
+        with.as_ref().map(rows).map_err(Clone::clone),
+        "signatures fault sink invariance"
+    );
+    let signatures = read?;
+    let Ok(checks) = pdf.check_signatures(&signatures).map_err(words) else {
+        return listed;
+    };
+    assert_eq!(checks.len(), signatures.signed().len());
+    for check in &checks {
+        if let Integrity::Intact(checked) | Integrity::Broken(checked) = &check.integrity {
+            assert!(check.shape.same_bytes(checked), "{check:?}");
+        }
+        let covers = check.shape.covers().is_some();
+        assert!(
+            covers || check.permits.why_nothing.is_some(),
+            "permitted by nothing covered: {check:?}"
+        );
+        reached.covering += usize::from(covers && check.permits.why_nothing.is_none());
+    }
+    if let Ok(permits) = pdf.signature_permits(&signatures).map_err(words) {
+        assert_eq!(permits.len(), checks.len());
+        for (alone, check) in permits.iter().zip(&checks) {
+            assert!(
+                alone.shape != check.shape || alone.permits == check.permits,
+                "{alone:?}, {check:?}"
+            );
+        }
+    }
+    if let Ok(rights) = pdf.usage_rights(&signatures).map_err(words) {
+        assert_eq!(rights.is_some(), signatures.usage_rights().is_some());
+        assert!(rights.is_none_or(|of| of.why_none.is_none() || of.granted.is_empty()));
+    }
+    for (signature, check) in signatures.signed().iter().zip(&checks).take(2) {
+        if let Ok(alone) = pdf.check_signature(signature).map_err(words) {
+            assert_eq!(alone, **check, "checked alone");
+        }
+    }
+    listed
 }
 
 /// `pdf`'s answers, each page's content held within its bounds'
@@ -359,6 +426,8 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
         pages,
         verdict,
         form,
+        #[cfg(feature = "signatures")]
+        signatures: signatures(pdf, reached),
     }
 }
 
@@ -369,9 +438,10 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// its text, which fails only as its content does, its linearization's
 /// verdict, which holds and is judged whole only where it's linearized, its
 /// own scripts and their text, and its form's fields, counted, each of its
-/// widgets' places on a page it has. With faults kept, every answer the same
-/// as with none looked for, which finds none; and under small bounds, the same
-/// promises. Its file edited, a page added to its page tree's root and a
+/// widgets' places on a page it has; and with `signatures`, its signatures,
+/// each held to its bytes and permitting nothing it doesn't prove. With faults
+/// kept, every answer the same as with none looked for, which finds none; and
+/// under small bounds, the same promises. Its file edited, a page added to its page tree's root and a
 /// `/FreeText` to a page whose font the form's default resources are to hold,
 /// and saved whole: the annotation added or refused, and where it's added, the
 /// font in the form's fonts under the name its `/DA` gives, every other font
@@ -1252,8 +1322,8 @@ mod tests {
     /// object streams, linearized, and encrypted; with `embed`, a page
     /// drawn in a font over a TrueType program as it is, and one the facade
     /// wrote, drawn in a program it embedded, and a page drawn in one whose
-    /// content doesn't read; and last, a page and a form whose fonts are
-    /// held by reference.
+    /// content doesn't read; then, a page and a form whose fonts are held by
+    /// reference; and with `signatures`, a signed file and one updated since.
     fn seeds() -> Vec<Vec<u8>> {
         let one = written(&one_page(), XrefKind::Table, false, None);
         let three = written(&three_pages(), XrefKind::Table, false, None);
@@ -1275,7 +1345,51 @@ mod tests {
         // Last, so each seed before keeps its place.
         let form = written(&with_a_form(), XrefKind::Table, false, None);
         let widgets = written(&with_widgets(), XrefKind::Table, false, None);
-        [seeds, vec![form, widgets]].concat()
+        let seeds = [seeds, vec![form, widgets]].concat();
+        #[cfg(feature = "signatures")]
+        let seeds = [seeds, signed()].concat();
+        seeds
+    }
+
+    /// A file certified by a signature over all of it, and the same with an
+    /// update after it.
+    #[cfg(feature = "signatures")]
+    fn signed() -> Vec<Vec<u8>> {
+        use pdf_fixtures::fixture::Body;
+        use pdf_fixtures::signed::{Slot, detached_cms, signed, updated};
+        use sha2::Digest as _;
+
+        let mut doc = one_page();
+        doc.catalog_mut().unwrap().set("AcroForm", r(5));
+        let doc_mdp = dict! {
+            "TransformMethod" => Object::name("DocMDP"),
+            "TransformParams" => dict! { "P" => 2 },
+        };
+        let more = [
+            (5, dict! { "Fields" => vec![r(6)], "SigFlags" => 3 }),
+            (
+                6,
+                dict! { "FT" => Object::name("Sig"), "T" => Object::text("a"), "V" => r(7) },
+            ),
+            (
+                7,
+                dict! { "Type" => Object::name("Sig"), "Reference" => vec![Object::from(doc_mdp)] },
+            ),
+        ];
+        let old = [1, 2, 3].map(|n| (n, doc.get_dict(ObjectId::new(n, 0)).unwrap().clone()));
+        let mut objects: Vec<(u32, Body)> = (old.into_iter().chain(more))
+            .map(|(n, dict)| (n, dict.into()))
+            .collect();
+        objects.insert(3, (4, Body::stream(dict! {}, b"0 0 m 9 9 l S")));
+        let root = || dict! { "Root" => r(1) };
+        let slot = Slot {
+            object: 7,
+            room: 300,
+        };
+        let cms = |bytes: &[u8]| detached_cms(&sha2::Sha256::digest(bytes).into());
+        let file = signed(&objects, root(), slot, cms);
+        let later = updated(&file, &[(8, dict! {}.into())], &[], root());
+        vec![file, later]
     }
 
     /// A mutation of `seed`, from `random`, as a fuzzer might make it.
@@ -1353,11 +1467,14 @@ mod tests {
             all.strings += reached.strings;
             all.edited += reached.edited;
             all.registered += reached.registered;
+            all.covering += reached.covering;
         }
         assert!(all.pages >= 10 && all.contents >= 8, "{all:?}");
         assert!(all.edited >= 4 && all.registered >= 4, "{all:?}");
         assert!(all.strings >= 6, "{all:?}");
         assert!(all.locked >= 4 && all.unlocked >= 4, "{all:?}");
+        let covering = if cfg!(feature = "signatures") { 2 } else { 0 };
+        assert_eq!(all.covering, covering, "{all:?}");
     }
 
     /// Every seed's first pages are written as a document of each kind and

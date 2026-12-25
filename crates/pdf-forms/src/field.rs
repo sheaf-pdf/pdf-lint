@@ -188,8 +188,10 @@ pub enum FieldValue<'o> {
     State(&'o [u8]),
     /// An array of text strings: a list box's selected options.
     Items(Vec<String>),
-    /// A dictionary: a signature field's signature.
-    Dict(&'o Dict),
+    /// A dictionary: a signature field's signature, and the number of the
+    /// object it is, the field's own value or inherited; `None` when it wasn't
+    /// reached by reference, but is written in the field that holds it.
+    Dict(&'o Dict, Option<ObjectId>),
     /// A stream, whose data is a text field's text; `None` when it wasn't
     /// reached by reference.
     Stream(Option<ObjectId>),
@@ -201,7 +203,7 @@ impl fmt::Debug for FieldValue<'_> {
             Self::Text(text) => write!(f, "Text({} bytes)", text.len()),
             Self::State(name) => write!(f, "State({} bytes)", name.len()),
             Self::Items(items) => write!(f, "Items({})", items.len()),
-            Self::Dict(dict) => write!(f, "Dict({} entries)", dict.len()),
+            Self::Dict(dict, id) => write!(f, "Dict({} entries, {id:?})", dict.len()),
             Self::Stream(id) => f.debug_tuple("Stream").field(id).finish(),
         }
     }

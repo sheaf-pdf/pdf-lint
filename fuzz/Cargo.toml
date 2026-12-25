@@ -4,7 +4,8 @@
 # `just fuzz structure`, `just fuzz write`, `just fuzz content`,
 # `just fuzz semantics`, `just fuzz color`, `just fuzz images`,
 # `just fuzz fonts`, `just fuzz embed`,
-# `just fuzz gfx`, `just fuzz annots`, `just fuzz forms`, `just fuzz raster`,
+# `just fuzz gfx`, `just fuzz annots`, `just fuzz forms`,
+# `just fuzz signatures`, `just fuzz raster`,
 # `just fuzz linearize`, `just fuzz pdfs`, `just fuzz arlington` or
 # `just fuzz check`, or:
 #
@@ -157,6 +158,9 @@
 # annotations, reply threads, appearance synthesis, and page flattening plans;
 # `forms` calls `pdf_forms::fuzz::check` and `pdf_forms::fuzz::over`, walking
 # `/AcroForm` field trees, button group transitions, and widget appearances;
+# `signatures` calls `pdf_signatures::fuzz::check` and
+# `pdf_signatures::fuzz::over`, a file's signatures found, read and held to
+# the bytes they sign, the same whatever the sink and within any budget;
 # `raster` calls `pdf_raster::fuzz::check` and `pdf_raster::fuzz::over`,
 # rasterizing multi-object scenes (forms, images, patterns, shadings, soft
 # masks, Type 3 fonts, annotations) across viewports and pixel formats;
@@ -181,8 +185,9 @@
 # catalog, `/Info`, claims, pages, each page's content joined within its bounds
 # and its operations walked, its fonts and its text, which fails only as its
 # content does, its linearization's verdict, holding only where it's
-# linearized, and its form's fields; its file edited, a page added and a
-# `/FreeText` whose font the form is to hold, and saved, written or refused,
+# linearized, its form's fields, and its signatures, each held to its bytes;
+# its file edited, a page added and a `/FreeText` whose font the form is to
+# hold, and saved, written or refused,
 # the font in the form's fonts under the name its `/DA` gives wherever it's
 # added; and its document written in the clear and under a new
 # encryption, its key drawn from the input, read locked, each page's content
@@ -272,21 +277,23 @@ pdf-forms = { path = "../crates/pdf-forms", features = ["embed"], optional = tru
 pdf-linearize = { path = "../crates/pdf-linearize", features = ["insecure-test-writer"], optional = true }
 # The library alone, without the command line's crates.
 pdf-lint = { path = "../crates/pdf-lint", default-features = false, optional = true }
-# With its defaults, as a user builds it, and its test writer, so the pdfs
+# With its defaults, as a user builds it; with signatures, which are off by
+# default and which the pdfs target reads; and with its test writer, so the
 # target's new encryption is drawn from the input and every IV derived: an
 # input writes the same bytes each run, and a saved one reruns as it ran.
-pdfs = { path = "../crates/pdfs", features = ["insecure-test-writer"], optional = true }
+pdfs = { path = "../crates/pdfs", features = ["insecure-test-writer", "signatures"], optional = true }
 pdf-objects = { path = "../crates/pdf-objects", optional = true }
 pdf-raster = { path = "../crates/pdf-raster", optional = true }
 # With its default features, so the semantics target fuzzes the clock's
 # reading of a count of seconds too.
 pdf-semantics = { path = "../crates/pdf-semantics", optional = true }
+pdf-signatures = { path = "../crates/pdf-signatures", optional = true }
 pdf-structure = { path = "../crates/pdf-structure", features = ["insecure-test-writer"], optional = true }
 pdf-tokenizer = { path = "../crates/pdf-tokenizer", optional = true }
 
 [features]
 # Default enables every target so plain `cargo +nightly fuzz run <target>` and
-# `just fuzzing` compile all 20 binaries unchanged. `just fuzz` and CI pass
+# `just fuzzing` compile all 21 binaries unchanged. `just fuzz` and CI pass
 # `--no-default-features --features target-<name>[,...]` so each target or
 # bucket compiles only the workspace crates it actually exercises.
 default = [
@@ -305,6 +312,7 @@ default = [
     "target-gfx",
     "target-annots",
     "target-forms",
+    "target-signatures",
     "target-raster",
     "target-linearize",
     "target-pdfs",
@@ -326,6 +334,7 @@ target-embed = ["dep:pdf-fonts"]
 target-gfx = ["dep:pdf-gfx", "dep:pdf-structure"]
 target-annots = ["dep:pdf-annots", "dep:pdf-structure"]
 target-forms = ["dep:pdf-forms", "dep:pdf-structure"]
+target-signatures = ["dep:pdf-signatures", "dep:pdf-structure"]
 target-raster = ["dep:pdf-raster", "dep:pdf-structure"]
 target-linearize = ["dep:pdf-linearize"]
 target-pdfs = ["dep:pdfs"]
@@ -460,6 +469,14 @@ bench = false
 name = "forms"
 path = "fuzz_targets/forms.rs"
 required-features = ["target-forms"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signatures"
+path = "fuzz_targets/signatures.rs"
+required-features = ["target-signatures"]
 test = false
 doc = false
 bench = false

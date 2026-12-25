@@ -35,6 +35,11 @@
 //!   found and never run ([`Pdf::document_scripts`]), the interactive form's
 //!   field tree ([`Pdf::form`]), and linearization validity
 //!   ([`Pdf::linearized`]).
+//! - **Find a file's signatures** with `Pdf::signatures`, and with
+//!   `Pdf::check_signatures` what each covers, whether the bytes it covers are
+//!   as they were signed, and what it permits, read from the revision it signed
+//!   (`signatures` feature); `Pdf::signature_permits` says the last alone, with
+//!   nothing hashed. Whether one is valid, or whose it is, isn't answered.
 //! - **Create, edit, encrypt, and linearize** documents via [`Document::new`]
 //!   or [`Pdf::edit`]: draw pages with [`standard_font`] and [`pdf_gfx::Canvas`]
 //!   (including multiline `Canvas::text_box` under `text-layout`), draw Unicode
@@ -84,6 +89,7 @@
 //! | [`gfx`] | [`pdf_gfx`] | 2D geometry, the graphics and text state interpreter, the content re-encoder, the canvas, `/DA` strings. |
 //! | [`annots`] | [`pdf_annots`] | Annotations, appearance synthesis, builders, reply threads, and page flattening. |
 //! | [`forms`] | [`pdf_forms`] | Interactive forms: the field tree, inherited field values, widgets, button groups' rules, and text, button, and choice fields' appearances. |
+//! | `signatures` | `pdf_signatures` | *(with `signatures`)* Digital signatures: what each one's dictionary says, what its `/ByteRange` covers, whether those bytes are as they were signed, and what it permits after it; not whether it's valid. |
 //! | `raster` | `pdf_raster` | *(with `raster`)* Pure-Rust 2D PDF page, tile, Form XObject, annotation, and form rasterizer (`Page::render`, `RenderedDoc`, `RustBackend`). |
 //! | [`linearize`] | [`pdf_linearize`] | The linearized ("Fast Web View") layout engine, hint tables, and validator. |
 //!
@@ -111,6 +117,11 @@
 //!   CMaps, enable runtime CPU SIMD in `pdf-content-streams`, `pdf-images`, and
 //!   `pdf-raster`, and enable the `pdfium` module's `PdfiumBackend` (a thin
 //!   `RenderBackend` adapter over `pdfium-render` `=0.9.6`).
+//! - **`signatures`** *(off by default)*: find a file's signatures and check
+//!   what each covers against the file's bytes (`Pdf::signatures`,
+//!   `Pdf::check_signatures`, `Pdf::signature_permits`, `Pdf::usage_rights`,
+//!   `pdfs::signatures`). It brings in RustCrypto's digests, CMS and RSA
+//!   crates, some of them release candidates.
 //! - **`tracing`**: emit `debug`-level `tracing` spans (numeric counts and
 //!   lengths only, never file content).
 //! - **`insecure-test-writer`**: deterministic seeded encryption keys and IVs
@@ -158,6 +169,8 @@ pub use pdf::{Page, Pages, PagesIter, Pdf};
 pub use pdf_gfx::Rect;
 #[cfg(feature = "pdfium")]
 pub use pdfium::PdfiumBackend;
+#[cfg(feature = "signatures")]
+pub use signed::{SignatureCheck, SignaturePermits};
 
 #[cfg(feature = "raster")]
 mod backend;
@@ -179,6 +192,8 @@ mod pdf;
 pub mod pdfium;
 mod phases;
 pub mod prelude;
+#[cfg(feature = "signatures")]
+mod signed;
 
 /// Lossless, zero-copy `no_std` PDF lexer supporting ISO 32000-2 and PDFium rules.
 pub use pdf_tokenizer;
@@ -267,6 +282,14 @@ pub use pdf_forms;
 /// the same items.
 pub use pdf_forms as forms;
 
+/// Digital signatures: which a file has, what each one's dictionary says, what its `/ByteRange` covers, whether those bytes are as they were signed, and what it permits after it (`signatures` feature). Nothing here says one is valid.
+#[cfg(feature = "signatures")]
+pub use pdf_signatures;
+/// [`pdf_signatures`] under its shorter name (`signatures` feature): the same
+/// crate, so either path names the same items.
+#[cfg(feature = "signatures")]
+pub use pdf_signatures as signatures;
+
 /// Pure-Rust 2D PDF page, tile, Form XObject, annotation, and interactive form rasterizer (`raster` feature).
 #[cfg(feature = "raster")]
 pub use pdf_raster;
@@ -318,6 +341,11 @@ mod tests {
             id::<crate::pdf_structure::Document>,
         );
         same(id::<crate::color::Family>, id::<crate::pdf_color::Family>);
+        #[cfg(feature = "signatures")]
+        same(
+            id::<crate::signatures::Permits>,
+            id::<crate::pdf_signatures::Permits>,
+        );
         #[cfg(feature = "images")]
         same(
             id::<crate::images::RgbaImage>,
@@ -428,6 +456,13 @@ mod tests {
         shared::<pdf_forms::Field<'static>>();
         shared::<pdf_forms::Cap>();
         shared::<pdf_forms::Error>();
+        #[cfg(feature = "signatures")]
+        {
+            shared::<pdf_signatures::Signatures<'static>>();
+            shared::<pdf_signatures::Error>();
+            shared::<crate::SignatureCheck>();
+            shared::<crate::SignaturePermits>();
+        }
         #[cfg(feature = "text-layout")]
         {
             shared::<pdf_forms::appearance::FieldFont>();

@@ -60,6 +60,7 @@ named = [
     ["crates/pdf-linearize/README.md"],
     ["crates/pdf-images/README.md"],
     ["crates/pdf-raster/README.md"],
+    ["crates/pdf-signatures/README.md"],
     ["crates/pdfs/README.md"],
     [
         "crates/pdf-raster-oracle/README.md",

@@ -1129,12 +1129,14 @@ fn a_streams_data_handed_out_leaves_the_reading_the_whole_read() {
     let mut options = Options::DEFAULT;
     options.bounds.memory = objects.len();
     let reading = open(&file, &[], &options);
+    assert_eq!(reading.memory_used(), 0);
     assert_eq!(
         reading
             .decoded_within(ObjectId::new(4, 0), usize::MAX)
             .unwrap(),
         objects
     );
+    assert_eq!(reading.memory_used(), 0, "handed out, not kept");
     assert_eq!(
         reading
             .decoded_within(ObjectId::new(4, 0), usize::MAX)
@@ -1143,6 +1145,9 @@ fn a_streams_data_handed_out_leaves_the_reading_the_whole_read() {
     );
     assert!(reading.get(ObjectId::new(2, 0)).is_ok());
     assert_eq!(reading.reader.budget.load(Ordering::Relaxed), 0);
+    assert_eq!(reading.memory_used(), objects.len());
+    assert!(reading.get(ObjectId::new(2, 0)).is_ok());
+    assert_eq!(reading.memory_used(), objects.len(), "decoded once");
 }
 
 /// A stream whose decode fails says what its filters wrote before it did,

@@ -4,7 +4,8 @@
 //! its fonts and its text, which fails only as its content does, its
 //! annotations, each read past one that isn't, its linearization's verdict,
 //! holding and judged whole only where it's linearized, its own scripts and
-//! their text, and its form's fields, each widget's place on a page it has;
+//! their text, its form's fields, each widget's place on a page it has, and
+//! its signatures, each held to its bytes, permitting nothing it can't prove;
 //! every answer the same with faults kept
 //! as with none looked for, and under small bounds the same promises; its
 //! file edited, a page added and a `/FreeText` whose font the form is to

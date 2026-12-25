@@ -216,6 +216,20 @@ pub fn encrypted(
     under(&handler, objects, dict, trailer, settings.id, encrypt)
 }
 
+/// A file of these objects, [`encrypted`] with AES-256 so that it takes the
+/// password `user` to read, for a crate whose tests take no pdf-crypt.
+pub fn locked(objects: &[(u32, Body)], trailer: Dict) -> Vec<u8> {
+    let settings = pdf_crypt::writer::Settings {
+        kind: pdf_crypt::writer::Kind::Aes256,
+        user: b"user",
+        owner: b"owner",
+        p: -4,
+        id: b"0123456789abcdef",
+        encrypt_metadata: true,
+    };
+    encrypted(&settings, objects, trailer)
+}
+
 /// A new file of these objects, as [`file()`] writes it with a table,
 /// encrypted under the handler and dictionary pdf-crypt creates for
 /// `protection` (`Handler::create`: revision 6, AES-256), from `rng`'s
@@ -365,7 +379,8 @@ impl std::fmt::Write for Appender<'_> {
     }
 }
 
-fn indirect(out: &mut Vec<u8>, n: u32, body: &Body) {
+/// Object `n` of `body`, generation 0, as an indirect object.
+pub(crate) fn indirect(out: &mut Vec<u8>, n: u32, body: &Body) {
     out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
     match body {
         Body::Object(object) => value(out, object),

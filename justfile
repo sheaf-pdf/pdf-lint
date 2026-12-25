@@ -37,7 +37,7 @@ pdfium_oracle_version := `sed -n 's/^tool[[:space:]]*=[[:space:]]*"\([^"]*\)".*/
 # The crates that read no file (AGENTS.md's zero-io class, which the
 # layering test, crates/pdf-fixtures/tests/layers.rs, holds this list to),
 # whose libraries `zero-io` lints.
-zero_io := "pdf-tokenizer pdf-filters pdf-crypt pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
+zero_io := "pdf-tokenizer pdf-filters pdf-crypt pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-signatures pdf-raster pdf-linearize pdf-arlington"
 
 # The published crates `just package` verifies, split into two sets:
 # `package_alone`, crates whose published version on crates.io satisfies
@@ -45,10 +45,10 @@ zero_io := "pdf-tokenizer pdf-filters pdf-crypt pdf-objects pdf-semantics pdf-co
 # themselves so dependents still resolve against crates.io; and
 # `package_together`, the remaining published crates, verified in one
 # shared fresh target directory and local overlay so each crate and
-# dependency builds once rather than up to eighteen times. Held to every
+# dependency builds once rather than once a crate. Held to every
 # published crate in the workspace by crates/pdf-fixtures/tests/layers.rs.
 package_alone := "pdf-tokenizer"
-package_together := "pdf-objects pdf-filters pdf-crypt pdf-color pdf-images pdf-structure pdf-content-streams pdf-semantics pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdfs pdf-arlington pdf-lint"
+package_together := "pdf-objects pdf-filters pdf-crypt pdf-color pdf-images pdf-structure pdf-content-streams pdf-semantics pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-signatures pdf-raster pdf-linearize pdfs pdf-arlington pdf-lint"
 
 # List the recipes.
 default:
@@ -579,6 +579,12 @@ annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-st
 # published; `_package` says what's checked.
 forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters")
 
+# Package pdf-signatures as a publish would, pdf-objects, pdf-color,
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
+# pdf-forms and pdf-filters beside it while the versions it and they name
+# aren't published; `_package` says what's checked.
+signatures-package: (_package "pdf-signatures" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters")
+
 # Package pdf-raster as a publish would, pdf-objects, pdf-color, pdf-images,
 # pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
 # pdf-forms and pdf-filters beside it while the versions it and they name
@@ -593,10 +599,10 @@ linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-stru
 
 # Package pdfs as a publish would, pdf-objects, pdf-crypt, pdf-color,
 # pdf-images, pdf-filters, pdf-structure, pdf-content-streams,
-# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster and
-# pdf-linearize beside it while the versions it and they name aren't
-# published; `_package` says what's checked.
-pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
+# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-signatures,
+# pdf-raster and pdf-linearize beside it while the versions it and they name
+# aren't published; `_package` says what's checked.
+pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-signatures" "pdf-raster" "pdf-linearize")
 
 # Package pdf-arlington as a publish would, the model it embeds with its
 # licence and notice beside its sources, and pdf-objects, pdf-color and
@@ -762,7 +768,8 @@ msrv: (_matrix "msrv")
 # pressed, from plain data too, and its text fields', buttons' and choice
 # fields' appearances made, from plain data (a text field's in a font and a
 # TrueType or CFF-outline OpenType program the input carries as a fallback)
-# and for each widget read; `raster`, pdf-raster's page and content rasterizer across viewports,
+# and for each widget read; `signatures`, pdf-signatures' reading of a
+# file's signatures from any objects and in a file; `raster`, pdf-raster's page and content rasterizer across viewports,
 # clips, text, images, transparency, patterns, shadings and annotations;
 # `linearize`, pdf-linearize's plan of any graph, what's assembled from it, hint tables from any bytes, any facts of a file,
 # and any bytes as a file, laid out, read back and checked; `pdfs`, a file read
@@ -771,7 +778,7 @@ msrv: (_matrix "msrv")
 # evaluator on any predicate over any objects; or `check`, the reader and the
 # checker.
 # `structure`, `write` and `check` begin from the seeds pdf-lint's fuzz module
-# makes, `write`'s with the third byte its input has; `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `raster`, `linearize`, `pdfs` and `arlington` from those their own crates' fuzz modules make,
+# makes, `write`'s with the third byte its input has; `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `signatures`, `raster`, `linearize`, `pdfs` and `arlington` from those their own crates' fuzz modules make,
 # `embed`'s by pdf-fonts with its `embed` feature, without which it has none,
 # and `forms`'s by pdf-forms with its `embed` feature, without which none
 # carries a fallback's program. The nightly is `fuzz_toolchain`. A third
