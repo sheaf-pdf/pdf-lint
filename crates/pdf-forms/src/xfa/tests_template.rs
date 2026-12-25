@@ -15,14 +15,14 @@ use crate::limits::Caps;
 use crate::{Error, Fault};
 
 /// A template packet that holds `inside`.
-fn template(inside: &str) -> String {
+pub(super) fn template(inside: &str) -> String {
     format!("<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\">{inside}</template>")
 }
 
 /// What `with` makes of the XFA whose packets are `named`, one or two, each
 /// a name and its data, or the one stream with no name, and of what's told;
 /// what's read is alike with no sink.
-fn read_in<T>(
+pub(super) fn read_in<T>(
     named: &[(Option<&str>, &[u8])],
     caps: &Caps,
     bounds: &Bounds,
@@ -728,17 +728,22 @@ fn a_prototype_is_told_and_not_followed() {
         <field use=\"#p\"/><field usehref=\"a.xdp#p\"/><field use=\"\" usehref=\"\"/>\
         <field><bind use=\"#b\"/></field><field><assist use=\"#a\"/></field>\
         <field><assist><toolTip use=\"#t\"/><speak usehref=\"#s\">said</speak></assist></field>\
-        <field><ui use=\"#u\"/><assist><other use=\"#o\"/></assist></field>\
-        <draw use=\"#d\"/><subform use=\"#f\"><field/></subform><exclGroup use=\"#g\"/>";
+        <field><border use=\"#e\"/><assist><other use=\"#o\"/></assist></field>\
+        <draw use=\"#d\"/><subform use=\"#f\"><field/></subform><exclGroup use=\"#g\"/>\
+        <field><ui use=\"#u\"/></field><field><ui><choiceList use=\"#c\"/></ui></field>\
+        <subform><field/><bind use=\"#b\"/><occur use=\"#o\"/></subform>\
+        <area><bind use=\"#b\"/><occur use=\"#o\"/></area>";
     let (read, told) = fields(inside, |field| {
         assert_eq!(field.bind(), &Bind::Once);
         field.has_prototype()
     });
     assert_eq!(
         read,
-        [true, true, false, true, true, true, false, false, true]
+        [
+            true, true, false, true, true, true, false, false, true, true, true, false
+        ]
     );
-    assert_eq!(told, vec![Fault::XfaPrototype; 8]);
+    assert_eq!(told, vec![Fault::XfaPrototype; 12]);
 }
 
 /// A field the read stopped in says so, and gives no text cut short.

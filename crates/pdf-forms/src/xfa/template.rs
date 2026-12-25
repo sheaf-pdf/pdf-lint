@@ -21,11 +21,11 @@ use crate::fault::Fault;
 const NAMESPACE: &[u8] = b"http://www.xfa.org/schema/xfa-template/";
 
 /// No step, and so no parent: what's in the template itself; and no field.
-const TOP: u32 = u32::MAX;
+pub(super) const TOP: u32 = u32::MAX;
 
 /// What an entry of a map costs beside what it holds: its share of the map's
 /// room, which is up to twice what's in it.
-const ENTRY: usize = 24;
+pub(super) const ENTRY: usize = 24;
 
 /// The objects of a template that take a place among those beside them, each
 /// by what one with no name is called: `#` and its element's name.
@@ -42,7 +42,7 @@ const OBJECTS: [(Object, &str); 9] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Object {
+pub(super) enum Object {
     Subform,
     Area,
     SubformSet,
@@ -143,6 +143,11 @@ pub struct XfaField {
     effective: Presence,
     prototype: bool,
     cut: bool,
+    /// Whether how it binds is known: it, or its `bind`, isn't based on a
+    /// prototype that may say, nor did the read stop before one.
+    binds: bool,
+    /// Whether it's a list of which more than one item may be chosen.
+    multiple: bool,
     /// The step its full name ends in.
     step: u32,
 }
@@ -211,8 +216,8 @@ impl XfaField {
         self.effective
     }
 
-    /// Whether it, or the `bind` or `assist` read of it, is based on a
-    /// prototype (`use` or `usehref`). None is followed
+    /// Whether it, or a piece of it that's read (its `bind`, `assist` or
+    /// `ui`), is based on a prototype (`use` or `usehref`). None is followed
     /// ([`Fault::XfaPrototype`]), so it may have what isn't said here.
     #[must_use]
     pub const fn has_prototype(&self) -> bool {
@@ -224,6 +229,16 @@ impl XfaField {
     #[must_use]
     pub const fn is_cut(&self) -> bool {
         self.cut
+    }
+
+    /// How it binds, where that's known.
+    pub(super) fn binds(&self) -> Option<&Bind> {
+        self.binds.then_some(&self.bind)
+    }
+
+    /// Whether more than one item of it may be chosen, its value a list.
+    pub(super) const fn is_multiple(&self) -> bool {
+        self.multiple
     }
 }
 
@@ -266,6 +281,100 @@ impl Found {
     pub const fn index(self) -> usize {
         match self {
             Self::Exact(index) | Self::OtherInstance(index) => index,
+        }
+    }
+}
+
+/// An object of the template that takes a place, in the template's order, each
+/// before what's in it. The data is bound over these once the whole template
+/// is read, as a subform's `bind` and `occur` may come after what's in it.
+pub(super) struct Outlined {
+    pub(super) object: Object,
+    /// Where what's in it ends among them.
+    pub(super) end: u32,
+    /// The scope it's counted in, and whether what's in it is counted there
+    /// too.
+    pub(super) scope: u32,
+    pub(super) lends: bool,
+    /// The number of the name it goes by, and whether that's its own.
+    pub(super) name: u32,
+    pub(super) named: bool,
+    /// The field it is, or [`TOP`].
+    pub(super) field: u32,
+    /// A subform's first `bind`, and an object's first `occur`.
+    bind: Option<Bind>,
+    occur: Option<Occur>,
+    /// Whether it's based on a prototype itself, and whether its `bind` and its
+    /// `occur` are, or how often it occurs isn't told by that alone.
+    based: bool,
+    bind_based: bool,
+    occur_based: bool,
+    /// Whether the read stopped inside it.
+    pub(super) cut: bool,
+}
+
+/// How many times an object may be in the form its template makes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Occur {
+    pub(super) least: u32,
+    /// `u32::MAX` where there's no end to them.
+    pub(super) most: u32,
+}
+
+impl Occur {
+    pub(super) const ONCE: Self = Occur { least: 1, most: 1 };
+    const ANY: Self = Occur {
+        least: 0,
+        most: u32::MAX,
+    };
+
+    /// What an `occur`'s attributes say: a `min` that isn't a count is 1, and
+    /// a `max` the same as the `min` where it isn't one, and any number where
+    /// it's negative. A `max` of 0 is of none, whatever the `min`.
+    fn named(min: Option<&str>, max: Option<&str>) -> Self {
+        let number = |value: Option<&str>| value.and_then(|value| value.trim().parse::<i32>().ok());
+        let least = number(min).and_then(|min| min.try_into().ok()).unwrap_or(1);
+        match number(max).map(u32::try_from) {
+            Some(Ok(0)) => Occur { least: 0, most: 0 },
+            Some(Ok(most)) => Occur {
+                least,
+                most: most.max(least),
+            },
+            Some(Err(_)) => Occur {
+                least,
+                most: u32::MAX,
+            },
+            None => Occur {
+                least,
+                most: least.max(1),
+            },
+        }
+    }
+}
+
+impl Outlined {
+    /// How it binds, once where it says nothing, and none where a prototype
+    /// may say.
+    pub(super) fn binds(&self) -> Option<&Bind> {
+        match &self.bind {
+            Some(bind) => (!self.bind_based).then_some(bind),
+            None => (!self.based).then_some(&Bind::Once),
+        }
+    }
+
+    /// How often it may occur, and none where that isn't known: a prototype, or
+    /// what the read stopped before, may say. A page, and a set of them, occurs
+    /// as often as the form's length has it, and what isn't a subform, or a set
+    /// of them, once.
+    pub(super) fn occurs(&self) -> Option<Occur> {
+        let unsaid = match self.object {
+            Object::PageSet | Object::PageArea => Occur::ANY,
+            Object::Subform | Object::SubformSet => Occur::ONCE,
+            _ => return Some(Occur::ONCE),
+        };
+        match self.occur {
+            Some(occur) => (!self.occur_based).then_some(occur),
+            None => (!self.based && !self.occur_based && !self.cut).then_some(unsaid),
         }
     }
 }
@@ -315,6 +424,11 @@ struct Step {
 }
 
 impl Fields {
+    /// Each name, by its number.
+    pub(super) const fn names(&self) -> &Names {
+        &self.names
+    }
+
     /// Each field, in the packet's order.
     pub(super) fn list(&self) -> &[XfaField] {
         &self.list
@@ -485,15 +599,20 @@ enum Open {
         counts: bool,
         /// The strongest presence of it and what it's in.
         presence: Presence,
+        /// Which of the outline it is, or [`TOP`] for the template.
+        object: u32,
     },
     /// A field, or an exclusion group: the last of the list.
     Field {
+        /// Which of the outline it is.
+        object: u32,
         /// Whether what's in it is counted with what's around it, as in an
         /// exclusion group with no name.
         lends: bool,
     },
-    /// The last field's `assist`.
+    /// The last field's `assist`, and its `ui`.
     Assist,
+    Ui,
     /// A text of it.
     Text(Said),
     /// An element in that text, which goes on through it.
@@ -510,6 +629,8 @@ enum Said {
 /// What's been met of the field being read: the first of each is its own.
 #[derive(Default)]
 struct Met {
+    /// Whether the field itself is based on a prototype.
+    based: bool,
     bind: bool,
     tooltip: bool,
     speak: bool,
@@ -536,6 +657,7 @@ struct Scope {
 #[derive(Default)]
 pub(super) struct Builder {
     fields: Fields,
+    outline: Vec<Outlined>,
     /// The elements open, innermost last.
     open: Vec<Open>,
     /// The scopes open, innermost last, and how many there were.
@@ -573,7 +695,7 @@ impl Builder {
             step: TOP,
             bare: TOP,
         };
-        self.hold(top, true, Presence::Visible);
+        self.hold(top, true, Presence::Visible, TOP);
         while let Some(&within) = self.open.last() {
             match xml.next(budget, sink)? {
                 Item::Start(tag) => {
@@ -584,8 +706,18 @@ impl Builder {
                 Item::End => {
                     self.open.pop();
                     match within {
-                        Open::Holder { counts: true, .. } => {
-                            self.scopes.pop();
+                        Open::Holder { counts, object, .. } => {
+                            if counts {
+                                self.scopes.pop();
+                            }
+                            self.closed(object);
+                        }
+                        Open::Field { object, .. } => {
+                            self.closed(object);
+                            // One with no `bind` binds once.
+                            if let Some(field) = self.fields.list.last_mut() {
+                                field.binds |= !self.met.bind && !self.met.based;
+                            }
                         }
                         Open::Text(said) => self.said(said, budget),
                         _ => {}
@@ -630,6 +762,14 @@ impl Builder {
             return Ok(false);
         }
         match within {
+            Open::Holder { object, .. } if element.local == b"bind" => {
+                self.subforms_bind(object, xml, tag, budget, sink)?;
+                Ok(false)
+            }
+            Open::Holder { object, .. } if element.local == b"occur" => {
+                self.occur(object, xml, tag, sink);
+                Ok(false)
+            }
             Open::Holder { at, presence, .. } => {
                 let within = (at, presence);
                 self.object(within, element.local, xml, tag, budget, sink)
@@ -645,10 +785,25 @@ impl Builder {
                 self.open.push(Open::Assist);
                 Ok(true)
             }
-            Open::Field { lends } => {
+            Open::Field { .. } if element.local == b"ui" => {
+                self.based(xml, tag, sink);
+                self.open.push(Open::Ui);
+                Ok(true)
+            }
+            Open::Field { lends, .. } => {
                 if lends && let Some((object, unnamed)) = object(element.local) {
                     let name = name_of(xml, tag, sink);
                     self.counted(object, unnamed, name.as_deref(), budget)?;
+                }
+                Ok(false)
+            }
+            Open::Ui => {
+                if element.local == b"choiceList" {
+                    self.based(xml, tag, sink);
+                    let [open] = xml.attributes(tag, [b"open"], sink);
+                    if let Some(field) = self.fields.list.last_mut() {
+                        field.multiple |= open.as_deref() == Some("multiSelect");
+                    }
                 }
                 Ok(false)
             }
@@ -680,37 +835,70 @@ impl Builder {
         budget: &mut Budget,
         sink: &mut S,
     ) -> Result<(), BudgetExhausted> {
-        self.based(xml, tag, sink);
-        let [by, path] = xml.attributes(tag, [b"match", b"ref"], sink);
-        let bind = match by.as_deref() {
-            Some("none") => Bind::None,
-            Some("global") => Bind::Global,
-            Some("dataRef") => {
-                let path = path.unwrap_or_default();
-                budget.charge_memory(path.len())?;
-                Bind::DataRef(path.into())
-            }
-            _ => Bind::Once,
-        };
+        let based = self.based(xml, tag, sink);
+        let bind = bind_of(xml, tag, budget, sink)?;
         if let Some(field) = self.fields.list.last_mut() {
             field.bind = bind;
+            field.binds = !based;
         }
         Ok(())
     }
 
+    /// Reads the first `bind` of the outline's `object`, a subform.
+    fn subforms_bind<S: Sink<Fault> + ?Sized>(
+        &mut self,
+        object: u32,
+        xml: &Xml<'_>,
+        tag: &BytesStart<'_>,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<(), BudgetExhausted> {
+        let of = self.outline.get_mut(object as usize);
+        if let Some(of) = of.filter(|of| of.object == Object::Subform && of.bind.is_none()) {
+            of.bind_based = has_prototype(xml, tag, sink);
+            of.bind = Some(bind_of(xml, tag, budget, sink)?);
+        }
+        Ok(())
+    }
+
+    /// Reads the first `occur` of the outline's `object`.
+    fn occur<S: Sink<Fault> + ?Sized>(
+        &mut self,
+        object: u32,
+        xml: &Xml<'_>,
+        tag: &BytesStart<'_>,
+        sink: &mut S,
+    ) {
+        let of = self.outline.get_mut(object as usize);
+        // An area has none.
+        if let Some(of) = of.filter(|of| of.object != Object::Area && of.occur.is_none()) {
+            of.occur_based |= has_prototype(xml, tag, sink);
+            let [min, max] = xml.attributes(tag, [b"min", b"max"], sink);
+            of.occur = Some(Occur::named(min.as_deref(), max.as_deref()));
+        }
+    }
+
+    /// Closes the outline's `object`: what's in it ends here.
+    fn closed(&mut self, object: u32) {
+        let end = self.outline.len() as u32;
+        if let Some(object) = self.outline.get_mut(object as usize) {
+            object.end = end;
+        }
+    }
+
     /// Marks the last field, and tells, where `tag`, a piece of it, is based
-    /// on a prototype.
+    /// on a prototype: whether it is.
     fn based<S: Sink<Fault> + ?Sized>(
         &mut self,
         xml: &Xml<'_>,
         tag: &BytesStart<'_>,
         sink: &mut S,
-    ) {
-        if has_prototype(xml, tag, sink)
-            && let Some(field) = self.fields.list.last_mut()
-        {
-            field.prototype = true;
+    ) -> bool {
+        let based = has_prototype(xml, tag, sink);
+        if let Some(field) = self.fields.list.last_mut() {
+            field.prototype |= based;
         }
+        based
     }
 
     /// Adds to the text that's open.
@@ -773,6 +961,9 @@ impl Builder {
         }
         let at = self.fields.at(parent, number, nth, budget)?;
         let prototype = has_prototype(xml, tag, sink);
+        let index = self.outline.len() as u32 - 1;
+        let outlined = &mut self.outline[index as usize];
+        outlined.based = prototype;
         let own = |sink: &mut S| {
             let [presence] = xml.attributes(tag, [b"presence"], sink);
             Presence::named(presence.as_deref())
@@ -782,7 +973,8 @@ impl Builder {
             Object::ExclGroup => XfaFieldKind::ExclGroup,
             Object::Subform => {
                 let presence = around.max(own(sink));
-                self.hold(at, named, presence);
+                outlined.lends = !named;
+                self.hold(at, named, presence, index);
                 return Ok(true);
             }
             // The rest have no presence of their own.
@@ -792,7 +984,13 @@ impl Builder {
                     Object::PageArea => named,
                     _ => false,
                 };
-                self.hold(at, counts, around);
+                outlined.lends = !counts;
+                if object == Object::SubformSet {
+                    // Which of what's in it occur is then the data's to say.
+                    let [relation] = xml.attributes(tag, [b"relation"], sink);
+                    outlined.occur_based = relation.is_some_and(|relation| relation != "ordered");
+                }
+                self.hold(at, counts, around, index);
                 return Ok(true);
             }
         };
@@ -809,23 +1007,32 @@ impl Builder {
             effective: around.max(presence),
             prototype,
             cut: false,
+            binds: false,
+            multiple: false,
             step: at.step,
         };
+        outlined.field = self.fields.list.len() as u32;
         self.fields.add(field, at);
-        self.met = Met::default();
+        self.met = Met {
+            based: prototype,
+            ..Met::default()
+        };
         self.open.push(Open::Field {
+            object: index,
             lends: !named && kind == XfaFieldKind::ExclGroup,
         });
         Ok(true)
     }
 
-    /// Opens an object that holds others, `at` there, a scope of its own where
-    /// it `counts`, what's in it of `presence` at least.
-    fn hold(&mut self, at: At, counts: bool, presence: Presence) {
+    /// Opens an object that holds others, `at` there and the outline's
+    /// `object`, a scope of its own where it `counts`, what's in it of
+    /// `presence` at least.
+    fn hold(&mut self, at: At, counts: bool, presence: Presence, object: u32) {
         self.open.push(Open::Holder {
             at,
             counts,
             presence,
+            object,
         });
         if counts {
             self.scopes.push(Scope {
@@ -837,8 +1044,8 @@ impl Builder {
     }
 
     /// Counts an object in the innermost scope, among those of its `name` and
-    /// of its kind: the number of the name it goes by, its own or `unnamed`,
-    /// and how many of that were before it.
+    /// of its kind, and adds it to the outline: the number of the name it goes
+    /// by, its own or `unnamed`, and how many of that were before it.
     fn counted(
         &mut self,
         object: Object,
@@ -851,6 +1058,22 @@ impl Builder {
         let Some(scope) = self.scopes.last_mut() else {
             return Ok((number, 0));
         };
+        budget.charge_memory(size_of::<Outlined>())?;
+        self.outline.push(Outlined {
+            object,
+            end: self.outline.len() as u32 + 1,
+            scope: scope.number,
+            lends: false,
+            name: number,
+            named: name.is_some(),
+            field: TOP,
+            bind: None,
+            occur: None,
+            based: false,
+            bind_based: false,
+            occur_based: false,
+            cut: false,
+        });
         let of_kind = &mut scope.kinds[object as usize];
         *of_kind += 1;
         if name.is_none() {
@@ -867,18 +1090,56 @@ impl Builder {
         Ok((number, *of_name - 1))
     }
 
-    /// The fields read, the last cut where it's still open, and what counted
-    /// them let go.
-    pub(super) fn finish(mut self, budget: &mut Budget) -> Fields {
+    /// The fields read, the last cut where it's still open, and the outline of
+    /// the template, charged to the budget yet, each object still open cut;
+    /// what counted them is let go.
+    pub(super) fn finish(mut self, budget: &mut Budget) -> (Fields, Vec<Outlined>) {
         budget.release_memory(self.named.len() * NAMED + self.text.said.len());
-        let is_open = |open: &Open| matches!(open, Open::Field { .. });
-        if self.open.iter().any(is_open)
-            && let Some(field) = self.fields.list.last_mut()
-        {
-            field.cut = true;
+        for open in std::mem::take(&mut self.open) {
+            let (Open::Holder { object, .. } | Open::Field { object, .. }) = open else {
+                continue;
+            };
+            self.closed(object);
+            if let Some(object) = self.outline.get_mut(object as usize) {
+                object.cut = true;
+            }
+            if let Open::Field { .. } = open
+                && let Some(field) = self.fields.list.last_mut()
+            {
+                field.cut = true;
+            }
         }
-        self.fields
+        (self.fields, self.outline)
     }
+}
+
+/// What `outline` was charged to the budget's memory.
+pub(super) fn outlined(outline: &[Outlined]) -> usize {
+    let path = |object: &Outlined| match &object.bind {
+        Some(Bind::DataRef(path)) => path.len(),
+        _ => 0,
+    };
+    size_of_val(outline) + outline.iter().map(path).sum::<usize>()
+}
+
+/// What `tag`, a `bind`, says.
+fn bind_of<S: Sink<Fault> + ?Sized>(
+    xml: &Xml<'_>,
+    tag: &BytesStart<'_>,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Result<Bind, BudgetExhausted> {
+    let [by, path] = xml.attributes(tag, [b"match", b"ref"], sink);
+    Ok(match by.as_deref() {
+        Some("none") => Bind::None,
+        Some("global") => Bind::Global,
+        Some("dataRef") => {
+            let path = path.unwrap_or_default();
+            budget.charge_memory(path.len())?;
+            Bind::DataRef(path.into())
+        }
+        _ => Bind::Once,
+    })
 }
 
 /// Whether `element` may be a template's: in a namespace of XFA's templates, or

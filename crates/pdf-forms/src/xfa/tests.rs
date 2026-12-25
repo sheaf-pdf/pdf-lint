@@ -444,6 +444,7 @@ fn values_are_read_by_path_and_repeated_names_in_order() {
         "form1.name[",
         "form1.name[]",
         "form1.name[+1]",
+        "form1.name[*]",
         "form1.name[1]x",
         "form1.name[99999999999]",
         "form1\\",

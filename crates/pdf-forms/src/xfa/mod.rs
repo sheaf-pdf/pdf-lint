@@ -9,7 +9,9 @@
 //! one, by name, and decodes none until its [`data`](Packet::data) is asked
 //! for. [`Xfa::read`] reads two of them: the template's [fields](Xfa::fields),
 //! each by the [full name](Xfa::full_name) the AcroForm has it under, which
-//! [`Xfa::find`] looks one up by, and the datasets as [`Datasets`], the data's groups and values, each at its path.
+//! [`Xfa::find`] looks one up by, and the datasets as [`Datasets`], the data's
+//! groups and values, each at its path. [`Xfa::value`] binds the one to the
+//! other: what the data holds for a field, or why there's nothing known.
 //!
 //! What isn't there, what couldn't be read, and what was read in part are
 //! told apart ([`Part`]), so a form with no data is never taken for one whose
@@ -27,7 +29,7 @@
 //! use pdf_forms::pdf_objects::limits::Budget;
 //! use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_forms::pdf_objects::{Object, ObjectId, WithStreams, dict, resolve_fn};
-//! use pdf_forms::xfa::{Found, Part, Xfa};
+//! use pdf_forms::xfa::{Found, Part, Xfa, XfaValue};
 //!
 //! let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 //!   <subform name="form1">
@@ -65,6 +67,9 @@
 //! let data = xfa.data();
 //! assert_eq!(data.get("form1.name").unwrap().text(), Some("Ada"));
 //! assert_eq!(data.get("form1.row[1].n").unwrap().text(), Some("2"));
+//!
+//! assert_eq!(xfa.value(0), Some(XfaValue::Text("Ada")));
+//! assert_eq!(xfa.value(1), Some(XfaValue::Text("1")));
 //! ```
 
 use std::fmt;
@@ -89,14 +94,19 @@ mod template;
 mod tests;
 #[cfg(test)]
 mod tests_template;
+#[cfg(test)]
+mod tests_values;
+mod values;
 mod xml;
 
 pub use datasets::{DataKind, DataNode, Datasets};
 pub use packets::{Packet, Packets};
 pub use template::{Bind, Found, Presence, XfaField, XfaFieldKind};
+pub use values::{NoValue, XfaValue};
 
 use packets::gone_without;
 use template::Fields;
+use values::Bound;
 use xml::{Element, Halt, Item, Xml};
 
 /// The names of the packets that hold the form's template and its data.
@@ -117,6 +127,8 @@ pub struct Xfa<'o> {
     fields: Fields,
     datasets: Part,
     data: Datasets,
+    /// What each field is bound to in the data.
+    values: Vec<Bound>,
 }
 
 impl<'o> Xfa<'o> {
@@ -146,7 +158,9 @@ impl<'o> Xfa<'o> {
     ///
     /// A packet's bytes are work, and memory while it's read; each element,
     /// attribute and reference is a unit of work, and what's kept of them is
-    /// memory.
+    /// memory. So is binding the fields to the data ([`value`](Self::value)): a
+    /// unit of work each object of the template and each node, and each group
+    /// one is looked for in.
     ///
     /// # Errors
     ///
@@ -208,12 +222,17 @@ impl<'o> Xfa<'o> {
                 datasets.map_or(Part::Absent, |end| end.of_datasets(&parts)),
             )
         };
+        let (fields, outline) = parts.template.finish(budget);
+        let data = parts.datasets.finish(budget)?;
+        let values = values::bind(&fields, &outline, &template, &data, &datasets, budget)?;
+        budget.release_memory(template::outlined(&outline));
         Ok(Some(Xfa {
             packets,
             template,
-            fields: parts.template.finish(budget),
+            fields,
             datasets,
-            data: parts.datasets.finish(budget)?,
+            data,
+            values,
         }))
     }
 

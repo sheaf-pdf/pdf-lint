@@ -20,7 +20,7 @@ const XHTML: &[u8] = b"http://www.w3.org/1999/xhtml";
 const INSTANCE: &[u8] = b"http://www.w3.org/2001/XMLSchema-instance";
 
 /// No parent: a child of the data itself.
-const TOP: u32 = u32::MAX;
+pub(super) const TOP: u32 = u32::MAX;
 
 /// The data of a form's datasets: a tree of groups and values, each at its
 /// path.
@@ -46,13 +46,15 @@ pub struct Datasets {
     text: String,
     /// The nodes by parent, name and place, which a path is looked up in.
     order: Vec<u32>,
+    /// Whether the read stopped before the data's end.
+    cut: bool,
 }
 
 #[derive(Clone, Copy)]
-struct Node {
+pub(super) struct Node {
     /// The group or value it's in, or [`TOP`].
-    parent: u32,
-    name: u32,
+    pub(super) parent: u32,
+    pub(super) name: u32,
     /// How many of its name are before it in its parent.
     nth: u32,
     /// Its text, once it's closed.
@@ -62,6 +64,15 @@ struct Node {
     nil: bool,
     /// Whether its text didn't read.
     lost: bool,
+    /// Whether the read stopped inside it, so it may have more, and be a group
+    /// where it's a value.
+    pub(super) cut: bool,
+}
+
+impl Node {
+    pub(super) fn is_group(&self) -> bool {
+        self.kind == Kind::Group
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,15 +177,36 @@ impl Datasets {
     pub fn get(&self, path: &str) -> Option<DataNode<'_>> {
         let (mut parent, mut rest) = (TOP, Some(path));
         while let Some(path) = rest {
-            let (name, nth, after) = segment(path)?;
+            let (name, Which::Nth(nth), after) = segment(path)? else {
+                return None;
+            };
             parent = self.child(parent, self.names.find(&name)?, nth)?;
             rest = after;
         }
         self.node(parent as usize)
     }
 
+    /// The nodes as they're kept.
+    pub(super) fn kept(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    /// The names they go by.
+    pub(super) const fn names(&self) -> &Names {
+        &self.names
+    }
+
+    /// Whether the read stopped inside the group `scope`, or in the data
+    /// itself for [`TOP`], so that it may have more than is here.
+    pub(super) fn is_cut(&self, scope: u32) -> bool {
+        match self.nodes.get(scope as usize) {
+            Some(node) => node.cut,
+            None => self.cut,
+        }
+    }
+
     /// The `nth` child of a name in `parent`.
-    fn child(&self, parent: u32, name: u32, nth: u32) -> Option<u32> {
+    pub(super) fn child(&self, parent: u32, name: u32, nth: u32) -> Option<u32> {
         let key = |&at: &u32| {
             let node = &self.nodes[at as usize];
             (node.parent, node.name, node.nth)
@@ -184,9 +216,18 @@ impl Datasets {
     }
 }
 
-/// The first segment of a path: its name, its place, and the rest of the path
-/// after its period, if there's one.
-fn segment(path: &str) -> Option<(Cow<'_, str>, u32, Option<&str>)> {
+/// Which of a name a path's segment is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Which {
+    /// The one at this place, the first where it gives none.
+    Nth(u32),
+    /// Each (`[*]`).
+    All,
+}
+
+/// The first segment of a path: its name, which of it, and the rest of the
+/// path after its period, if there's one.
+pub(super) fn segment(path: &str) -> Option<(Cow<'_, str>, Which, Option<&str>)> {
     let mut escaped = false;
     let end = path.char_indices().find(|&(_, c)| {
         let ends = !escaped && matches!(c, '.' | '[');
@@ -195,21 +236,24 @@ fn segment(path: &str) -> Option<(Cow<'_, str>, u32, Option<&str>)> {
     });
     let end = end.map_or(path.len(), |(at, _)| at);
     let (name, after) = path.split_at(end);
-    let (nth, after) = match after.strip_prefix('[') {
-        Some(after) => {
-            let (nth, after) = after.split_once(']')?;
-            // `parse` alone would take a sign.
-            let digits = nth.bytes().all(|b| b.is_ascii_digit());
-            (nth.parse().ok().filter(|_| digits)?, after)
-        }
-        None => (0, after),
+    let (which, after) = match after.strip_prefix('[') {
+        Some(after) => match after.split_once(']')? {
+            ("*", after) => (Which::All, after),
+            (nth, after) => {
+                // `parse` alone would take a sign.
+                let digits = nth.bytes().all(|b| b.is_ascii_digit());
+                let nth = nth.parse().ok().filter(|_| digits)?;
+                (Which::Nth(nth), after)
+            }
+        },
+        None => (Which::Nth(0), after),
     };
     let rest = match after {
         "" => None,
         after => Some(after.strip_prefix('.')?),
     };
     if !name.contains('\\') {
-        return Some((Cow::Borrowed(name), nth, rest));
+        return Some((Cow::Borrowed(name), which, rest));
     }
     let mut plain = String::with_capacity(name.len());
     let mut chars = name.chars();
@@ -219,7 +263,7 @@ fn segment(path: &str) -> Option<(Cow<'_, str>, u32, Option<&str>)> {
             c => c,
         });
     }
-    Some((Cow::Owned(plain), nth, rest))
+    Some((Cow::Owned(plain), which, rest))
 }
 
 impl fmt::Debug for Datasets {
@@ -436,6 +480,7 @@ impl Builder {
             kind,
             nil,
             lost: false,
+            cut: false,
         });
         Ok(Open::Node(at))
     }
@@ -494,13 +539,19 @@ impl Builder {
 
     /// The datasets read, each value still open lost, as its text may go on.
     pub(super) fn finish(mut self, budget: &mut Budget) -> Result<Datasets, BudgetExhausted> {
+        let mut data = self.data;
+        data.cut = self.begun && !self.ended && !self.met;
         for open in self.open.drain(..) {
-            if let Open::Node(at) = open {
-                let node = &mut self.data.nodes[at as usize];
-                node.lost = node.kind != Kind::Group;
+            match open {
+                Open::Data => data.cut = true,
+                Open::Node(at) => {
+                    let node = &mut data.nodes[at as usize];
+                    node.lost = node.kind != Kind::Group;
+                    node.cut = true;
+                }
+                Open::Datasets | Open::Rich(_) | Open::Out => {}
             }
         }
-        let mut data = self.data;
         // A sort's steps are what its nodes were charged, times the few their
         // count's logarithm is.
         let nodes = &mut data.nodes;

@@ -20,6 +20,9 @@
 //! A form's XFA (`xfa`) spends a unit of work each pair of `/XFA`'s array, each
 //! 64 bytes of a packet read, and each element, attribute and reference of its
 //! XML; and of memory a packet's data while it's read, and what's kept of it.
+//! Its fields are bound to its data for a unit each object of the template and
+//! each node of the data, and each group one is looked for in; and for memory
+//! what they're looked up by while that goes on, and what's kept of each.
 
 /// How deep the field tree is read: a field this deep under `/Fields` or deeper
 /// is left out with [`Fault::TooDeep`](crate::Fault::TooDeep), and the tree

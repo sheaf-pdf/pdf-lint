@@ -101,6 +101,7 @@ fn public_types_are_send_and_sync() {
         check::<crate::xfa::DataNode<'static>>();
         check::<crate::xfa::XfaField>();
         check::<crate::xfa::Part>();
+        check::<crate::xfa::XfaValue<'static>>();
     }
 }
 

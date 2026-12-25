@@ -36,6 +36,11 @@ impl Names {
         Ok(number)
     }
 
+    /// Each name, in the order of their numbers.
+    pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.list.iter().map(|name| &**name)
+    }
+
     /// The number of a name that was met.
     pub(super) fn find(&self, name: &str) -> Option<u32> {
         self.numbers.get(name).copied()
