@@ -189,7 +189,7 @@ impl<S: ByteSource> Pdf<S> {
     ///
     /// Usage rights ([`Signatures::usage_rights`]) are checked alike but for
     /// what they permit, which is nothing: what they grant is
-    /// [`Pdf::usage_rights`]'.
+    /// what [`Pdf::usage_rights`] says.
     ///
     /// # Errors
     ///
@@ -326,9 +326,7 @@ impl<S: ByteSource> Pdf<S> {
         let budget = &mut self.budget();
         let size = size_of::<SignaturePermits>();
         let (asked, each) = distinct(signatures.signed(), size, budget)?;
-        let shapes = (asked.iter().copied())
-            .map(|signature| self.shape(signature, budget))
-            .collect::<Result<Vec<Shape>, Error>>()?;
+        let shapes = self.shapes(&asked, budget)?;
         let permits = self.permitted(&asked, &shapes, budget)?;
         let permits: Vec<Arc<SignaturePermits>> = (shapes.into_iter().zip(permits))
             .map(|(shape, permits)| Arc::new(SignaturePermits { shape, permits }))
@@ -357,7 +355,7 @@ impl<S: ByteSource> Pdf<S> {
             return Ok(None);
         };
         let budget = &mut self.budget();
-        let rights = match covered(&self.shape(signature, budget)?) {
+        let rights = match covered(&self.shapes(&[signature], budget)?[0]) {
             Some(revision) => self.by_revision(revision, budget, |objects, signed, budget| {
                 Ok(signature.rights_in(objects, signed, self.rules(), budget, &mut ())?)
             })?,
@@ -385,11 +383,18 @@ impl<S: ByteSource> Pdf<S> {
         }
     }
 
-    /// `signature`'s shape, by the origin its gap is exact by.
-    fn shape(&self, signature: &Signature<'_>, budget: &mut Budget) -> Result<Shape, Error> {
+    /// The shape of each of `signatures`, by the origin its gap is exact by.
+    fn shapes(
+        &self,
+        signatures: &[&Signature<'_>],
+        budget: &mut Budget,
+    ) -> Result<Vec<Shape>, Error> {
         let ends = self.revision_ends();
+        let layout = self.layout(&ends);
         let file = Bytes::of(self.reading().source());
-        file.asked(signature.shape(&file, &self.layout(&ends), budget))
+        (signatures.iter())
+            .map(|signature| file.asked(signature.shape(&file, &layout, budget)))
+            .collect()
     }
 
     /// What each of `asked`, whose shapes are `shapes`, permits by the
