@@ -38,8 +38,8 @@
 //! - **Find a file's signatures** with `Pdf::signatures`, and with
 //!   `Pdf::check_signatures` what each covers, whether the bytes it covers are
 //!   as they were signed, and what it permits, read from the revision it signed
-//!   (`signatures` feature). Whether one is valid, or whose it is, isn't
-//!   answered.
+//!   (`signatures` feature); `Pdf::signature_permits` says the last alone, with
+//!   nothing hashed. Whether one is valid, or whose it is, isn't answered.
 //! - **Create, edit, encrypt, and linearize** documents via [`Document::new`]
 //!   or [`Pdf::edit`]: draw pages with [`standard_font`] and [`pdf_gfx::Canvas`]
 //!   (including multiline `Canvas::text_box` under `text-layout`), draw Unicode
@@ -119,8 +119,9 @@
 //!   `RenderBackend` adapter over `pdfium-render` `=0.9.6`).
 //! - **`signatures`** *(off by default)*: find a file's signatures and check
 //!   what each covers against the file's bytes (`Pdf::signatures`,
-//!   `Pdf::check_signatures`, `pdfs::signatures`). It brings in RustCrypto's
-//!   digests, CMS and RSA crates, some of them release candidates.
+//!   `Pdf::check_signatures`, `Pdf::signature_permits`, `Pdf::usage_rights`,
+//!   `pdfs::signatures`). It brings in RustCrypto's digests, CMS and RSA
+//!   crates, some of them release candidates.
 //! - **`tracing`**: emit `debug`-level `tracing` spans (numeric counts and
 //!   lengths only, never file content).
 //! - **`insecure-test-writer`**: deterministic seeded encryption keys and IVs
@@ -169,7 +170,7 @@ pub use pdf_gfx::Rect;
 #[cfg(feature = "pdfium")]
 pub use pdfium::PdfiumBackend;
 #[cfg(feature = "signatures")]
-pub use signed::SignatureCheck;
+pub use signed::{SignatureCheck, SignaturePermits};
 
 #[cfg(feature = "raster")]
 mod backend;
@@ -460,6 +461,7 @@ mod tests {
             shared::<pdf_signatures::Signatures<'static>>();
             shared::<pdf_signatures::Error>();
             shared::<crate::SignatureCheck>();
+            shared::<crate::SignaturePermits>();
         }
         #[cfg(feature = "text-layout")]
         {

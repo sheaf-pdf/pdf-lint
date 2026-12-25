@@ -140,7 +140,9 @@ fn words(error: Error) -> String {
 /// `pdf`'s signatures, each its field and whether it reads; and each held to
 /// the file, whose answers, a promise of [`Pdf::check_signatures`]' at a time,
 /// are of the same bytes, permit nothing where they prove nothing, and are
-/// those of a signature checked alone. What a check says isn't compared
+/// those of a signature checked alone, and of one asked what it permits alone,
+/// where both are of the same bytes; and what its usage rights grant, which is
+/// nothing where that isn't proven. What a check says isn't compared
 /// between a file and one written of it, whose bytes are others.
 #[cfg(feature = "signatures")]
 fn signatures<S: ByteSource>(
@@ -175,6 +177,19 @@ fn signatures<S: ByteSource>(
             "permitted by nothing covered: {check:?}"
         );
         reached.covering += usize::from(covers && check.permits.why_nothing.is_none());
+    }
+    if let Ok(permits) = pdf.signature_permits(&signatures).map_err(words) {
+        assert_eq!(permits.len(), checks.len());
+        for (alone, check) in permits.iter().zip(&checks) {
+            assert!(
+                alone.shape != check.shape || alone.permits == check.permits,
+                "{alone:?}, {check:?}"
+            );
+        }
+    }
+    if let Ok(rights) = pdf.usage_rights(&signatures).map_err(words) {
+        assert_eq!(rights.is_some(), signatures.usage_rights().is_some());
+        assert!(rights.is_none_or(|of| of.why_none.is_none() || of.granted.is_empty()));
     }
     for (signature, check) in signatures.signed().iter().zip(&checks).take(2) {
         if let Ok(alone) = pdf.check_signature(signature).map_err(words) {

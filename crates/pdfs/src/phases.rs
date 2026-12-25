@@ -245,10 +245,14 @@ mod tests {
             let made = spans(|| {
                 let signatures = pdf.signatures().unwrap();
                 assert!(pdf.check_signatures(&signatures).unwrap().is_empty());
+                assert!(pdf.signature_permits(&signatures).unwrap().is_empty());
+                assert_eq!(pdf.usage_rights(&signatures).unwrap(), None);
             });
             let read = [
                 ("signatures", DEBUG, vec![]),
                 ("check_signatures", DEBUG, vec!["bytes"]),
+                ("signature_permits", DEBUG, vec![]),
+                ("usage_rights", DEBUG, vec![]),
             ];
             assert_eq!(named(&made), read);
         }

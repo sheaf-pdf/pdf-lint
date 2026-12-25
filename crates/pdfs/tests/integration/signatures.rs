@@ -18,8 +18,8 @@ use pdfs::objects::limits::Bounds;
 use pdfs::objects::{Dict, Object, ObjectId, Why, dict};
 use pdfs::prelude::{Options, Pdf, Rules};
 use pdfs::signatures::{
-    Access, Covered, End, Fault, Gap, GapFault, Integrity, Lock, Origin, Permits, Signature,
-    SignatureKind, Signatures, Unchecked, Unproven,
+    Access, Covered, End, Fault, Gap, GapFault, Integrity, Lock, Origin, Permits, Rights,
+    Signature, SignatureKind, Signatures, Unchecked, Unproven, UsageRights,
 };
 use pdfs::structure::Source as _;
 use pdfs::structure::read::ByteSource;
@@ -147,6 +147,15 @@ fn checked<S: ByteSource>(pdf: &Pdf<S>) -> Vec<(Option<Covered>, bool, Permits)>
     let signatures = pdf.signatures().unwrap();
     let checks = pdf.check_signatures(&signatures).unwrap();
     assert_eq!(checks.len(), signatures.signed().len());
+    // What each permits, asked with nothing hashed.
+    let permits = pdf.signature_permits(&signatures).unwrap();
+    assert_eq!(permits.len(), checks.len());
+    for (permits, check) in permits.iter().zip(&checks) {
+        assert_eq!(
+            (permits.shape, &permits.permits),
+            (check.shape, &check.permits)
+        );
+    }
     let row = |(check, signature): (&Arc<pdfs::SignatureCheck>, &Signature<'_>)| {
         assert_eq!(pdf.check_signature(signature).unwrap(), **check);
         let intact = matches!(check.integrity, Integrity::Intact(_));
@@ -425,16 +434,21 @@ fn a_shape_is_of_the_bytes_the_digest_matched() {
     assert_eq!(check.permits, Permits::nothing(Unproven::NoRevision));
 }
 
+/// Spoils the `startxref` of the first revision of `file`, which its update
+/// doesn't go by.
+fn damage_first_startxref(file: &mut [u8]) {
+    let key = b"startxref\n";
+    let at = file.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+    file[at..at + 3].copy_from_slice(b"000");
+}
+
 /// A revision that opens only by a scan for its objects isn't known to be
 /// the one signed, so nothing's proven by it, whatever it says.
 #[test]
 fn a_revision_read_by_scanning_permits_nothing() {
     let file = later(&file(sig(vec![doc_mdp(3)])));
     let mut damaged = file.clone();
-    // The first revision's `startxref`, which its update doesn't go by.
-    let key = b"startxref\n";
-    let at = damaged.windows(key.len()).position(|w| w == key).unwrap() + key.len();
-    damaged[at..at + 3].copy_from_slice(b"000");
+    damage_first_startxref(&mut damaged);
     for (file, access) in [(&file, Access::Annotate), (&damaged, Access::Nothing)] {
         for pdf in each(file) {
             let signatures = pdf.signatures().unwrap();
@@ -567,6 +581,94 @@ fn each_revision_is_opened_once() {
     // adds no read to the first's where the revision is opened once.
     let all = opened(&|| drop(pdf.check_signatures(&signatures).unwrap()));
     assert_eq!(all, [first[0], third[1]]);
+}
+
+/// What a signature permits is asked without hashing what it covers: few of
+/// a file's bytes are read, and work that doesn't hash them is enough.
+#[test]
+fn what_is_permitted_is_asked_without_hashing() {
+    const FILLER: usize = 4_000_000;
+    let more = [
+        (5, field("a", dict! { "V" => reference(4) })),
+        (8, Body::stream(dict! {}, " ".repeat(FILLER).as_bytes())),
+    ];
+    let objects = objects(catalog(&[5], 3), sig(vec![doc_mdp(1)]), &more);
+    let file = signed(&objects, trailer(), SLOT, cms);
+    let mut options = Options::DEFAULT;
+    // Half of what hashing it takes.
+    options.bounds = Bounds::DEFAULT.with_work(FILLER as u64 / 64 / 2);
+    let pdf = options.from_bytes(Watched::new(file)).unwrap();
+    let signatures = pdf.signatures().unwrap();
+    pdf.reading().source().asked.lock().unwrap().clear();
+    let permits = pdf.signature_permits(&signatures).unwrap();
+    assert_eq!(permits[0].shape.covers(), Some(Covered::File));
+    assert_eq!(permits[0].permits.access, Some(Access::Nothing));
+    let asked = pdf.reading().source().asked.lock().unwrap();
+    let read: usize = asked.iter().map(Range::len).sum();
+    assert!(read < FILLER / 10, "{read} bytes read");
+    drop(asked);
+    let error = pdf.check_signatures(&signatures).unwrap_err();
+    assert!(error.budget().is_some(), "{error:?}");
+}
+
+/// Usage rights are what the revision they signed grants, and not what an
+/// update says of them; and nothing where that revision isn't proven.
+#[test]
+fn usage_rights_are_read_from_the_revision_they_signed() {
+    let grants = |names: &[&str]| -> (u32, Body) {
+        let names: Vec<Object> = names.iter().map(|&name| Object::name(name)).collect();
+        let params = dict! { "V" => Object::name("2.2"), "Form" => names };
+        let ur3 = dict! { "TransformMethod" => Object::name("UR3"), "TransformParams" => params };
+        (6, ur3.into())
+    };
+    let mut granted = catalog(&[], 0);
+    granted.set("Perms", dict! { "UR3" => reference(4) });
+    let entries = sig(vec![reference(6)]);
+    let objects = objects(granted, entries, &[grants(&["FillIn"])]);
+    let first = signed(&objects, trailer(), SLOT, cms);
+    let looser = updated(&first, &[grants(&["FillIn", "Add"])], &[], trailer());
+    for file in [&first, &looser] {
+        for pdf in each(file) {
+            let signatures = pdf.signatures().unwrap();
+            let rights = pdf.usage_rights(&signatures).unwrap().unwrap();
+            assert_eq!(rights.granted, Rights::FORM_FILL_IN, "{:?}", pdf.rules());
+            assert_eq!(rights.why_none, None);
+            // It's none of the signatures, and its own bytes are checked.
+            assert!(pdf.signature_permits(&signatures).unwrap().is_empty());
+            let own = pdf.check_signature(signatures.usage_rights().unwrap());
+            assert!(matches!(own.unwrap().integrity, Integrity::Intact(_)));
+        }
+    }
+
+    let mut damaged = looser;
+    damage_first_startxref(&mut damaged);
+    let pdf = open(&damaged);
+    let rights = pdf.usage_rights(&pdf.signatures().unwrap()).unwrap();
+    assert_eq!(rights, Some(UsageRights::none(Unproven::NoRevision)));
+    let none = file(sig(vec![]));
+    let pdf = open(&none);
+    assert_eq!(pdf.usage_rights(&pdf.signatures().unwrap()).unwrap(), None);
+}
+
+/// A form that's read already gives the signatures it gives when it's read
+/// for them, and names their fields.
+#[test]
+fn a_form_read_already_names_its_signatures() {
+    let twice = again(&file(sig(vec![])), sig(vec![]));
+    for pdf in each(&twice) {
+        let form = pdf.form().unwrap().unwrap();
+        let mut told: Vec<(_, Fault)> = Vec::new();
+        let signatures = pdf.signatures_in(Some(&form), &mut told).unwrap();
+        assert_eq!(listed(&signatures), listed(&pdf.signatures().unwrap()));
+        let names = signatures
+            .signed()
+            .iter()
+            .map(|s| form.full_name(s.field().unwrap()));
+        let names: Vec<String> = names.map(Option::unwrap).collect();
+        assert_eq!(names, ["a", "b"]);
+        // Without its form the file is one that says it has one.
+        assert!(pdf.signatures_in(None, &mut ()).unwrap().missing());
+    }
 }
 
 /// What a check takes is within the file's bounds or an error the finders
