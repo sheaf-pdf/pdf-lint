@@ -63,7 +63,7 @@ pub enum Covered {
 /// What the offsets of a `/ByteRange` count from, which matters where bytes
 /// come before the file's header. A range can fit by one and not the other,
 /// so an answer holds by the one it names, and two answers are of the same
-/// bytes only where they name the same.
+/// bytes only where they name the same. Exhaustive on purpose: there are two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Origin {
     /// The header, as every offset a file writes does (ISO 32000-2, 7.5.2).

@@ -546,11 +546,7 @@ fn asked<'o, R: Resolve<'o> + Copy>(objects: R, field: &Field<'o>, rules: Rules)
 }
 
 fn changed<'a>(what: Changes, fields: &'a [&'a str]) -> Change<'a> {
-    Change {
-        how: Written::Appended,
-        what,
-        fields,
-    }
+    Change::new(Written::Appended, what, fields)
 }
 
 /// That each lock answers for the names it lists, the nodes about them, and
@@ -587,6 +583,9 @@ fn locks(permits: &Permits) {
             let filled = sig_impact(permits, &changed(Changes::FILL, &[name]));
             let is_within = matches!(filled, Impact::Allowed | Impact::Noted);
             assert!(!is_within || !permits.locks(name));
+            // A field that isn't named is no less than any that is.
+            let unnamed = sig_impact(permits, &changed(Changes::FILL, &[]));
+            assert!(unnamed >= filled);
         }
     }
 }

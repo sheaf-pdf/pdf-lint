@@ -33,11 +33,7 @@ fn permits(access: Option<Access>, locks: Vec<Lock>) -> Permits {
 }
 
 fn appended<'a>(what: Changes, fields: &'a [&'a str]) -> Change<'a> {
-    Change {
-        how: Written::Appended,
-        what,
-        fields,
-    }
+    Change::new(Written::Appended, what, fields)
 }
 
 fn names(names: &[&str]) -> Names {
@@ -97,11 +93,7 @@ fn the_whole_table() {
                 impact,
                 "{what:?}, {access:?}"
             );
-            let whole = Change {
-                how: Written::Rewritten,
-                what,
-                fields: &[],
-            };
+            let whole = Change::new(Written::Rewritten, what, &[]);
             assert_eq!(sig_impact(permits, &whole), Breaks, "{what:?}, {access:?}");
         }
     }
@@ -142,7 +134,13 @@ fn a_locked_field_is_past_what_is_permitted() {
     };
     let fill = Some(Access::Fill);
     for what in [Changes::FILL, Changes::SIGN] {
-        assert_eq!(of(fill, &Lock::All, what, &[]), Allowed);
+        // Which field isn't said: one that's locked, where any is.
+        assert_eq!(of(fill, &Lock::All, what, &[]), Breaks);
+        assert_eq!(of(None, &Lock::All, what, &[]), Flagged);
+        for some in [Lock::Include(names(&["a"])), Lock::Exclude(names(&[]))] {
+            assert_eq!(of(fill, &some, what, &[]), Breaks, "{some:?}");
+        }
+        assert_eq!(of(fill, &Lock::Include(names(&[])), what, &[]), Allowed);
         assert_eq!(of(fill, &Lock::All, what, &["x"]), Breaks);
         assert_eq!(of(None, &Lock::All, what, &["x"]), Flagged);
         let include = Lock::Include(names(&["a"]));
@@ -164,6 +162,11 @@ fn a_locked_field_is_past_what_is_permitted() {
         ] {
             assert_eq!(of(None, &exclude, what, fields), impact, "{fields:?}");
         }
+    }
+    // What fills no field asks nothing of the fields.
+    let annotate = Some(Access::Annotate);
+    for what in [Changes::ANNOTATE, Changes::VALIDATION, Changes::NONE] {
+        assert_eq!(of(annotate, &Lock::All, what, &[]), Allowed, "{what:?}");
     }
     // The second of two locks holds as the first does.
     let two = permits(
@@ -264,11 +267,7 @@ fn usage_rights_allow_what_they_grant() {
     for what in every() {
         let kept = what.intersects(Changes::VALIDATION | Changes::OTHER);
         assert_eq!(all.allow(&appended(what, &[])), !kept, "{what:?}");
-        let whole = Change {
-            how: Written::Rewritten,
-            what,
-            fields: &[],
-        };
+        let whole = Change::new(Written::Rewritten, what, &[]);
         assert!(!all.allow(&whole));
         let none = UsageRights::none(Unproven::NoRevision);
         assert_eq!(none.allow(&appended(what, &[])), what.is_empty());

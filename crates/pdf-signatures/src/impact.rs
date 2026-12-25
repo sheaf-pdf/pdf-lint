@@ -4,12 +4,14 @@
 use std::fmt;
 
 use crate::integrity::Integrity;
+use crate::lock::Lock;
 use crate::permits::{Access, Permits};
 use crate::rights::{Rights, UsageRights};
 
 /// What would be changed in a signed file, and how it would be written, for
 /// [`sig_impact`] and [`UsageRights::allow`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Change<'a> {
     /// How the file would be written.
     pub how: Written,
@@ -20,11 +22,19 @@ pub struct Change<'a> {
     /// field that would be signed among them; not the field a document
     /// timestamp brings with it. Where there's one, and
     /// [`what`](Self::what) has neither [`Changes::FILL`] nor
-    /// [`Changes::SIGN`], it's read as a fill too.
+    /// [`Changes::SIGN`], it's read as a fill too. Where there's none and it
+    /// has either, which they are isn't known, so it's taken to change one
+    /// that's locked, of a signature that locks any.
     pub fields: &'a [&'a str],
 }
 
-impl Change<'_> {
+impl<'a> Change<'a> {
+    /// The change `what`, written as `how` says, of the fields named `fields`.
+    #[must_use]
+    pub const fn new(how: Written, what: Changes, fields: &'a [&'a str]) -> Self {
+        Self { how, what, fields }
+    }
+
     /// Its kinds of change, that its fields say among them.
     fn kinds(&self) -> Changes {
         if self.fields.is_empty() || self.what.intersects(Changes::FILL | Changes::SIGN) {
@@ -35,7 +45,8 @@ impl Change<'_> {
     }
 }
 
-/// How a changed file is written.
+/// How a changed file is written. Exhaustive on purpose: its bytes are kept,
+/// or they aren't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Written {
     /// Whole, anew: no signature's `/ByteRange` names the bytes it did, so
@@ -137,6 +148,8 @@ impl fmt::Debug for Changes {
 ///
 /// **It says nothing of whether the signature is good now,** which
 /// [`given`](Self::given) asks of its bytes alone.
+///
+/// Exhaustive on purpose: a caller says what it does of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Impact {
     /// None: it's within what the signature permits.
@@ -169,7 +182,7 @@ impl Impact {
 }
 
 /// What a change would do to a signature whose bytes were looked at
-/// ([`Impact::given`]).
+/// ([`Impact::given`]). Exhaustive on purpose, as [`Impact`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImpactGiven {
     /// What it would do to any.
@@ -198,7 +211,8 @@ pub enum ImpactGiven {
 /// | [`OTHER`](Changes::OTHER) | Breaks | Breaks | Breaks | Flagged | Breaks |
 ///
 /// Of several kinds of change, the most harm any does. A field that it locks
-/// ([`Permits::locks`]) makes the change one of the last row. A file written
+/// ([`Permits::locks`]) makes the change one of the last row, and so does a
+/// fill or a signature that names no field, where it locks any. A file written
 /// whole anew breaks every signature.
 ///
 /// - **The standard's:** the first three columns (ISO 32000-2, 12.8.2.2,
@@ -217,7 +231,7 @@ pub enum ImpactGiven {
 /// ```
 /// use pdf_signatures::{Change, Changes, Impact, Permits, Unproven, Written, sig_impact};
 ///
-/// let filled = Change { how: Written::Appended, what: Changes::FILL, fields: &["name"] };
+/// let filled = Change::new(Written::Appended, Changes::FILL, &["name"]);
 /// // The revision it signed isn't to be had, so it may forbid anything.
 /// let unknown = Permits::nothing(Unproven::NoRevision);
 /// assert_eq!(sig_impact(&unknown, &filled), Impact::Breaks);
@@ -244,7 +258,10 @@ pub fn sig_impact(permits: &Permits, change: &Change<'_>) -> Impact {
         Some(Access::Fill) => fill,
         Some(Access::Annotate) | None => fill | Changes::ANNOTATE,
     };
-    let locked = || change.fields.iter().any(|name| permits.locks(name));
+    let locked = || match change.fields {
+        [] => kinds.intersects(fill) && permits.locks.iter().any(Lock::locks_any),
+        fields => fields.iter().any(|name| permits.locks(name)),
+    };
     let is_within = within.contains(kinds) && !locked();
     match (permits.access, is_within) {
         (Some(_), true) => Impact::Allowed,

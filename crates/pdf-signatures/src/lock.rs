@@ -16,7 +16,7 @@ use crate::permits::Access;
 use crate::read::{Found, Reader};
 
 /// The fields a signature locks (`/Action` with its `/Fields`), by their full
-/// names.
+/// names. Exhaustive on purpose: `/Action` has these three.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lock {
     /// Every field: `/All`, and one that doesn't read.
@@ -97,6 +97,11 @@ impl Lock {
             Self::Include(names) => names.hold(name) || names.any_under(name),
             Self::Exclude(names) => !names.hold(name),
         }
+    }
+
+    /// Whether it locks a field of some name: all but one that includes none.
+    pub(crate) fn locks_any(&self) -> bool {
+        !matches!(self, Self::Include(names) if names.names.is_empty())
     }
 }
 

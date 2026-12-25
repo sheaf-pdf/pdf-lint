@@ -95,7 +95,8 @@ impl FileError {
 /// revisions the reader doesn't know, as one read by scanning it for objects:
 /// of its ends only its own can then be told.
 ///
-/// `Debug` prints the revisions as their count.
+/// Exhaustive on purpose: its caller makes it. `Debug` prints the revisions as
+/// their count.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Layout<'a> {
     /// The byte its header, `%PDF-`, starts at: the offsets a file writes
@@ -119,7 +120,7 @@ impl fmt::Debug for Layout<'_> {
 
 /// Where a revision ends (ISO 32000-2, 7.5.5), counted from the file's first
 /// byte: at its end-of-file mark, or past the line end after it, which are the
-/// same end.
+/// same end. Exhaustive on purpose, as [`Layout`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RevisionEnd {
     /// Past the five bytes of its `%%EOF`.
