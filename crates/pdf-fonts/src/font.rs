@@ -48,7 +48,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
@@ -466,6 +466,8 @@ pub struct Font {
     decoder: Decoder,
     /// A Type 0 font's codes' text where its `/ToUnicode` has none.
     cid_text: Option<CidText>,
+    /// What [`Font::space_code`] gives, once it's asked.
+    space: OnceLock<Option<u32>>,
     approx: FontApprox,
 }
 
@@ -1295,6 +1297,39 @@ impl Font {
         }
     }
 
+    /// The code PDFium takes for a space in it (`CharCodeFromUnicode`, as of
+    /// chromium/8152), whose width it tells a gap between words by: the last code its
+    /// `/ToUnicode` maps to U+0020 alone; failing one, or where that's code 0, a simple
+    /// font's first code whose encoding is the space, None where none is, or a Type 0
+    /// font's by its CMap, and 0 where that doesn't say. Found once, as it's first
+    /// asked.
+    #[must_use]
+    pub fn space_code(&self) -> Option<u32> {
+        *self.space.get_or_init(|| self.find_space())
+    }
+
+    fn find_space(&self) -> Option<u32> {
+        let mapped = self.decoder.cmap.code_of(' ').filter(|&code| code != 0);
+        if mapped.is_some() {
+            return mapped;
+        }
+        if let Some(encoded) = &self.decoder.encoded {
+            let at = encoded
+                .iter()
+                .position(|text| text.as_deref() == Some(" "))?;
+            return u32::try_from(at).ok();
+        }
+        match (&self.coding, self.cid_text) {
+            // Identity's codes are CIDs, looked for by their text.
+            (Coding::Identity, Some(by @ CidText::Cid(_))) => {
+                let space = |&cid: &u32| self.cid_text(by, cid).as_deref() == Some(" ");
+                Some((0..=0xffff).find(space).unwrap_or(u32::from(b' ')))
+            }
+            (Coding::Predefined { .. }, _) => Some(u32::from(b' ')),
+            _ => Some(0),
+        }
+    }
+
     /// The text `code` is by `cid_text`: the code, or its CID's mapping; none for the
     /// code or the character 0, as PDFium has none.
     fn cid_text(&self, cid_text: CidText, code: u32) -> Option<Cow<'_, str>> {
@@ -1984,6 +2019,7 @@ where
         cut: false,
         decoder,
         cid_text: None,
+        space: OnceLock::new(),
         approx,
     })
 }
@@ -2059,6 +2095,7 @@ where
         loaded: true,
         kind: FontKind::TrueType,
         cid_text,
+        space: OnceLock::new(),
         coding,
         widths: Widths::Gbk,
         vertical: None,
@@ -2290,6 +2327,7 @@ where
         cut: false,
         decoder,
         cid_text: None,
+        space: OnceLock::new(),
         approx,
     })
 }
@@ -2561,6 +2599,7 @@ where
         cut: false,
         decoder,
         cid_text,
+        space: OnceLock::new(),
         approx,
     };
     // The program's heights, PDFium's `A` and `g` as the CMap maps them, drawn now and

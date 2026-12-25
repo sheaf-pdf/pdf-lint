@@ -466,6 +466,31 @@ fn over_to_unicode(pdf: &mut Pdf, mappings: &[u8]) -> Font {
     font_of(pdf, font)
 }
 
+/// The code whose width a gap between words is told by: the last a `/ToUnicode` maps
+/// to a space alone, failing one the encoding's, and a Type 0 font's by its CMap.
+#[test]
+fn a_font_s_space_is_the_code_pdfium_measures() {
+    let mut pdf = Pdf::default();
+    let maps = |pdf: &mut Pdf, mappings| over_to_unicode(pdf, mappings).space_code();
+    let spaces = b"3 beginbfchar <05> <0020> <07> <0020> <08> <00200020> endbfchar";
+    assert_eq!(maps(&mut pdf, spaces), Some(7));
+    // A space within a range, and one in a range's array.
+    let range = b"1 beginbfrange <40> <45> <001E> endbfrange";
+    assert_eq!(maps(&mut pdf, range), Some(0x42));
+    let array = b"1 beginbfrange <40> <41> [<0061> <0020>] endbfrange";
+    assert_eq!(maps(&mut pdf, array), Some(0x41));
+    // Mapped to code 0, or to none, it's the encoding's.
+    let none = b"2 beginbfchar <00> <0020> <41> <0041> endbfchar";
+    assert_eq!(maps(&mut pdf, none), Some(0x20));
+
+    let descendant = dict! { "Subtype" => Object::name("CIDFontType2") };
+    let mut font = type0(&mut pdf, Object::name("Identity-H"), descendant);
+    assert_eq!(font_of(&pdf, font.clone()).space_code(), Some(0));
+    let spaces = b"1 beginbfchar <0003> <0020> endbfchar".to_vec();
+    font.set("ToUnicode", pdf.add_object(Stream::new(dict! {}, spaces)));
+    assert_eq!(font_of(&pdf, font).space_code(), Some(3));
+}
+
 /// What `mappings` make of `codes`, as a string each.
 fn mapped(mappings: &[u8], codes: &[u32]) -> Vec<String> {
     let font = over_to_unicode(&mut Pdf::default(), mappings);

@@ -95,6 +95,12 @@ impl<T: Copy> Ranges<T> {
         self.pieces.iter().map(|(_, value)| value)
     }
 
+    /// Each piece, its first, its last and its value, from the last.
+    fn backward(&self) -> impl Iterator<Item = (u32, u32, T)> {
+        let pieces = self.pieces.iter().zip(&self.lasts).rev();
+        pieces.map(|(&(first, value), &last)| (first, last, value))
+    }
+
     /// How many pieces there are.
     pub(crate) fn len(&self) -> usize {
         self.pieces.len()
@@ -617,6 +623,16 @@ impl CMap {
             return Some(Cow::Owned(text));
         };
         Some(Cow::Owned(decoded(before.iter().copied().chain([last]))))
+    }
+
+    /// The last code mapped to `c` alone, a character of 16 bits.
+    pub(crate) fn code_of(&self, c: char) -> Option<u32> {
+        let c = u32::from(c);
+        (self.mapped.backward()).find_map(|(lo, hi, (first, at, len))| {
+            let unit = u32::from(*self.units.get(at as usize).filter(|_| len == 1)?);
+            let code = first.checked_add(c.checked_sub(unit)?)?;
+            (lo..=hi).contains(&code).then_some(code)
+        })
     }
 
     /// How many ranges of codes it maps to text, for a font's `Debug`.
