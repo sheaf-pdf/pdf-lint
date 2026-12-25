@@ -23,8 +23,8 @@ It works over borrowed `pdf-objects` values and any `pdf_objects::Resolve` provi
   - Where bytes come before the file's header, some files count their offsets from the header and some from the first byte. The answer says which it holds by (`Origin`), and `Signature::shape_at` asks of one.
   - The caller gives the file's bytes by range (`SignedFile`, which `[u8]` is) and where its header is and its revisions end (`Layout`). At most nine bytes are read. **Whether the bytes a range covers were changed since is another question,** and a range's shape is no answer to it.
 - **Says whether those bytes are as they were signed (`Signature::integrity`, `Integrity`):** `Intact`, they hash to the digest the signature's value holds; `Broken`, they don't; or `Unknown`, with why (`Unchecked`).
-  - **`Intact` isn't valid.** Anyone can change a file, hash it again and write the new digest in it, or sign it anew with a key of their own. It leaves unasked whether the signer's key signed the digest, who signed, and whether the range covers the file: `/ByteRange [0 0 0 0]` names no byte, and can be intact. Ask `Signature::shape` beside it, at the origin that was checked (`Shape::same_bytes`).
-  - **`Broken` is never a guess.** It takes a digest that was found, of an algorithm that's computed here, over a range that's in the file. A range that runs past the file's end, a value that isn't a signature's or has two signers, content of the signature's own, or an algorithm that isn't computed (RIPEMD-160, SHA-3, GOST) is `Unknown`.
+  - **`Intact` isn't valid.** Anyone can change a file, hash it again and write the new digest in it, or sign it anew with a key of their own. Where the value has signed attributes, as nearly all do, the signature over them isn't checked at all: a value no key ever made is `Intact` like any other, while the digest beside it is right. It leaves unasked, too, who signed, and whether the range covers the file: `/ByteRange [0 0 0 0]` names no byte, and can be intact. Ask `Signature::shape` beside it, at the origin that was checked (`Shape::same_bytes`).
+  - **`Broken` is never a guess.** It takes a digest that was found, of an algorithm that's computed here, over a range that's in the file. A range that runs past the file's end, a value that isn't a signature's or has two signers, content of the signature's own, or an algorithm that isn't computed (RIPEMD-160, SHA-3, SHAKE256, GOST) is `Unknown`.
   - The digest is a CMS signature's messageDigest attribute, or the imprint in a document timestamp's token. A signature with no signed attributes has it in its RSA value alone, which is opened with the key of the certificate it names (512 to 8192 bits, PKCS#1 v1.5): anyone could have put that certificate there. The value is read as BER, as signers write it.
   - The two encodings PDF 2.0 deprecates are read too: `adbe.pkcs7.sha1`, whose content is the bytes' SHA-1 digest, and `adbe.x509.rsa_sha1`, an RSA value alone with its certificate in `/Cert`.
   - MD5 and SHA-1 are checked like the SHA-2 digests and named as weak (`Digest::is_weak`). Bytes made by a known attack to share their SHA-1 digest with others are `Unknown`, whatever they match.
@@ -39,6 +39,17 @@ It works over borrowed `pdf-objects` values and any `pdf_objects::Resolve` provi
 - **Tells what departs from the standard (`Fault`)** to a `pdf_objects::fault::Sink`, a value of a signature dictionary written as a reference among it (ISO 32000-2, §12.8.1 wants each direct, as an update can put another object at that number and leave the signed bytes as they were). `&mut ()` collects none and reads the same.
 
 Every read ends within the caller's `pdf_objects::limits::Budget`, a dictionary many fields hold read once and a value many inherit climbed to once; no input makes one panic.
+
+## What It Doesn't Answer
+
+An `Intact` signature that covers the file, and permits nothing after it, can still be worthless. These are for the caller to ask elsewhere:
+
+- **Whether the signer's key made it,** but for a value with no signed attributes, which opens only with its certificate's key.
+- **Whose key that is, and whether to trust it:** the certificate and its chain, what it may be used for, when it was good, and whether it was revoked. A timestamp's authority is no more checked than a signer.
+- **What was changed after it was signed,** and whether it permits that. `Shape::covers` says that a signature is over an earlier revision, not what the later ones did.
+- **Whether a document may be changed.** `sig_impact` says what a change would do; nothing here refuses one.
+
+It doesn't sign either, or write anything.
 
 ## Example
 

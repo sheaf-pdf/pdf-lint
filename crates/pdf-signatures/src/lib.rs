@@ -38,7 +38,8 @@
 //!   they hash to the digest the signature's value holds, they don't, or it
 //!   can't be told, and why ([`Integrity`], [`Unchecked`]). Bytes that match
 //!   are as whoever wrote that digest had them: not that the signer's key
-//!   signed it, not who that is, and not that the range covers the file.
+//!   signed it, which isn't checked, not who that is, and not that the range
+//!   covers the file.
 //! - **What a change made after it would do to a signature** ([`sig_impact`]):
 //!   nothing, or what a viewer would tell or flag, or break it ([`Impact`]), by
 //!   what it permits; and whether usage rights allow it

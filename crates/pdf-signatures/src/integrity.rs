@@ -30,7 +30,8 @@ pub(crate) const PARSED: usize = 56;
 ///
 /// - whether the signer's key made the signature over that digest: anyone can
 ///   change a file and write the new digest in it, or sign it anew with a key
-///   of their own;
+///   of their own. Where the value has signed attributes, as nearly all do,
+///   the signature over them isn't checked, and may be no key's at all;
 /// - who signed, and whether their certificate was good, or anyone's you
 ///   trust;
 /// - whether the range covers the file: `/ByteRange [0 0 0 0]` names no byte,

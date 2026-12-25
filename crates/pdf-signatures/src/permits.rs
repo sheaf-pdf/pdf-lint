@@ -128,7 +128,9 @@ impl<'o> Signature<'o> {
     /// It permits nothing, and says why ([`Permits::why_nothing`]), where it
     /// doesn't read, where that revision doesn't have it, and where what it
     /// says there doesn't read. Where the revision itself can't be had, the
-    /// caller's answer is [`Permits::nothing`].
+    /// caller's answer is [`Permits::nothing`]. A usage rights signature isn't
+    /// looked for among that revision's usage rights, so asked of one this
+    /// permits nothing: [`rights_in`](Self::rights_in) says what it grants.
     ///
     /// **It doesn't check that `signed` is that revision,** nor that the
     /// signed bytes match: that's the caller's to have asked first. Given the
