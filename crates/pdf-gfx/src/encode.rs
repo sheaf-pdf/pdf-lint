@@ -32,7 +32,9 @@ use pdf_objects::{Object, ObjectId, Resolve, Streams, serialize};
 use crate::error::{Error, Unwritable};
 use crate::fault::Fault;
 use crate::geom::{Matrix, Point};
-use crate::interp::{At, Event, Forms, Kind, Opts, Wants, holding, interpret_held, scanned};
+use crate::interp::{
+    At, Event, Forms, Kind, Opts, Unlexed, Wants, holding, interpret_held, scanned,
+};
 use crate::phases::phase;
 use crate::state::nums;
 
@@ -160,6 +162,7 @@ where
         opts,
         budget,
         held,
+        Unlexed::Fails,
         sink,
         &mut |event| {
             match event.kind {

@@ -74,6 +74,16 @@ pub enum Fault {
         /// Object ID of the damaged object.
         id: ObjectId,
     },
+    /// Content that doesn't lex to its end, a string, an array, a dictionary or an
+    /// inline image the file leaves open, which a text page
+    /// (`TextPage::extract_with`) reads no
+    /// further than, as PDFium does: the page's own, or a Form XObject's, by the
+    /// fault's place, the error's offset into it. What's drawn before it is
+    /// read, and so is what a form so cut is drawn in.
+    /// [`interpret_with`](crate::interpret_with) tells none: it stops there
+    /// ([`Error::Content`](crate::Error::Content)).
+    #[error("content is read no further: {0}")]
+    ContentUnlexed(pdf_content_streams::Error),
     /// A `/DA` string failed to lex or passed a `pdf-content-streams` cap
     /// (ISO 32000-2, §12.7.4.3): the error, its offset into the string and
     /// its kind, which tells a cap passed from bytes that don't lex.
@@ -127,6 +137,7 @@ impl fmt::Debug for Fault {
                 .field("name_len", &name.len())
                 .finish(),
             Fault::Damaged { id } => f.debug_struct("Damaged").field("id", id).finish(),
+            Fault::ContentUnlexed(error) => f.debug_tuple("ContentUnlexed").field(error).finish(),
             Fault::DefaultAppearanceUnreadable(error) => f
                 .debug_tuple("DefaultAppearanceUnreadable")
                 .field(error)

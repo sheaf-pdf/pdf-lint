@@ -57,6 +57,13 @@ pub struct TextShow<'e> {
     /// writing) where this string begins (`0.0` for `Tj` / `'` / `"` and the
     /// first string of `TJ`).
     pub offset: f32,
+    /// The numbers of the `TJ` array between this string and the one before it, in
+    /// thousandths of text space, 0 for the first string.
+    pub(crate) adjust: f32,
+    /// Half the width of the line its glyphs are stroked with, as `w` gives it, 0 where
+    /// they aren't: how much larger PDFium takes what it draws to be, on every side.
+    #[cfg_attr(not(feature = "text-layout"), expect(dead_code))]
+    pub(crate) stroke: f32,
     pub(crate) text: &'e TextState,
 }
 
@@ -89,14 +96,24 @@ impl<'e> TextShow<'e> {
             f: text.pen.y + text.rise,
             ..Matrix::IDENTITY
         };
+        let mode = if type3 { TextMode::Fill } else { text.mode };
+        let stroked = matches!(
+            mode,
+            TextMode::Stroke
+                | TextMode::FillStroke
+                | TextMode::StrokeClip
+                | TextMode::FillStrokeClip
+        );
         Self {
             string,
             font,
             stock: text.stock,
             size: text.size,
-            mode: if type3 { TextMode::Fill } else { text.mode },
+            mode,
             start: at.then(text.matrix).then(state.ctm),
             offset,
+            adjust: 0.0,
+            stroke: if stroked { state.line_width / 2.0 } else { 0.0 },
             text,
         }
     }

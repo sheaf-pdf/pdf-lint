@@ -14,7 +14,7 @@ use pdf_objects::limits::Budget;
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams};
 
 use crate::phases::phase;
-use crate::predefined::{self, BfString, Collection};
+use crate::predefined::{self, Collection};
 use crate::reader::Reader;
 use crate::{Error, Fault, glyph_text};
 
@@ -93,6 +93,12 @@ impl<T: Copy> Ranges<T> {
     /// Each piece's value, in order.
     pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
         self.pieces.iter().map(|(_, value)| value)
+    }
+
+    /// Each piece, its first, its last and its value, from the last.
+    fn backward(&self) -> impl Iterator<Item = (u32, u32, T)> {
+        let pieces = self.pieces.iter().zip(&self.lasts).rev();
+        pieces.map(|(&(first, value), &last)| (first, last, value))
     }
 
     /// How many pieces there are.
@@ -596,10 +602,7 @@ impl CMap {
     pub(crate) fn get(&self, code: u32) -> Option<Cow<'_, str>> {
         let Some((first, at, len)) = self.mapped.get(code) else {
             let cid = code & 0xffff;
-            return match self.base?.to_unicode()?.lookup_bf_string(cid)? {
-                BfString::Char(c) => Some(Cow::Owned(String::from(c))),
-                BfString::String(s) => Some(Cow::Owned(s)),
-            };
+            return predefined::cid_text(self.base?.to_unicode()?, cid).map(Cow::Owned);
         };
         let units = &self.units[at as usize..(at + len) as usize];
         let (&last, before) = units.split_last()?;
@@ -617,6 +620,16 @@ impl CMap {
             return Some(Cow::Owned(text));
         };
         Some(Cow::Owned(decoded(before.iter().copied().chain([last]))))
+    }
+
+    /// The last code mapped to `c` alone, a character of 16 bits.
+    pub(crate) fn code_of(&self, c: char) -> Option<u32> {
+        let c = u32::from(c);
+        (self.mapped.backward()).find_map(|(lo, hi, (first, at, len))| {
+            let unit = u32::from(*self.units.get(at as usize).filter(|_| len == 1)?);
+            let code = first.checked_add(c.checked_sub(unit)?)?;
+            (lo..=hi).contains(&code).then_some(code)
+        })
     }
 
     /// How many ranges of codes it maps to text, for a font's `Debug`.

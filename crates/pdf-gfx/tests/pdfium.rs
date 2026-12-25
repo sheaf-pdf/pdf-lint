@@ -528,12 +528,16 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
         if pc.soft_hyphen {
             char_to_tok[i] = tid;
             tokens.push("002d:0:1".to_string());
-            if i + 1 < pcs.len() && pcs[i + 1].generated && pcs[i + 1].ch == '\n' {
-                char_to_tok[i + 1] = tid;
-                i += 2;
-                continue;
-            }
+            // The spaces after it, and the line's end, are none of PDFium's.
             i += 1;
+            while i < pcs.len() && pcs[i].ch == ' ' {
+                char_to_tok[i] = tid;
+                i += 1;
+            }
+            if i < pcs.len() && pcs[i].generated && pcs[i].ch == '\n' {
+                char_to_tok[i] = tid;
+                i += 1;
+            }
         } else if pc.generated && pc.ch == '\n' {
             char_to_tok[i] = tid;
             tokens.push("000a:1:0".to_string());

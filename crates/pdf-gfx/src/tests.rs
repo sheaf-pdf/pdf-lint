@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use pdf_content_streams::{
-    Blend, Color, Concat, FORM_DEPTH, FillRule, GState, Join, LineCap, LineJoin, Paint, Res,
-    Reserved, TextMode,
+    Blend, Color, Concat, ErrorKind, FORM_DEPTH, FillRule, GState, Join, LineCap, LineJoin, Paint,
+    Res, Reserved, TextMode,
 };
 use pdf_fonts::{Fonts, Std14};
+use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
@@ -2528,6 +2529,506 @@ fn build_wide_truetype_a() -> Vec<u8> {
     out
 }
 
+/// `content`'s text, `/F1` Helvetica, `/F2` a Type 0 font of codes of two bytes, its
+/// space, code 3, 200 wide and every other glyph 1000, and `/F3` Helvetica with a
+/// `/ToUnicode` that says its digits are, from 1, a ligature of f and i, a Hebrew alef
+/// and bet, a shin with its dot, a soft hyphen, a character past U+FFFF, and an Arabic
+/// ligature of lam and alef.
+#[cfg(feature = "text-layout")]
+fn text_shown(content: &str) -> crate::TextPage {
+    text_shown_by(content, crate::TextPageOpts::DEFAULT)
+}
+
+/// [`text_shown`], by `opts`.
+#[cfg(feature = "text-layout")]
+fn text_shown_by(content: &str, opts: crate::TextPageOpts) -> crate::TextPage {
+    let mut store = Store::default();
+    let to_unicode = store.put_stream(
+        dict! {},
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+          2 beginbfchar <0003> <0020> <0004> <0061> endbfchar"
+            .to_vec(),
+    );
+    let descendant = store.put(Object::from(dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("CIDFontType2"),
+        "BaseFont" => Object::name("Wide"),
+        "CIDSystemInfo" => dict! {
+            "Registry" => Object::text("Adobe"),
+            "Ordering" => Object::text("Identity"),
+            "Supplement" => 0,
+        },
+        "DW" => 1000,
+        "W" => vec![Object::from(3), Object::from(vec![Object::from(200)])],
+    }));
+    let wide = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("Type0"),
+        "BaseFont" => Object::name("Wide"),
+        "Encoding" => Object::name("Identity-H"),
+        "DescendantFonts" => vec![Object::from(descendant)],
+        "ToUnicode" => to_unicode,
+    };
+    let mut mapped = Std14::Helvetica.dict();
+    let to_unicode = store.put_stream(
+        dict! {},
+        b"1 begincodespacerange <00> <FF> endcodespacerange\n\
+          7 beginbfchar <31> <FB01> <32> <05D0> <33> <05D1> <34> <FB2A> <35> <00AD> \
+          <36> <D835DEFD> <37> <FEFB> endbfchar"
+            .to_vec(),
+    );
+    mapped.set("ToUnicode", to_unicode);
+    let fonts = dict! { "F1" => Std14::Helvetica.dict(), "F2" => wide, "F3" => mapped };
+    let resources = Object::from(dict! { "Font" => fonts });
+    crate::TextPage::extract(
+        store.as_streams(),
+        &Concat::new(&[content.as_bytes()]),
+        Some(&resources),
+        &Fonts::default(),
+        opts,
+        &mut Budget::default(),
+    )
+    .expect("within the budget")
+}
+
+/// Where spaces and line ends go, and the order what's drawn is read in: each as
+/// PDFium (chromium/8152) reads the page, but that it ends a line with two characters.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_puts_spaces_and_line_ends_where_pdfium_does() {
+    for (content, expected) in [
+        // A TJ is judged whole: its Tc, taken back by every number, is no gap, and a
+        // string of a space alone is a space of it.
+        ("3 Tc [(a) 250 (b) 250 ( ) 250 (c) 250 (d)] TJ", "ab cd"),
+        ("[(half) -139 ( ) -140 (space)] TJ", "half space"),
+        // Letters set apart are one word; a wider gap among them is a space.
+        ("6 Tc (spaced) Tj", "spaced"),
+        ("6 Tc [(sp) -500 (aced)] TJ", "sp aced"),
+        // Within a TJ a gap of half the font's space is a space.
+        ("[(two) -300 (words)] TJ", "two words"),
+        ("[(half) -139 (a) -138 (space)] TJ", "half aspace"),
+        ("/F2 12 Tf [<0004> -100 <0004> -99 <0004>] TJ", "a aa"),
+        // Between operators the widths of the glyphs beside the gap say.
+        ("(one) Tj 40 0 Td (two) Tj", "one two"),
+        ("(one) Tj 20.5 0 Td (word) Tj", "oneword"),
+        // A space shown alone is read where the gap is one, but where its strokes
+        // give it a size.
+        ("(one) Tj ( ) Tj (two) Tj", "one two"),
+        ("(one) Tj ( ) Tj 20.02 0 Td (two) Tj", "onetwo"),
+        ("2 Tr (one) Tj ( ) Tj 20.02 0 Td (two) Tj", "one two"),
+        ("(one) Tj ( ) Tj 0 -14 Td (two) Tj", "one\ntwo"),
+        // Text drawn again is read once.
+        ("(bold) Tj 0.3 0 Td (bold) Tj", "bold"),
+        // What's level is read across the page, however it's turned.
+        ("40 0 Td (world) Tj -40 0 Td (hello) Tj", "hello world"),
+        (
+            "/F1 6 Tf .85 0 0 1 300 78.75 Tm (by 3) Tj 1.13 0 0 1 78 80.25 Tm (it is) Tj",
+            "it is by 3",
+        ),
+        (
+            "/F1 6.5 Tf (RULES) Tj /F1 5 Tf 0 1 -1 0 42 698 Tm (up) Tj",
+            "up\nRULES",
+        ),
+        ("/F1 -18 Tf 250 0 Td (back) Tj", "back"),
+        // What of an /ActualText doesn't print is a space, or nothing.
+        (
+            "(D.) Tj /Span << /ActualText <FEFF00090007> >> BDC \
+             [( ) -500 ( )] TJ EMC (Over) Tj",
+            "D. Over",
+        ),
+        (
+            "(4.) Tj /Span << /ActualText <FEFF20030007> >> BDC \
+             [( ) -500 ( )] TJ EMC (Over) Tj",
+            "4.\u{2003} Over",
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), expected, "{content}");
+    }
+}
+
+/// What a page's text has for what its fonts say: as PDFium (chromium/8152) reads the
+/// page.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_reads_the_characters_pdfium_does() {
+    for (content, expected) in [
+        // A presentation form is its letters, in the order they're read.
+        ("(of1ce) Tj", "office"),
+        ("(4) Tj", "\u{5E9}\u{5C1}"),
+        ("(7) Tj", "\u{644}\u{627}"),
+        ("(6) Tj", "\u{1D6FD}"),
+        // WinAnsi's second hyphen is a hyphen; a font may say it's a soft one.
+        ("/F1 12 Tf (well\\255known) Tj", "well-known"),
+        ("(par5ty) Tj", "par\u{AD}ty"),
+        // Text written right to left, each of its glyphs where it's seen.
+        ("(32) Tj", "\u{5D0}\u{5D1}"),
+        // Its brackets are turned about.
+        ("(\\(32\\)) Tj", "(\u{5D0}\u{5D1})"),
+        ("([32]) Tj", "[\u{5D0}\u{5D1}]"),
+        // A line most of whose words are, is; one of whose are the other way isn't.
+        ("(32 ab 23) Tj", "\u{5D1}\u{5D0} ab \u{5D0}\u{5D1}"),
+        ("(ab 32 cd) Tj", "ab \u{5D0}\u{5D1} cd"),
+        // An /ActualText is in the order it's read.
+        (
+            "/Span << /ActualText <FEFF05D005D1> >> BDC (ab) Tj EMC",
+            "\u{5D0}\u{5D1}",
+        ),
+        (
+            "/Span << /ActualText <FEFF05D0002805D10029> >> BDC (ab) Tj EMC",
+            "\u{5D0}(\u{5D1})",
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F3 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), expected, "{content}");
+    }
+}
+
+/// A bracket in text written right to left that its font says is the one it's read as is
+/// left as it is, as the brackets of its line, or else of the page's others, show by
+/// which of them open.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_reads_a_bracket_the_way_its_line_s_open() {
+    for (content, expected) in [
+        ("(\\)32\\() Tj", "(\u{5D0}\u{5D1})"),
+        // One alone, by itself as it's seen, and by the page's others.
+        ("(32\\() Tj", ")\u{5D0}\u{5D1}"),
+        (
+            "(\\)32\\() Tj 0 -14 Td (32\\() Tj",
+            "(\u{5D0}\u{5D1})\n(\u{5D0}\u{5D1}",
+        ),
+        (
+            "(\\(32\\)) Tj 0 -14 Td (32\\)) Tj",
+            "(\u{5D0}\u{5D1})\n(\u{5D0}\u{5D1}",
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F3 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), expected, "{content}");
+    }
+}
+
+/// One glyph's characters, a ligature's or an `/ActualText`'s, share its room along the
+/// way they run, whichever way that is: right to left where they're read so.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_shares_a_glyph_s_room_along_its_text() {
+    let up = "0 1 -1 0 300 200 Tm";
+    for (content, x) in [
+        ("50 700 Td (1) Tj", true),
+        ("50 700 Td (7) Tj", true),
+        (&format!("{up} (1) Tj")[..], false),
+        (
+            &format!("/Span << /ActualText (Up) >> BDC {up} (ab) Tj EMC"),
+            false,
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F3 12 Tf {content} ET"));
+        let [first, second] = page.chars() else {
+            panic!("two characters of {content}: {:?}", page.text());
+        };
+        let [a, b] = [first, second].map(|c| c.quad.bounds());
+        // Read right to left, the first is the one further on.
+        let [a, b] = if a.x0 > b.x0 || a.y0 > b.y0 {
+            [b, a]
+        } else {
+            [a, b]
+        };
+        assert_eq!(
+            content.contains("(7)"),
+            first.quad.bounds() == b,
+            "{content}"
+        );
+        let (met, level) = if x {
+            ([a.x1, b.x0], [a.y0, b.y0, a.y1, b.y1])
+        } else {
+            ([a.y1, b.y0], [a.x0, b.x0, a.x1, b.x1])
+        };
+        assert!((met[0] - met[1]).abs() < 0.001, "{content}: {a:?} {b:?}");
+        assert!(
+            (level[0] - level[1]).abs() < 0.001,
+            "{content}: {a:?} {b:?}"
+        );
+        assert!(
+            (level[2] - level[3]).abs() < 0.001,
+            "{content}: {a:?} {b:?}"
+        );
+        // Each runs the way its text does.
+        for c in [first, second] {
+            let [from, to, ..] = c.quad.0;
+            let (on, off) = if x {
+                (to.x - from.x, to.y - from.y)
+            } else {
+                (to.y - from.y, to.x - from.x)
+            };
+            assert!(on > 1.0 && off.abs() < 0.001, "{content}: {:?}", c.quad);
+        }
+    }
+}
+
+/// What's level on a page as its `/Rotate` shows it is put in order across it, though
+/// most of its text runs another way.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_takes_the_way_across_from_the_page_s_rotation() {
+    let content = "BT /F1 12 Tf 0 1 -1 0 300 260 Tm (world) Tj 0 1 -1 0 300 220 Tm (hello) Tj \
+        1 0 0 1 50 700 Tm (a line of text that runs along the page) Tj ET";
+    let read = |rotation| {
+        let opts = crate::TextPageOpts::DEFAULT.with_rotation(rotation);
+        let page = text_shown_by(content, opts);
+        page.text().lines().next().map(String::from)
+    };
+    assert_eq!(read(None).as_deref(), Some("world hello"));
+    assert_eq!(read(Some(Rotation::R0)).as_deref(), Some("world hello"));
+    assert_eq!(read(Some(Rotation::R90)).as_deref(), Some("hello world"));
+}
+
+/// A glyph shown alone whose outline can't be told, one of a font FreeType draws only
+/// hinted, is read; a space of it is only where the gap it's in is one.
+#[cfg(all(feature = "text-layout", feature = "programs"))]
+#[test]
+fn text_page_reads_a_glyph_of_no_known_outline() {
+    let program = build_wide_truetype_a();
+    let mut store = Store::default();
+    let file = store.put_stream(dict! { "Length1" => program.len() as i64 }, program);
+    let descriptor = store.put(Object::from(dict! {
+        "Type" => Object::name("FontDescriptor"),
+        "FontName" => Object::name("DFKaiShu"),
+        "Flags" => 32,
+        "Ascent" => 800,
+        "Descent" => -200,
+        "FontFile2" => file,
+    }));
+    let font = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("TrueType"),
+        "BaseFont" => Object::name("DFKaiShu"),
+        "FirstChar" => 65,
+        "LastChar" => 65,
+        "Widths" => vec![Object::from(600)],
+        "Encoding" => Object::name("WinAnsiEncoding"),
+        "FontDescriptor" => descriptor,
+    };
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => font } });
+    let page = crate::TextPage::extract(
+        store.as_streams(),
+        &Concat::new(&[b"BT /F1 10 Tf 50 700 Td (A) Tj ET"]),
+        Some(&resources),
+        &Fonts::default(),
+        crate::TextPageOpts::DEFAULT,
+        &mut Budget::default(),
+    )
+    .expect("within the budget");
+    assert_eq!(page.text(), "A");
+}
+
+/// A tab shown alone in a font that has no glyph of it and embeds no program is no text,
+/// as PDFium (chromium/8152) reads the page, so it neither ends a line nor parts two
+/// words; one among other glyphs stays.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_leaves_out_a_tab_shown_alone_in_a_font_without_one() {
+    for (content, expected) in [
+        (
+            "BT /F1 10 Tf 50 700 Td (one ) Tj 1 0 0 1 80 706 Tm 2000 Tz (\\t) Tj \
+             1 0 0 1 100 700 Tm 100 Tz (two) Tj ET",
+            "one two",
+        ),
+        ("BT /F1 10 Tf 50 700 Td <1F> Tj 20 0 Td (box) Tj ET", "box"),
+        ("BT /F1 10 Tf 50 700 Td (a\\tb) Tj ET", "a\tb"),
+    ] {
+        assert_eq!(text_shown(content).text(), expected, "{content}");
+    }
+}
+
+/// Content that doesn't lex to its end is read as far as it lexes, as PDFium
+/// (chromium/8152) reads it, and told: a string, a hex string, an array and an
+/// inline image left open each end the content, the text before them the page's. A
+/// form so cut ends alone, and what's drawn after it is read. Interpreting the same
+/// content stops with the error.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_reads_content_as_far_as_it_lexes() {
+    let shown = |content: &[u8]| {
+        let mut store = Store::default();
+        let cut = store.put_stream(
+            dict! { "Type" => Object::name("XObject"), "Subtype" => Object::name("Form") },
+            b"BT /F1 12 Tf 50 650 Td (in the form) Tj ET BT (cut".to_vec(),
+        );
+        let resources = Object::from(dict! {
+            "Font" => dict! { "F1" => Std14::Helvetica.dict() },
+            "XObject" => dict! { "Fm1" => cut },
+        });
+        let read = |sink: &mut Vec<(Place, Fault)>| {
+            crate::TextPage::extract_with(
+                store.as_streams(),
+                &Concat::new(&[content]),
+                Some(&resources),
+                &Fonts::default(),
+                crate::TextPageOpts::DEFAULT,
+                &mut Budget::default(),
+                sink,
+            )
+            .expect("read past what doesn't lex")
+        };
+        let mut told = Vec::new();
+        let page = read(&mut told);
+        let interpreted = interpret(
+            store.as_streams(),
+            &Concat::new(&[content]),
+            Some(&resources),
+            &Fonts::default(),
+            Opts::default(),
+            &mut Budget::default(),
+            |_| ControlFlow::Continue(()),
+        );
+        (page.text().to_string(), told, interpreted, cut)
+    };
+    let before = "BT /F1 12 Tf 50 700 Td (kept) Tj ET ";
+    // What's left open, the kind of error it is, and where in it the error is.
+    for (rest, kind, opens) in [
+        (
+            "BT /F1 12 Tf 50 600 Td (cut off mid str",
+            ErrorKind::String,
+            23,
+        ),
+        ("BT /F1 12 Tf 50 600 Td <48656c6c", ErrorKind::HexString, 23),
+        (
+            "BT /F1 12 Tf 50 600 Td [(lost) 20 (too) Tj",
+            ErrorKind::Array,
+            23,
+        ),
+        ("BI /W 1 /H 1 /BPC 8 /CS /G ID x", ErrorKind::InlineImage, 0),
+    ] {
+        let content = format!("{before}{rest}");
+        let (text, told, interpreted, _) = shown(content.as_bytes());
+        assert_eq!(text, "kept", "{rest}");
+        let at = before.len() + opens;
+        let error = pdf_content_streams::Error { at, kind };
+        assert!(
+            matches!(&told[..], [(_, Fault::ContentUnlexed(e))] if *e == error),
+            "{rest}: {told:?}"
+        );
+        assert!(
+            matches!(&interpreted, Err(Error::Content { form: None, error: e }) if *e == error),
+            "{rest}: {interpreted:?}"
+        );
+    }
+    // A string the page's second stream leaves open takes the third's bytes with it.
+    let streams: [&[u8]; 3] = [
+        before.as_bytes(),
+        b"BT /F1 12 Tf 50 600 Td (cut off mid str",
+        b"BT /F1 12 Tf 50 500 Td (third) Tj ET",
+    ];
+    let store = Store::default();
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => Std14::Helvetica.dict() } });
+    let page = crate::TextPage::extract(
+        store.as_streams(),
+        &Concat::new(&streams),
+        Some(&resources),
+        &Fonts::default(),
+        crate::TextPageOpts::DEFAULT,
+        &mut Budget::default(),
+    )
+    .expect("read past what doesn't lex");
+    assert_eq!(page.text(), "kept");
+    // A form cut short ends alone: the page goes on.
+    let content = format!("{before}/Fm1 Do BT /F1 12 Tf 50 600 Td (after) Tj ET");
+    let (text, told, interpreted, cut) = shown(content.as_bytes());
+    assert_eq!(text, "kept\nin the form\nafter");
+    assert!(
+        matches!(&told[..], [(place, Fault::ContentUnlexed(e))]
+            if e.kind == ErrorKind::String && place.object == Some(cut)),
+        "{told:?}"
+    );
+    assert!(
+        matches!(&interpreted, Err(Error::Content { form: Some(form), .. }) if *form == cut),
+        "{interpreted:?}"
+    );
+}
+
+/// The text in a rectangle that takes in every character is the page's text, and
+/// one that leaves some out has the rest as they read: a line with nothing in it
+/// isn't there, and a space drawn beside what's left out neither begins a line nor
+/// follows another space.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_s_text_in_a_rectangle_is_its_text_but_what_s_outside() {
+    let all = Rect::new(
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::INFINITY,
+    );
+    for content in [
+        "(one) Tj 40 0 Td (two) Tj",
+        "(one) Tj ( ) Tj (two) Tj 0 -14 Td (three  four ) Tj 0 -14 Td ( five) Tj",
+        "[(half) -139 ( ) -140 (space)] TJ 0 -14 Td [(two) -300 (words)] TJ",
+        "(par\\255 ) Tj 0 -14 Td (ty) Tj",
+        "40 0 Td (world) Tj -40 0 Td (hello) Tj",
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text_in_rect(all), page.text(), "{content}");
+    }
+    // Three lines from x = 50, the second from 20, whose `left` ends at 36 and
+    // the space drawn after it at 39.3: a rectangle from 37 has the space in it
+    // and not the word, and the line begins at the next word.
+    let page = text_shown(
+        "BT /F1 12 Tf 50 700 Td (first line) Tj -30 -14 Td (left) Tj ( of them) Tj \
+         30 -14 Td (third line) Tj ET",
+    );
+    assert_eq!(page.text(), "first line\nleft of them\nthird line");
+    let from = |x0: f32, y0: f32, x1: f32, y1: f32| page.text_in_rect(Rect::new(x0, y0, x1, y1));
+    assert_eq!(
+        from(37.0, 0.0, 600.0, 800.0),
+        "first line\nof them\nthird line"
+    );
+    // From 74, the lines' ends alone: `third` ends at 73.3, and the space after
+    // it begins no line.
+    assert_eq!(from(74.0, 0.0, 600.0, 800.0), "line\nm\nline");
+    // A line wholly outside, the last or one between, is left out whole.
+    assert_eq!(from(0.0, 682.0, 600.0, 800.0), "first line\nleft of them");
+    assert_eq!(
+        from(0.0, 0.0, 600.0, 682.0).as_str(),
+        "third line",
+        "the first two are above it"
+    );
+    assert_eq!(from(0.0, 0.0, 10.0, 10.0), "");
+}
+
+/// A space drawn is itself, where it's drawn, and one put in a gap is generated.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_tells_a_drawn_space_from_a_generated_one() {
+    for (content, generated, x) in [
+        ("(one) Tj ( ) Tj 23 0 Td (two) Tj", false, 70.016),
+        ("[(one) 0 ( ) 0 (two)] TJ", false, 70.016),
+        ("(one) Tj 23 0 Td (two) Tj", true, 70.016),
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), "one two", "{content}");
+        let space = &page.chars()[3];
+        assert_eq!(space.generated, generated, "{content}");
+        assert!((space.origin.x - x).abs() < 0.01, "{content}: {space:?}");
+    }
+}
+
+/// A soft hyphen at a line's end shows, with a space drawn after it or without.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_shows_a_soft_hyphen_at_a_line_s_end() {
+    for content in [
+        "(par\\255) Tj 0 -14 Td (ty) Tj",
+        "(par\\255 ) Tj 0 -14 Td (ty) Tj",
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text().replace(' ', ""), "par-\nty", "{content}");
+        // PDFium reads the word whole.
+        assert_eq!(page.text_dehyphenated(), "party", "{content}");
+        assert_eq!(page.search("party", crate::SearchOpts::DEFAULT).len(), 1);
+    }
+}
+
 #[cfg(feature = "text-layout")]
 #[test]
 fn text_page_dehyphenation_hit_testing_bounded_text_and_options() {
@@ -3048,19 +3549,20 @@ fn a_two_byte_code_that_ends_in_zero_isnt_written_as_one() {
 }
 
 /// Over Adobe's CMaps of mixed bytes, whose code 0x20 is a collection's
-/// half-width space, read as U+2002, a space is that byte, and U+2002 keeps
-/// it; over one of two bytes a space is its own code.
+/// half-width space, read as U+0020 as PDFium reads it, a space is that byte,
+/// and U+2002, which no code reads as, is refused; over one of two bytes a
+/// space is its own code.
 #[cfg(all(feature = "text-layout", feature = "predefined-cmaps"))]
 #[test]
 fn a_space_over_the_predefined_cmaps_of_mixed_bytes_is_one_byte() {
     use crate::{LayoutFont, TextBoxStyle, layout_text};
 
     let store = Store::default();
-    for (cmap, ordering, space, en) in [
-        ("90ms-RKSJ-H", "Japan1", &b" "[..], Some(&b" "[..])),
-        ("GBK-EUC-H", "GB1", b" ", Some(b" ")),
-        ("ETen-B5-H", "CNS1", b" ", Some(b" ")),
-        ("UniJIS-UTF16-H", "Japan1", b"\0 ", None),
+    for (cmap, ordering, space, mixed) in [
+        ("90ms-RKSJ-H", "Japan1", &b" "[..], true),
+        ("GBK-EUC-H", "GB1", b" ", true),
+        ("ETen-B5-H", "CNS1", b" ", true),
+        ("UniJIS-UTF16-H", "Japan1", b"\0 ", false),
     ] {
         let font = font_of(
             &store,
@@ -3094,10 +3596,11 @@ fn a_space_over_the_predefined_cmaps_of_mixed_bytes_is_one_byte() {
             encoder.encode_char(ch, &mut code).then_some(code)
         };
         assert_eq!(code_of(' ').as_deref(), Some(space), "{cmap}");
-        if let Some(en) = en {
-            assert_eq!(code_of('\u{2002}').as_deref(), Some(en), "{cmap}");
+        if mixed {
+            assert_eq!(font.code_text(0x20).as_deref(), Some(" "), "{cmap}");
+            assert_eq!(code_of('\u{2002}'), None, "{cmap}");
             assert_eq!(encoder.char_advance(' '), Some(500.0), "{cmap}");
-            assert_eq!(written(&font, &encoder, ' ').as_deref(), Some(en));
+            assert_eq!(written(&font, &encoder, ' ').as_deref(), Some(space));
         }
         let laid = layout_text(
             &encoder,
@@ -3797,8 +4300,6 @@ fn default_appearance_parse_is_refused_past_a_content_cap() {
 /// What's left is given back however the reading ends.
 #[test]
 fn default_appearance_parse_spends_its_budget_and_gives_back_whats_left() {
-    use pdf_content_streams::ErrorKind;
-
     // One sample, its data compressed: decoded to find where it ends.
     let src =
         b"/Helv 12 Tf BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID x\x9cc\x00\x00\x00\x01\x00\x01 EI 0 g";
@@ -7384,7 +7885,6 @@ fn a_forms_frame_is_read_without_its_resources() {
 #[test]
 fn every_kind_of_access_fault_is_told_as_the_crates() {
     use pdf_objects::access::{self, FaultKind};
-    use pdf_objects::fault::Place;
 
     let id = ObjectId::new(7, 0);
     for &kind in FaultKind::ALL {

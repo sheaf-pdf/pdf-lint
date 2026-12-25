@@ -715,6 +715,7 @@ dependencies = [
  "pdf-semantics",
  "thiserror",
  "unicode-bidi",
+ "unicode-normalization",
  "unicode-segmentation",
 ]
 
