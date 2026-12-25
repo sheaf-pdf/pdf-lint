@@ -1378,6 +1378,8 @@ fn glyph_room(font: &Font, code: u32, space: bool, said: bool) -> Rect {
     match boxed {
         Some(b) => Rect::new(b.x0, b.y0, b.x1, b.y1),
         None if space || font.kind() == FontKind::Type3 => Rect::default(),
+        // A tab in a font drawn without a program, say, which has no glyph of it.
+        None if font.draws_none(code) => Rect::default(),
         // Nor is there one of a code whose CMap says no glyph and whose text isn't said.
         None if font.cid(code) == Some(0) && !said => Rect::default(),
         None => {

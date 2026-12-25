@@ -2822,6 +2822,25 @@ fn text_page_reads_a_glyph_of_no_known_outline() {
     assert_eq!(page.text(), "A");
 }
 
+/// A tab shown alone in a font that has no glyph of it and embeds no program is no text,
+/// as PDFium (chromium/8152) reads the page, so it neither ends a line nor parts two
+/// words; one among other glyphs stays.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_leaves_out_a_tab_shown_alone_in_a_font_without_one() {
+    for (content, expected) in [
+        (
+            "BT /F1 10 Tf 50 700 Td (one ) Tj 1 0 0 1 80 706 Tm 2000 Tz (\\t) Tj \
+             1 0 0 1 100 700 Tm 100 Tz (two) Tj ET",
+            "one two",
+        ),
+        ("BT /F1 10 Tf 50 700 Td <1F> Tj 20 0 Td (box) Tj ET", "box"),
+        ("BT /F1 10 Tf 50 700 Td (a\\tb) Tj ET", "a\tb"),
+    ] {
+        assert_eq!(text_shown(content).text(), expected, "{content}");
+    }
+}
+
 /// Content that doesn't lex to its end is read as far as it lexes, as PDFium
 /// (chromium/8152) reads it, and told: a string, a hex string, an array and an
 /// inline image left open each end the content, the text before them the page's. A

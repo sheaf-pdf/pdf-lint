@@ -495,6 +495,38 @@ fn a_font_s_space_is_the_code_pdfium_measures() {
     assert_eq!(font_of(&pdf, font).space_code(), Some(3));
 }
 
+/// A code nothing names draws no glyph in a simple font that embeds no program: a tab,
+/// but not one a `/Differences` names, nor any of a font that embeds one, a Type 0 font
+/// or a Type 3 font, whose glyphs those say.
+#[test]
+fn a_code_nothing_names_draws_none_without_a_program() {
+    let mut pdf = Pdf::default();
+    let simple = |subtype: &str, encoding: Object| {
+        dict! {
+            "Subtype" => Object::name(subtype),
+            "BaseFont" => Object::name("Arial"),
+            "Encoding" => encoding,
+        }
+    };
+    for subtype in ["Type1", "TrueType"] {
+        let font = font_of(&pdf, simple(subtype, Object::name("WinAnsiEncoding")));
+        assert!(font.draws_none(0x09) && font.draws_none(0x1F));
+        assert!(!font.draws_none(0x20) && !font.draws_none(0x41) && !font.draws_none(0x109));
+    }
+    let differing = dict! { "Differences" => vec![Object::from(9), Object::name("bullet")] };
+    let font = font_of(&pdf, simple("Type1", Object::from(differing)));
+    assert!(!font.draws_none(0x09) && font.draws_none(0x0A));
+
+    let program = pdf.add_object(Stream::new(dict! {}, crate::fixture::truetype_program()));
+    let descriptor = pdf.add_object(Object::from(dict! { "FontFile2" => program }));
+    let mut embedding = simple("TrueType", Object::name("WinAnsiEncoding"));
+    embedding.set("FontDescriptor", descriptor);
+    assert!(!font_of(&pdf, embedding).draws_none(0x09));
+    let descendant = dict! { "Subtype" => Object::name("CIDFontType2") };
+    let composite = type0(&mut pdf, Object::name("Identity-H"), descendant);
+    assert!(!font_of(&pdf, composite).draws_none(0x09));
+}
+
 /// Code 0xAD draws a hyphen where its text is WinAnsiEncoding's by its name, and is the
 /// soft hyphen it means; where a `/ToUnicode` or a `/Differences` says it, or another
 /// encoding has it, it's what they say.

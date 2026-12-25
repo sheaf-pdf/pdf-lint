@@ -450,6 +450,8 @@ pub struct Font {
     /// The codes whose widths are guessed where its others' aren't
     /// ([`Font::width_guessed`]), a bit each.
     guessed: [u64; 4],
+    /// The codes that draw no glyph for want of a name ([`Font::draws_none`]), a bit each.
+    unnamed: [u64; 4],
     /// The most any of its metrics is from 0, in glyph units: widths, vertical
     /// advances and origins, ascent and descent; infinite where one isn't finite
     /// ([`Font::extent`]).
@@ -954,6 +956,17 @@ impl Font {
     #[must_use]
     pub const fn width_guessed(&self, code: u32) -> bool {
         code < 256 && self.guessed[code as usize / 64] >> (code % 64) & 1 == 1
+    }
+
+    /// Whether `code` draws no glyph, by its encoding alone: in a Type 1 or TrueType font
+    /// that embeds no program, or one that doesn't read ([`FontProgram::Malformed`]), a
+    /// code neither its `/Differences` nor its base encoding names, as none below 32 is in
+    /// the encodings PDF defines. PDFium (chromium/8152) gives it the space's box, which
+    /// is empty. False for any other font, whose glyphs
+    /// its program, CMap or CharProcs say.
+    #[must_use]
+    pub const fn draws_none(&self, code: u32) -> bool {
+        code < 256 && self.unnamed[code as usize / 64] >> (code % 64) & 1 == 1
     }
 
     /// Whether a code of `s`, a string shown in it, has its width guessed
@@ -2005,6 +2018,10 @@ where
             (Some(afm), false) => bits(afm.iter().map(|(_, bbox)| bbox.is_none())),
             _ => [0; 4],
         },
+        unnamed: match embedded {
+            true => [0; 4],
+            false => bits((0..=255).map(|code| encoded.unnamed(code))),
+        },
         boxes: afm
             .filter(|_| !embedded)
             .map(|afm| Box::new(afm.map(|(_, bbox)| bbox))),
@@ -2112,6 +2129,7 @@ where
         cid_ordering: Some(Box::from(&b"GB1"[..])),
         type3: None,
         guessed: [0; 4],
+        unnamed: [0; 4],
         extent: 0.0,
         cost: 0,
         work: 0,
@@ -2323,6 +2341,7 @@ where
         cid_ordering: None,
         type3,
         guessed: [0; 4],
+        unnamed: [0; 4],
         extent: 0.0,
         cost: 0,
         work: 0,
@@ -2595,6 +2614,7 @@ where
         cid_ordering,
         type3: None,
         guessed: [0; 4],
+        unnamed: [0; 4],
         extent: 0.0,
         cost: 0,
         work: 0,
@@ -3048,6 +3068,15 @@ impl<'a> Encoded<'a> {
             Some(name) => Some(name),
             None => Some(self.base?.glyph(code)?.as_bytes()),
         }
+    }
+
+    /// Whether nothing names `code`'s glyph in a font that embeds no program, whose base
+    /// PDFium takes for a table where it has none, as for WinAnsiEncoding. Not said where
+    /// the base is one there's no table of here.
+    fn unnamed(&self, code: u8) -> bool {
+        self.untabled.is_none()
+            && self.differences[code as usize].is_none()
+            && self.base.unwrap_or(Encoding::WinAnsi).glyph(code).is_none()
     }
 
     /// [`Encoded::glyph_name`], where it's text, `own` the base where it has none.
