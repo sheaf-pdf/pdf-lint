@@ -1012,6 +1012,18 @@ impl<S: ByteSource> Reading<S> {
         &self.reader.bounds
     }
 
+    /// How many bytes the streams it has decoded and kept so far come to, of
+    /// its bounds' [`memory`](Bounds::memory): its cross-reference streams
+    /// and the object streams read into. It's for a caller that opens many
+    /// readings of one file ([`Reading::prefix`]), each under bounds of its
+    /// own, and holds what they decode to one budget. A stream's data handed
+    /// out isn't counted.
+    #[must_use]
+    pub fn memory_used(&self) -> usize {
+        let left = self.reader.budget.load(Ordering::Relaxed);
+        self.reader.bounds.memory - left
+    }
+
     /// How many cross-reference entries it reads, at the most: as many as
     /// the file has bytes, or 2²⁰ if that's more, a rule of ours from the
     /// file's length (a limit of kind 4, [`pdf_objects::limits`]). Objects
