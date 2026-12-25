@@ -14,8 +14,9 @@
 //!    one was found; and one held by no field certifies.
 //! 3. Given the revision it's in, a signature with a range and a value is
 //!    found there, but for the usage rights', which is apart from them; one
-//!    that permits nothing for want of proof permits none of it; and a lock
-//!    answers for a name as each it lists would.
+//!    that permits nothing for want of proof permits none of it, and any
+//!    change breaks it; and a lock answers for a name as each it lists would,
+//!    a change of a field it locks never within what's permitted.
 //! 4. What each field asks of a signature is the same whatever the sink, in
 //!    the memory charged for it, and is of signature fields alone.
 //! 5. A signature's shape is what its range's numbers say, added up apart:
@@ -44,8 +45,9 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value, dict};
 
 use crate::ber::Header;
 use crate::{
-    Access, Covered, End, Error, Fault, FileError, Gap, Integrity, Layout, Lock, Origin, Permits,
-    RevisionEnd, SeedValue, Shape, Signature, Signatures, SignedFile, Unplaced, Unproven,
+    Access, Change, Changes, Covered, End, Error, Fault, FileError, Gap, Impact, Integrity, Layout,
+    Lock, Origin, Permits, RevisionEnd, SeedValue, Shape, Signature, Signatures, SignedFile,
+    Unplaced, Unproven, Written, sig_impact,
 };
 
 /// What each call of the body may spend.
@@ -350,6 +352,8 @@ fn permits<'o, R: Resolve<'o> + Copy>(
         if read.why_nothing.is_some() {
             assert_eq!(read.access, Some(Access::Nothing));
             assert!(read.locks.contains(&Lock::All));
+            let validation = changed(Changes::VALIDATION, &[]);
+            assert_eq!(sig_impact(&read, &validation), Impact::Breaks);
         }
         locks(&read);
         assert!(format!("{read:?}").len() < 1 << 12 || read.locks.len() > 20);
@@ -538,6 +542,14 @@ fn asked<'o, R: Resolve<'o> + Copy>(objects: R, field: &Field<'o>, rules: Rules)
     }
 }
 
+fn changed<'a>(what: Changes, fields: &'a [&'a str]) -> Change<'a> {
+    Change {
+        how: Written::Appended,
+        what,
+        fields,
+    }
+}
+
 /// That each lock answers for the names it lists, the nodes about them, and
 /// one it doesn't, as going through its names one by one would.
 fn locks(permits: &Permits) {
@@ -569,6 +581,9 @@ fn locks(permits: &Permits) {
                 lock.locks(name),
                 if include { held || under } else { !held }
             );
+            let filled = sig_impact(permits, &changed(Changes::FILL, &[name]));
+            let is_within = matches!(filled, Impact::Allowed | Impact::Noted);
+            assert!(!is_within || !permits.locks(name));
         }
     }
 }

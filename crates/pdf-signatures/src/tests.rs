@@ -16,6 +16,7 @@ use sha2::Digest as _;
 use crate::{Error, Fault, Signature, SignatureKind, Signatures, SubFilter};
 
 mod file;
+mod impact;
 pub(crate) mod integrity;
 mod openssl;
 mod permits;

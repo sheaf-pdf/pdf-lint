@@ -38,6 +38,11 @@
 //!   can't be told, and why ([`Integrity`], [`Unchecked`]). Bytes that match
 //!   are as whoever wrote that digest had them: not that the signer's key
 //!   signed it, not who that is, and not that the range covers the file.
+//! - **What a change made after it would do to a signature** ([`sig_impact`]):
+//!   nothing, or what a viewer would tell or flag, or break it ([`Impact`]), by
+//!   what it permits; and whether usage rights allow it
+//!   ([`UsageRights::allow`]). It answers for a change the caller describes,
+//!   and keeps no one from making it.
 //! - What a signature field asks of a signature made in it, whether it's
 //!   signed or not: its seed values ([`SeedValue`]) and its `/Lock`
 //!   ([`Lock::read`]). Nothing here holds a signer to them.
@@ -115,6 +120,7 @@ mod file;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+mod impact;
 mod integrity;
 mod lock;
 mod permits;
@@ -132,6 +138,7 @@ mod value;
 pub use error::Error;
 pub use fault::Fault;
 pub use file::{FileError, Layout, RevisionEnd, SignedFile};
+pub use impact::{Change, Changes, Impact, ImpactGiven, Written, sig_impact};
 pub use integrity::{Checked, Digest, Integrity, Unchecked};
 pub use lock::{FieldLock, Lock, Names};
 pub use permits::{Access, Permits, Unproven};
