@@ -394,13 +394,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Seeds<'_, '_, 'o, R, S> {
                 .found(item, owner, key, |objects, rules, sink| {
                     access::name_of_with(objects, item, owner, rules, sink)
                 })?;
-            Ok(match name {
-                Found::Read(name) => {
-                    seeds.reader.budget.charge_memory(name.len())?;
-                    Found::Read(Name::new(name))
-                }
-                Found::Absent => Found::Absent,
-                Found::Unread => Found::Unread,
+            name.try_map(|name| {
+                seeds.reader.budget.charge_memory(name.len())?;
+                Ok(Name::new(name))
             })
         })
     }
@@ -418,15 +414,12 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Seeds<'_, '_, 'o, R, S> {
         owner: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Found<Vec<u8>>, Error> {
-        Ok(match self.reader.string_of(item, owner, key)? {
-            Found::Read(bytes) => {
-                let budget = &mut *self.reader.budget;
-                budget.charge_work(bytes.len() as u64 / WORK_BYTES)?;
-                budget.charge_memory(bytes.len())?;
-                Found::Read(bytes.to_vec())
-            }
-            Found::Absent => Found::Absent,
-            Found::Unread => Found::Unread,
+        let found = self.reader.string_of(item, owner, key)?;
+        found.try_map(|bytes| {
+            let budget = &mut *self.reader.budget;
+            budget.charge_work(bytes.len() as u64 / WORK_BYTES)?;
+            budget.charge_memory(bytes.len())?;
+            Ok(bytes.to_vec())
         })
     }
 
@@ -534,22 +527,20 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Seeds<'_, '_, 'o, R, S> {
             }),
         };
         let subject_names = self.list("SubjectDN", |seeds, item, owner| {
-            let (dict, at) = match seeds.reader.dict_of(item, owner, "SubjectDN")? {
-                Found::Read(at) => at,
-                Found::Absent => return Ok(Found::Absent),
-                Found::Unread => return Ok(Found::Unread),
-            };
-            seeds.reader.open(dict)?;
-            let mut attributes = Vec::new();
-            for (key, value) in dict.iter() {
-                let found = seeds.reader.text_of(value, at, "SubjectDN")?;
-                if let Some(value) = seeds.some(found) {
-                    let kept = size_of::<(Name, String)>() + key.len();
-                    seeds.reader.budget.charge_memory(kept)?;
-                    attributes.push((Name::new(key), value));
+            let found = seeds.reader.dict_of(item, owner, "SubjectDN")?;
+            found.try_map(|(dict, at)| {
+                seeds.reader.open(dict)?;
+                let mut attributes = Vec::new();
+                for (key, value) in dict.iter() {
+                    let found = seeds.reader.text_of(value, at, "SubjectDN")?;
+                    if let Some(value) = seeds.some(found) {
+                        let kept = size_of::<(Name, String)>() + key.len();
+                        seeds.reader.budget.charge_memory(kept)?;
+                        attributes.push((Name::new(key), value));
+                    }
                 }
-            }
-            Ok(Found::Read(attributes))
+                Ok(attributes)
+            })
         })?;
         Ok(CertSeed {
             required: CertFlags(self.flags()?),

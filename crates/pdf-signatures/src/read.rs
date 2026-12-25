@@ -37,6 +37,18 @@ impl<T> Found<T> {
             Found::Absent | Found::Unread => None,
         }
     }
+
+    /// Its value as `read` has it; what's absent, or doesn't read, stays so.
+    pub(crate) fn try_map<U>(
+        self,
+        read: impl FnOnce(T) -> Result<U, Error>,
+    ) -> Result<Found<U>, Error> {
+        Ok(match self {
+            Found::Read(value) => Found::Read(read(value)?),
+            Found::Absent => Found::Absent,
+            Found::Unread => Found::Unread,
+        })
+    }
 }
 
 /// `access`' faults told to `sink` as this crate's, one of the wrong type as
@@ -182,13 +194,9 @@ impl<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'s, R, S> {
         let found = self.found(raw, within, key, |objects, rules, sink| {
             access::array_of_with(objects, raw, within, rules, sink)
         })?;
-        if let Found::Read((items, owner, _)) = found {
+        found.try_map(|(items, owner, _)| {
             self.budget.charge_work(items.len() as u64)?;
-            return Ok(Found::Read((items, owner)));
-        }
-        Ok(match found {
-            Found::Absent => Found::Absent,
-            _ => Found::Unread,
+            Ok((items, owner))
         })
     }
 
@@ -246,15 +254,11 @@ impl<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'s, R, S> {
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Found<String>, Error> {
-        Ok(match self.string_of(value, within, key)? {
-            Found::Read(bytes) => {
-                self.budget.charge_work(bytes.len() as u64 / WORK_BYTES)?;
-                let text = text::decode_str(bytes, self.text);
-                self.budget.charge_memory(text.len())?;
-                Found::Read(text)
-            }
-            Found::Absent => Found::Absent,
-            Found::Unread => Found::Unread,
+        self.string_of(value, within, key)?.try_map(|bytes| {
+            self.budget.charge_work(bytes.len() as u64 / WORK_BYTES)?;
+            let text = text::decode_str(bytes, self.text);
+            self.budget.charge_memory(text.len())?;
+            Ok(text)
         })
     }
 
