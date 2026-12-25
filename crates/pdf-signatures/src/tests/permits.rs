@@ -59,8 +59,8 @@ fn of_field(references: Vec<Object>, more: Dict, rules: Rules) -> (Permits, Vec<
 }
 
 /// A certification permits what its DocMDP reference's `/P` says, 2 where it
-/// says nothing, and nothing where that's no number the standard has. Of more
-/// than one, the least.
+/// says nothing, and nothing, for want of proof, where that's no number the
+/// standard has. Of more than one, the least.
 #[test]
 fn a_certifications_p_and_its_default() {
     let bad = Some(Fault::BadValue { key: "P" });
@@ -69,6 +69,7 @@ fn a_certifications_p_and_its_default() {
         (Some(Object::from(1)), Access::Nothing, None),
         (Some(Object::from(2)), Access::Fill, None),
         (Some(Object::from(3)), Access::Annotate, None),
+        (Some(Object::from(2.0)), Access::Fill, None),
         (None, Access::Fill, None),
         (Some(Object::from(0)), Access::Nothing, bad.clone()),
         (Some(Object::from(7)), Access::Nothing, bad),
@@ -83,9 +84,17 @@ fn a_certifications_p_and_its_default() {
             let certified = vec![reference_dict("DocMDP", params)];
             let (permits, told) = of_field(certified, dict! {}, rules);
             assert_eq!(permits.access, Some(*access), "{p:?}, {rules:?}");
-            assert!(permits.certifies);
-            assert_eq!((permits.locks.len(), permits.why_nothing), (0, None));
-            assert_eq!(told.first(), fault.as_ref(), "{p:?}, {rules:?}");
+            assert_eq!(permits.certifies, Some(true));
+            let (why, locks) = match fault {
+                Some(_) => (Some(Unproven::Terms), &[Lock::All][..]),
+                None => (None, &[][..]),
+            };
+            assert_eq!((permits.why_nothing, &permits.locks[..]), (why, locks));
+            // PDFium's getter reads a real, and what it reads is told.
+            let real = p.as_ref().is_some_and(|p| p.as_integer().is_none());
+            if !(real && fault.is_none() && rules == Rules::Pdfium) {
+                assert_eq!(told.first(), fault.as_ref(), "{p:?}, {rules:?}");
+            }
         }
         let two = [3, 1].map(|p| reference_dict("DocMDP", dict! { "P" => p }));
         let (permits, _) = of_field(two.to_vec(), dict! {}, rules);
@@ -105,7 +114,8 @@ fn an_approval_signature_says_nothing_of_what_it_permits() {
         for references in [vec![], vec![reference_dict("Identity", dict! {})]] {
             let (permits, told) = of_field(references, dict! {}, rules);
             assert_eq!((permits.access, permits.why_nothing), (None, None));
-            assert!(permits.locks.is_empty() && !permits.certifies);
+            assert!(permits.locks.is_empty());
+            assert_eq!(permits.certifies, Some(false));
             assert!(!permits.locks("a"));
             assert_eq!(told, []);
         }
@@ -128,22 +138,29 @@ fn field_mdp_and_a_fields_lock_both_hold() {
         ];
         assert_eq!(permits.locks, expected);
         assert_eq!(permits.access, Some(Access::Nothing));
-        assert!(!permits.certifies);
+        assert_eq!(permits.certifies, Some(false));
         assert!(permits.locks("a") && permits.locks("b"));
 
         // A looser `/P` raises nothing.
         let certified = vec![reference_dict("DocMDP", dict! { "P" => 2 })];
         for (p, access) in [
-            (1, Access::Nothing),
-            (2, Access::Fill),
-            (3, Access::Fill),
-            (9, Access::Nothing),
+            (Object::from(1), Access::Nothing),
+            (2.into(), Access::Fill),
+            (2.0.into(), Access::Fill),
+            (3.into(), Access::Fill),
         ] {
             let lock = dict! { "Action" => Object::name("All"), "P" => p };
             let (permits, _) = of_field(certified.clone(), dict! { "Lock" => lock }, rules);
             assert_eq!(permits.access, Some(access));
             assert_eq!(permits.locks, [Lock::All]);
             assert_eq!(permits.why_nothing, None);
+        }
+        // One that's no number the standard has isn't known, whatever it is.
+        for p in [Object::from(9), 2.5.into(), Object::name("P")] {
+            let lock = dict! { "Action" => Object::name("All"), "P" => p };
+            let (permits, _) = of_field(certified.clone(), dict! { "Lock" => lock }, rules);
+            assert_eq!(permits.access, Some(Access::Nothing));
+            assert_eq!(permits.why_nothing, Some(Unproven::Terms));
         }
 
         // What locks every field: `/All`, an action that's none of them, and
@@ -228,6 +245,13 @@ fn terms_that_do_not_read_permit_nothing() {
             store.unread.insert(3, Why::Damaged);
             let (permits, _) = permits(&store, &catalog(&[1], 3), rules);
             nothing(&permits, Unproven::Terms, what);
+            // A reference that doesn't read may be one that certifies.
+            let certifies = match *what {
+                "parameters that are no dictionary" => Some(true),
+                _ if what.contains("reference") => None,
+                _ => Some(false),
+            };
+            assert_eq!(permits.certifies, certifies, "{what}");
         }
 
         // A certification that doesn't say what it permits.
@@ -235,7 +259,7 @@ fn terms_that_do_not_read_permit_nothing() {
         let perms = dict! { "Perms" => dict! { "DocMDP" => reference(2) } };
         let (certified, _) = permits(&store, &perms, rules);
         nothing(&certified, Unproven::Terms, "a certification of no DocMDP");
-        assert!(certified.certifies);
+        assert_eq!(certified.certifies, Some(true));
 
         // One that doesn't read, and one with nothing to be found by.
         for (value, why) in [
@@ -254,6 +278,117 @@ fn terms_that_do_not_read_permit_nothing() {
             let (permits, _) = permits(&store, &catalog(&[1], 3), rules);
             nothing(&permits, why, "nothing to be found by");
             assert_eq!(permits, Permits::nothing(why));
+        }
+    }
+}
+
+/// An entry that says what's permitted, there twice: another reader may take
+/// the other, so whichever is last, and whatever both say, it permits nothing,
+/// and it's told.
+#[test]
+fn terms_written_twice_permit_nothing() {
+    let twice = |dict: &Dict, key: &str, other: Object| {
+        let mut both = dict.clone();
+        both.push(key, other);
+        both
+    };
+    let list = |action: &str| dict! { "Action" => Object::name(action), "Fields" => names(&["a"]) };
+    let params = |params: Dict| reference_dict("DocMDP", params);
+    let field_mdp = |lock: Dict| vec![reference_dict("FieldMDP", lock)];
+    let bare = |references: Vec<Object>| (sig(references), dict! {});
+    let locked = |lock: Dict| (sig(vec![]), dict! { "Lock" => lock });
+    let whole = params(dict! { "P" => 3 });
+    let whole = whole.as_dict().unwrap();
+    let certifies = sig(vec![params(dict! { "P" => 3 })]);
+    let mut lock = list("Include");
+    lock.set("P", 3);
+
+    let cases: [(&str, (Dict, Dict)); 11] = [
+        (
+            "P",
+            bare(vec![params(twice(&dict! { "P" => 1 }, "P", 3.into()))]),
+        ),
+        (
+            "P",
+            bare(vec![params(twice(&dict! { "P" => 3 }, "P", 1.into()))]),
+        ),
+        (
+            "TransformParams",
+            bare(vec![
+                twice(whole, "TransformParams", dict! { "P" => 3 }.into()).into(),
+            ]),
+        ),
+        (
+            "TransformMethod",
+            bare(vec![
+                twice(whole, "TransformMethod", Object::name("Identity")).into(),
+            ]),
+        ),
+        (
+            "Reference",
+            (twice(&certifies, "Reference", vec![].into()), dict! {}),
+        ),
+        (
+            "Action",
+            bare(field_mdp(twice(
+                &list("All"),
+                "Action",
+                Object::name("Include"),
+            ))),
+        ),
+        (
+            "Fields",
+            bare(field_mdp(twice(
+                &list("Include"),
+                "Fields",
+                names(&["b"]).into(),
+            ))),
+        ),
+        (
+            "Action",
+            locked(twice(&lock, "Action", Object::name("Exclude"))),
+        ),
+        (
+            "Fields",
+            locked(twice(&lock, "Fields", names(&["b"]).into())),
+        ),
+        ("P", locked(twice(&lock, "P", 3.into()))),
+        ("Lock", (sig(vec![]), dict! { "Lock" => lock.clone() })),
+    ];
+    for rules in RULES {
+        for (key, (sig, more)) in &cases {
+            let mut own = field("a", dict! { "V" => reference(2) });
+            let dict = own.as_dict_mut().unwrap();
+            if let Some(lock) = more.get("Lock") {
+                dict.set("Lock", lock.clone());
+            }
+            if *key == "Lock" {
+                dict.push("Lock", lock.clone());
+            }
+            let store = Store::new([(1, own), (2, sig.clone().into())]);
+            let root = catalog(&[1], 3);
+            let (permits, told) = permits(&store, &root, rules);
+            assert_eq!(permits.access, Some(Access::Nothing), "{key}, {rules:?}");
+            assert!(permits.locks.contains(&Lock::All), "{key}, {rules:?}");
+            assert_eq!(permits.why_nothing, Some(Unproven::Terms), "{key}");
+            let is_told = told
+                .iter()
+                .any(|fault| matches!(fault, Fault::Twice { key: twice } if twice == key));
+            assert!(is_told, "{key}: {told:?}");
+
+            // And so what signing the field would lock.
+            let form = Form::read(&store, &root, rules, &mut Budget::default());
+            let form = form.unwrap().unwrap();
+            let budget = &mut Budget::default();
+            let asked = Lock::read(&store, &form.fields()[0], rules, budget, &mut ());
+            if let Some(asked) = asked.unwrap() {
+                assert_eq!(
+                    (asked.lock, asked.access),
+                    (Lock::All, Some(Access::Nothing))
+                );
+            } else {
+                assert!(more.is_empty(), "{key}");
+            }
         }
     }
 }
@@ -317,7 +452,7 @@ fn what_was_signed_is_permitted_whatever_an_update_writes() {
     let expected = as_signed(&signed, end).0;
     assert_eq!(expected.access, Some(Access::Nothing));
     assert_eq!(expected.locks, [Lock::Include(listed_names(&["total"]))]);
-    assert!(expected.certifies);
+    assert_eq!(expected.certifies, Some(true));
     assert_eq!(expected.why_nothing, None);
 
     // The signature's dictionary as it stands, its reference loosened.
@@ -555,8 +690,18 @@ fn usage_rights_grant_what_they_name() {
         let fill = || dict! { "Form" => array(&["FillIn"]) };
         let mut later = fill();
         later.set("V", Object::name("3.0"));
+        // Any of the entries, there twice.
+        let twice = |key: &str, one: Object, other: Object| {
+            let mut params = fill();
+            params.set(key, one);
+            params.push(key, other);
+            vec![reference_dict("UR3", params)]
+        };
         for references in [
             vec![reference_dict("UR3", later)],
+            twice("Form", array(&["FillIn"]).into(), array(&["Add"]).into()),
+            twice("V", Object::name("3.0"), Object::name("2.2")),
+            twice("EF", array(&[]).into(), array(&["Create"]).into()),
             vec![reference_dict("UR3", fill()), 7.into()],
             vec![reference_dict("DocMDP", dict! {})],
             vec![],
@@ -680,11 +825,12 @@ fn what_pdfium_never_reads_is_read_as_the_standard_has_it() {
         let mut root = catalog(&[1], 3);
         root.set("Perms", dict! { "DocMDP" => reference(6) });
         let (first, _) = permits(&store, &root, rules);
-        assert!(first.certifies);
-        // Its `/P` is no integer; its names are read, and FieldMDP's aren't
-        // there.
+        assert_eq!(first.certifies, Some(true));
+        // Its `/P` is no number the standard has; its names are read, and
+        // FieldMDP's aren't there.
         assert_eq!(first.access, Some(Access::Nothing));
-        let expected = [Lock::All, Lock::All, Lock::Include(listed_names(&["a"]))];
+        let included = Lock::Include(listed_names(&["a"]));
+        let expected = [Lock::All, Lock::All, included, Lock::All];
         assert_eq!(first.locks, expected);
 
         let (second, _) = permits(&store, &catalog(&[7], 3), rules);

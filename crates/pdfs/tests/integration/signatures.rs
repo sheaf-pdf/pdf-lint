@@ -297,8 +297,8 @@ fn a_signature_is_checked_against_the_revision_it_signed() {
     };
     let file_ = Some(Covered::File);
     let revision = |n| Some(Covered::Revision(n));
-    let certified = (Some(Access::Fill), true, None);
-    let approved = (None, false, None);
+    let certified = (Some(Access::Fill), Some(true), None);
+    let approved = (None, Some(false), None);
     for (name, file, wanted) in [
         ("signed", first.clone(), vec![(file_, true, certified)]),
         (

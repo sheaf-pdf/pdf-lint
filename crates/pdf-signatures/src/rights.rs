@@ -201,9 +201,9 @@ impl<'o> Signature<'o> {
     /// It grants none, and says why ([`UsageRights::why_none`]), where it
     /// doesn't read, where that revision doesn't have it, where a reference
     /// or its parameters don't read, and where their version isn't 2.2, the
-    /// one the standard has. A name that's no right is told, and grants
-    /// nothing. Of more references than one it grants what each of them
-    /// does.
+    /// one the standard has, or one of their entries is there twice. A name
+    /// that's no right is told, and grants nothing. Of more references than
+    /// one it grants only what every one of them does.
     ///
     /// # Errors
     ///
@@ -253,15 +253,17 @@ impl<'o> Signature<'o> {
 
 impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// The rights a UR transform's parameters name; none for another version
-    /// of them.
+    /// of them, and where one of their entries is there twice.
     fn rights(
         &mut self,
         params: &'o Dict,
         within: Option<ObjectId>,
     ) -> Result<Option<Rights>, Error> {
-        self.open(params)?;
         let keys = ["V", "Document", "Annots", "Form", "Signature", "EF"];
         self.tell_references(params, within, &keys);
+        if self.twice(params, within, &keys)? {
+            return Ok(None);
+        }
         match self.name(params, within, "V")? {
             Found::Absent | Found::Read(b"2.2") => {}
             Found::Unread => return Ok(None),

@@ -40,6 +40,13 @@ pub enum Fault {
         /// The entry's key.
         key: &'static str,
     },
+    /// An entry that says what a signature permits, or what usage rights
+    /// grant, is in its dictionary more than once, which leaves its value
+    /// undefined (ISO 32000-2, 7.3.7): the signature permits nothing.
+    Twice {
+        /// The entry's key.
+        key: &'static str,
+    },
     /// A signature field's `/V`, or an entry of `/Perms`, is there and no
     /// signature dictionary, or one that doesn't read. It's a signature all
     /// the same ([`Signature::dict`](crate::Signature::dict) is none). An
@@ -62,6 +69,9 @@ impl fmt::Display for Fault {
             Self::NamesNothing { key } => write!(f, "/{key} is a reference to no object"),
             Self::NotDirect { key } => {
                 write!(f, "a signature dictionary's /{key} is a reference")
+            }
+            Self::Twice { key } => {
+                write!(f, "a signature's /{key} is there more than once")
             }
             Self::UnreadableSignature => f.write_str("a signature doesn't read"),
             Self::MissingSignatures => {

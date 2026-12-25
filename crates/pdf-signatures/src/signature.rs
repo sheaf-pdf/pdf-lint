@@ -388,13 +388,18 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// Gives `each` every signature reference dictionary of `dict` (ISO
     /// 32000-2, Table 256): its transform method and its transform
     /// parameters. One that doesn't read, or whose method doesn't, is one of
-    /// no method, as is a `/Reference` that isn't an array of them.
+    /// no method, as is a `/Reference` that isn't an array of them; and where
+    /// any of these entries is there twice, one of no method is given beside
+    /// what's read of the last.
     pub(crate) fn references(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         mut each: impl FnMut(&mut Self, Option<&'o [u8]>, Found<DictAt<'o>>) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        if self.twice(dict, within, &["Reference"])? {
+            each(self, None, Found::Unread)?;
+        }
         let (items, owner) = match self.array(dict, within, "Reference")? {
             Found::Absent => return Ok(()),
             Found::Unread => return each(self, None, Found::Unread),
@@ -408,9 +413,12 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
                 each(self, None, Found::Unread)?;
                 continue;
             };
-            self.open(reference)?;
+            const KEYS: [&str; 2] = ["TransformMethod", "TransformParams"];
+            if self.twice(reference, at, &KEYS)? {
+                each(self, None, Found::Unread)?;
+            }
             // `/Data` is one by rule.
-            self.tell_references(reference, at, &["TransformMethod", "TransformParams"]);
+            self.tell_references(reference, at, &KEYS);
             let method = self.name(reference, at, "TransformMethod")?.ok();
             let params = self.dict(reference, at, "TransformParams")?;
             each(self, method, params)?;

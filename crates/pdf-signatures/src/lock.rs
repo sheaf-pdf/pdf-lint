@@ -30,8 +30,8 @@ pub enum Lock {
 impl Lock {
     /// What signing the signature field `field` locks: its own `/Lock`,
     /// whether it's signed or not. None where it has none, and for a field of
-    /// another type. One that's there and doesn't read locks every field and
-    /// permits nothing.
+    /// another type. One that's there and doesn't read, or that's there
+    /// twice, or has an entry twice, locks every field and permits nothing.
     ///
     /// **It's what the revision `objects` is of says.** What a signature that
     /// was made locks is in the revision it signed: see
@@ -57,15 +57,17 @@ impl Lock {
             return Ok(None);
         }
         let mut reader = Reader::new(objects, rules, budget, sink);
-        reader.open(field.dict())?;
+        if reader.twice(field.dict(), field.id(), &["Lock"])? {
+            return Ok(Some(FieldLock::NOTHING));
+        }
         reader.by_iso(
             |reader| match reader.dict(field.dict(), field.id(), "Lock")? {
                 Found::Absent => Ok(None),
-                Found::Unread => Ok(Some(FieldLock {
-                    lock: Self::All,
-                    access: Some(Access::Nothing),
-                })),
-                Found::Read((dict, at)) => reader.field_lock(dict, at).map(Some),
+                Found::Unread => Ok(Some(FieldLock::NOTHING)),
+                Found::Read((dict, at)) => {
+                    let (lock, _) = reader.field_lock(dict, at)?;
+                    Ok(Some(lock))
+                }
             },
         )
     }
@@ -180,8 +182,17 @@ pub struct FieldLock {
     /// The fields it locks.
     pub lock: Lock,
     /// What may be done to the document after it (`/P`, PDF 2.0); none where
-    /// it doesn't say.
+    /// it doesn't say, and nothing where that doesn't read.
     pub access: Option<Access>,
+}
+
+impl FieldLock {
+    /// Every field locked and nothing permitted: what one that doesn't read
+    /// does.
+    const NOTHING: Self = Self {
+        lock: Lock::All,
+        access: Some(Access::Nothing),
+    };
 }
 
 impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
@@ -240,15 +251,22 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         })
     }
 
-    /// A signature field's `/Lock`, `dict`.
+    /// A signature field's `/Lock`, `dict`, and whether what it permits reads:
+    /// its `/P` where there's one, and each entry there once.
     pub(crate) fn field_lock(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
-    ) -> Result<FieldLock, Error> {
-        Ok(FieldLock {
-            lock: self.lock(dict, within)?,
-            access: self.access(dict, within)?,
-        })
+    ) -> Result<(FieldLock, bool), Error> {
+        if self.twice(dict, within, &["Action", "Fields", "P"])? {
+            return Ok((FieldLock::NOTHING, false));
+        }
+        let lock = self.lock(dict, within)?;
+        let (access, reads) = match self.access(dict, within)? {
+            Found::Read(access) => (Some(access), true),
+            Found::Absent => (None, true),
+            Found::Unread => (Some(Access::Nothing), false),
+        };
+        Ok((FieldLock { lock, access }, reads))
     }
 }

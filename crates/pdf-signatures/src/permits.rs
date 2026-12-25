@@ -26,23 +26,26 @@ pub struct Permits {
     /// The fields it locks: its FieldMDP references' and its fields'
     /// `/Lock`s, each of them holding.
     pub locks: Vec<Lock>,
-    /// Whether it certified the revision it signed.
-    pub certifies: bool,
+    /// Whether it certified the revision it signed; none where that isn't
+    /// known ([`why_nothing`](Self::why_nothing)), so that a certification
+    /// whose revision can't be had isn't taken for an approval.
+    pub certifies: Option<bool>,
     /// Why it permits nothing, where that's for want of proof and not what it
     /// says: `access` is then [`Access::Nothing`] and `locks` hold
-    /// [`Lock::All`].
+    /// [`Lock::All`]. A signer's own `/P` of 1 is no want of proof, and one
+    /// that doesn't read, or is no number the standard has, is.
     pub why_nothing: Option<Unproven>,
 }
 
 impl Permits {
     /// What a signature permits where what it says can't be known: nothing,
-    /// for `why`.
+    /// for `why`, and whether it certifies isn't known either.
     #[must_use]
     pub fn nothing(why: Unproven) -> Self {
         Self {
             access: Some(Access::Nothing),
             locks: vec![Lock::All],
-            certifies: false,
+            certifies: None,
             why_nothing: Some(why),
         }
     }
@@ -64,6 +67,13 @@ impl Permits {
         self.hold_to(Access::Nothing);
         self.locks.push(Lock::All);
         self.why_nothing = Some(Unproven::Terms);
+    }
+
+    /// Holds it to nothing, for a reference that doesn't read, which may be
+    /// one that certifies.
+    fn reference_unread(&mut self) {
+        self.unread();
+        self.certifies = self.certifies.filter(|&certifies| certifies);
     }
 }
 
@@ -101,7 +111,7 @@ pub enum Unproven {
     #[error("the revision given doesn't have the signature")]
     NotInRevision,
     /// The revision it signed has it, and what it permits there doesn't read,
-    /// or isn't said where a certification is to say it.
+    /// is there twice, or isn't said where a certification is to say it.
     #[error("what the signature permits doesn't read")]
     Terms,
 }
@@ -127,10 +137,12 @@ impl<'o> Signature<'o> {
     ///
     /// It permits nothing, and says why ([`Permits::why_nothing`]), where it
     /// doesn't read, where that revision doesn't have it, and where what it
-    /// says there doesn't read. Where the revision itself can't be had, the
-    /// caller's answer is [`Permits::nothing`]. A usage rights signature isn't
-    /// looked for among that revision's usage rights, so asked of one this
-    /// permits nothing: [`rights_in`](Self::rights_in) says what it grants.
+    /// says there doesn't read or is there twice, as another reader may take
+    /// the other value (ISO 32000-2, 7.3.7). Where the revision itself can't
+    /// be had, the caller's answer is [`Permits::nothing`]. A usage rights
+    /// signature isn't looked for among that revision's usage rights, so
+    /// asked of one this permits nothing: [`rights_in`](Self::rights_in) says
+    /// what it grants.
     ///
     /// **It doesn't check that `signed` is that revision,** nor that the
     /// signed bytes match: that's the caller's to have asked first. Given the
@@ -180,16 +192,18 @@ impl<'o> Signature<'o> {
         let mut permits = Permits {
             access: None,
             locks: Vec::new(),
-            certifies: false,
+            certifies: Some(false),
             why_nothing: None,
         };
         // A dictionary, a field or a lock that several of them have is read
         // once as what it is: it says the same each time.
         let mut seen: Seen = HashSet::new();
         for (there, read) in found {
-            permits.certifies |= there.certifies;
-            if there.certifies && !read.doc_mdp {
-                permits.unread();
+            if there.certifies {
+                permits.certifies = Some(true);
+                if !read.doc_mdp {
+                    permits.unread();
+                }
             }
             if reader.first(&mut seen, "V", read.dict)? {
                 reader.terms(read, &mut permits)?;
@@ -198,16 +212,22 @@ impl<'o> Signature<'o> {
                 if !reader.first(&mut seen, "Fields", field)? {
                     continue;
                 }
-                reader.open(field)?;
+                if reader.twice(field, within, &["Lock"])? {
+                    permits.unread();
+                }
                 match reader.by_iso(|reader| reader.dict(field, within, "Lock"))? {
                     Found::Absent => {}
                     Found::Unread => permits.unread(),
                     Found::Read((lock, at)) => {
                         if reader.first(&mut seen, "Lock", lock)? {
-                            let read = reader.by_iso(|reader| reader.field_lock(lock, at))?;
-                            permits.locks.push(read.lock);
-                            if let Some(access) = read.access {
+                            let (lock, reads) =
+                                reader.by_iso(|reader| reader.field_lock(lock, at))?;
+                            permits.locks.push(lock.lock);
+                            if let Some(access) = lock.access {
                                 permits.hold_to(access);
+                            }
+                            if !reads {
+                                permits.unread();
                             }
                         }
                     }
@@ -282,16 +302,25 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     fn terms(&mut self, read: SigDict<'o>, permits: &mut Permits) -> Result<(), Error> {
         self.references(read.dict, read.within, |reader, method, params| {
             match (method, params) {
-                (None, _) | (Some(b"DocMDP"), Found::Unread) => permits.unread(),
+                (None, _) => permits.reference_unread(),
+                (Some(b"DocMDP"), Found::Unread) => permits.unread(),
                 (Some(b"DocMDP"), Found::Absent) => permits.hold_to(Access::Fill),
                 (Some(b"DocMDP"), Found::Read((params, at))) => {
-                    reader.open(params)?;
                     reader.tell_references(params, at, &["P", "V"]);
-                    let access = reader.access(params, at)?;
-                    permits.hold_to(access.unwrap_or(Access::Fill));
+                    if reader.twice(params, at, &["P"])? {
+                        permits.unread();
+                    }
+                    match reader.access(params, at)? {
+                        Found::Read(access) => permits.hold_to(access),
+                        Found::Absent => permits.hold_to(Access::Fill),
+                        Found::Unread => permits.unread(),
+                    }
                 }
                 (Some(b"FieldMDP"), Found::Read((params, at))) => {
                     reader.tell_references(params, at, &["Action", "Fields", "V"]);
+                    if reader.twice(params, at, &["Action", "Fields"])? {
+                        permits.unread();
+                    }
                     let lock = reader.by_iso(|reader| reader.lock(params, at))?;
                     permits.locks.push(lock);
                 }
@@ -304,24 +333,29 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         })
     }
 
-    /// `dict`'s `/P`, of 1 to 3: none where it has none, and
-    /// [`Access::Nothing`], told, for one that doesn't read or is another
-    /// number.
+    /// `dict`'s `/P`, of 1 to 3; another number is one that doesn't read, told.
+    /// By ISO's rules it's any number equal to one of them, `2.0` among them,
+    /// as a `/Lock`'s is a number (Table 236) and a certification's was before
+    /// it was an integer (Table 257); by PDFium's, as `GetIntegerFor` reads it.
     pub(crate) fn access(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
-    ) -> Result<Option<Access>, Error> {
-        Ok(match self.integer(dict, within, "P")? {
-            Found::Absent => None,
-            Found::Unread => Some(Access::Nothing),
-            Found::Read(1) => Some(Access::Nothing),
-            Found::Read(2) => Some(Access::Fill),
-            Found::Read(3) => Some(Access::Annotate),
+    ) -> Result<Found<Access>, Error> {
+        let p = match self.rules {
+            Rules::Iso => self.number(dict, within, "P")?,
+            _ => (self.integer(dict, within, "P")?).try_map(|p| Ok(f64::from(p)))?,
+        };
+        Ok(match p {
+            Found::Absent => Found::Absent,
+            Found::Unread => Found::Unread,
+            Found::Read(1.0) => Found::Read(Access::Nothing),
+            Found::Read(2.0) => Found::Read(Access::Fill),
+            Found::Read(3.0) => Found::Read(Access::Annotate),
             Found::Read(_) => {
                 let at = dict.get("P").and_then(|p| p.at());
                 self.say(within, at, Fault::BadValue { key: "P" });
-                Some(Access::Nothing)
+                Found::Unread
             }
         })
     }

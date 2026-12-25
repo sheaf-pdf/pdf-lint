@@ -28,6 +28,7 @@ fn each_message_is_one_line() {
         Fault::BadValue { key: "P" },
         Fault::NamesNothing { key: "V" },
         Fault::NotDirect { key: "Reference" },
+        Fault::Twice { key: "Lock" },
         Fault::UnreadableSignature,
         Fault::MissingSignatures,
     ];

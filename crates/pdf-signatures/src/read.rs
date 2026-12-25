@@ -123,6 +123,31 @@ impl<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'s, R, S> {
         Ok(self.budget.charge_work(1 + dict.len() as u64)?)
     }
 
+    /// Whether `dict` has one of `keys` more than once, each that it has told
+    /// ([`Fault::Twice`]): entries that say what a signature permits, whose
+    /// value another reader may take to be the other.
+    pub(crate) fn twice(
+        &mut self,
+        dict: &Dict,
+        within: Option<ObjectId>,
+        keys: &[&'static str],
+    ) -> Result<bool, Error> {
+        self.open(dict)?;
+        let mut met = vec![false; keys.len()];
+        let mut twice = false;
+        for entry in dict.entries() {
+            let Some(at) = (keys.iter()).position(|key| key.as_bytes() == entry.key()) else {
+                continue;
+            };
+            if std::mem::replace(&mut met[at], true) {
+                twice = true;
+                let fault = Fault::Twice { key: keys[at] };
+                self.say(within, entry.value().at(), fault);
+            }
+        }
+        Ok(twice)
+    }
+
     /// Reads `raw`, `key`'s value or an element of it, by `read`, which gives
     /// none for what's absent and for what doesn't read, telling a fault of
     /// the second alone.
@@ -229,6 +254,21 @@ impl<'s, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'s, R, S> {
         };
         self.found(raw, within, key, |objects, rules, sink| {
             access::integer_of_with(objects, raw, within, rules, sink)
+        })
+    }
+
+    /// `key`'s entry as a number, whole or not (`access::number_of_with`).
+    pub(crate) fn number(
+        &mut self,
+        dict: &'o Dict,
+        within: Option<ObjectId>,
+        key: &'static str,
+    ) -> Result<Found<f64>, Error> {
+        let Some(raw) = dict.get(key) else {
+            return Ok(Found::Absent);
+        };
+        self.found(raw, within, key, |objects, rules, sink| {
+            access::number_of_with(objects, raw, within, rules, sink)
         })
     }
 
