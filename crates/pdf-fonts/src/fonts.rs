@@ -125,6 +125,20 @@ impl Fonts {
         }
     }
 
+    /// How many fonts it keeps: those that are objects, each read whole. For who
+    /// holds one for long and bounds it, by letting it go for a new one: it keeps
+    /// every font its pages draw in, and gives none up.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether it keeps no font yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
     /// The font `font`, a font resource as written, is: read once where it's an
     /// object, kept; read anew where it's a dictionary. None for anything else. What
     /// reading it spends ([`Font::read`]) is charged to `budget` whether it's read now

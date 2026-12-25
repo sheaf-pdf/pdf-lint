@@ -911,10 +911,16 @@ fn reading_a_font_is_charged_to_its_budget() {
     }
     .into();
     let fonts = Fonts::default();
+    assert!(fonts.is_empty());
     let mut budget = bytes(10 * cost);
     fonts.get(&pdf, &by_ref.into(), &mut budget).unwrap();
     fonts.get(&pdf, &by_ref.into(), &mut budget).unwrap();
     assert_eq!(budget.memory_remaining(), 8 * cost);
+    // Kept once, and a font that's a dictionary isn't.
+    fonts
+        .get(&pdf, &Object::from(type3.clone()), &mut bytes(cost))
+        .unwrap();
+    assert_eq!((fonts.len(), fonts.is_empty()), (1, false));
     let mut budget = bytes(cost - 1);
     let again = fonts.get(&pdf, &by_ref.into(), &mut budget);
     assert!(out(again.err()));
