@@ -2,6 +2,7 @@
 //! named as the AcroForm names it, with how it binds, its texts for a person
 //! who can't see it, and its presence.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
@@ -19,7 +20,7 @@ use crate::fault::Fault;
 /// What the namespaces of a template begin with, the version after it.
 const NAMESPACE: &[u8] = b"http://www.xfa.org/schema/xfa-template/";
 
-/// No parent: what's in the template itself.
+/// No step, and so no parent: what's in the template itself; and no field.
 const TOP: u32 = u32::MAX;
 
 /// What an entry of a map costs beside what it holds: its share of the map's
@@ -244,15 +245,64 @@ impl fmt::Debug for XfaField {
     }
 }
 
-/// The fields of a template, and the steps their full names are made of, each
-/// kept once however many fields are under it.
+/// The template's field an AcroForm's field is found to be
+/// ([`Xfa::find`](super::Xfa::find)), by its index in
+/// [`Xfa::fields`](super::Xfa::fields).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Found {
+    /// The one of that very name.
+    Exact(usize),
+    /// None has the name, and one alone has it but for its places: that one,
+    /// of which the AcroForm's is most often another instance, as where a
+    /// form's layout repeats a row. What the template says of the field is
+    /// true of it, its tooltip say; that its value is the same isn't known.
+    OtherInstance(usize),
+}
+
+impl Found {
+    /// The field's index in [`Xfa::fields`](super::Xfa::fields).
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Exact(index) | Self::OtherInstance(index) => index,
+        }
+    }
+}
+
+/// The fields of a template, and two trees their full names are looked up in,
+/// each step kept once however many fields are under it.
 #[derive(Clone, Default)]
 pub(super) struct Fields {
     names: Names,
     list: Vec<XfaField>,
-    steps: Vec<Step>,
+    /// The steps their full names are made of, each with the first field that
+    /// ends there, or [`TOP`].
+    steps: Vec<(Step, u32)>,
     /// Each step by its parent, its name and its place.
     exact: HashMap<Step, u32>,
+    /// The steps of those names without their places, all of one name in one
+    /// step being one, by its parent and its name.
+    bare: HashMap<(u32, u32), u32>,
+    /// What ends at each of them.
+    ends: Vec<End>,
+}
+
+/// Which fields' names end at a step without its place.
+#[derive(Clone, Copy)]
+enum End {
+    None,
+    One(u32),
+    Several,
+}
+
+/// Where an object is in both trees.
+#[derive(Clone, Copy)]
+struct At {
+    /// Its step, or [`TOP`].
+    step: u32,
+    /// Its step without its place, or [`TOP`].
+    bare: u32,
 }
 
 /// One step of a full name: `Row[1]` in `form1[0].Row[1].cell[0]`.
@@ -274,7 +324,7 @@ impl Fields {
     pub(super) fn full_name(&self, index: usize) -> Option<String> {
         let mut up = Vec::new();
         let mut at = self.list.get(index)?.step;
-        while let Some(step) = self.steps.get(at as usize) {
+        while let Some((step, _)) = self.steps.get(at as usize) {
             up.push(step);
             at = step.parent;
         }
@@ -294,20 +344,134 @@ impl Fields {
         Some(full)
     }
 
-    /// `step`'s number, a new one where it hasn't been met, charged to the
+    /// The field an AcroForm's of the full name `name` is.
+    pub(super) fn find(&self, name: &str) -> Option<Found> {
+        let exact = self.exactly(name).map(Found::Exact);
+        exact.or_else(|| self.without_places(name).map(Found::OtherInstance))
+    }
+
+    /// The first field of the full name `name`.
+    fn exactly(&self, name: &str) -> Option<usize> {
+        let (mut parent, mut field) = (TOP, TOP);
+        for written in steps_of(name) {
+            let (name, nth) = placed(written);
+            let name = self.names.find(&unescaped(name))?;
+            // As `full_name` writes it: `[01]` is no place of its.
+            let digits = nth.filter(|nth| *nth == "0" || !nth.starts_with('0'))?;
+            let nth = digits.parse().ok()?;
+            parent = *self.exact.get(&Step { parent, name, nth })?;
+            field = self.steps[parent as usize].1;
+        }
+        (field != TOP).then_some(field as usize)
+    }
+
+    /// The one field whose full name is `name` but for their places.
+    fn without_places(&self, name: &str) -> Option<usize> {
+        let mut parent = TOP;
+        for written in steps_of(name) {
+            let name = self.names.find(&unescaped(placed(written).0))?;
+            parent = *self.bare.get(&(parent, name))?;
+        }
+        match self.ends.get(parent as usize)? {
+            End::One(field) => Some(*field as usize),
+            End::None | End::Several => None,
+        }
+    }
+
+    /// Where an object is, the `nth` of the name `name` in the one at
+    /// `parent`: new steps where it's at none that's been met, charged to the
     /// budget's memory then. Two objects are at one step only where one's name
     /// is what the other, unnamed, is called.
-    fn step(&mut self, step: Step, budget: &mut Budget) -> Result<u32, BudgetExhausted> {
-        match self.exact.entry(step) {
-            Entry::Occupied(met) => Ok(*met.get()),
+    fn at(
+        &mut self,
+        parent: At,
+        name: u32,
+        nth: u32,
+        budget: &mut Budget,
+    ) -> Result<At, BudgetExhausted> {
+        // Either tree has fewer steps than the packet has bytes, which are
+        // under 2^32.
+        let step = Step {
+            parent: parent.step,
+            name,
+            nth,
+        };
+        let step = match self.exact.entry(step) {
+            Entry::Occupied(met) => *met.get(),
             Entry::Vacant(new) => {
-                budget.charge_memory(2 * size_of::<Step>() + ENTRY)?;
-                // Fewer than the packet's bytes, which are under 2^32.
-                let at = self.steps.len() as u32;
-                self.steps.push(step);
-                Ok(*new.insert(at))
+                budget.charge_memory(STEP)?;
+                self.steps.push((step, TOP));
+                *new.insert(self.steps.len() as u32 - 1)
             }
+        };
+        let bare = match self.bare.entry((parent.bare, name)) {
+            Entry::Occupied(met) => *met.get(),
+            Entry::Vacant(new) => {
+                budget.charge_memory(BARE)?;
+                self.ends.push(End::None);
+                *new.insert(self.ends.len() as u32 - 1)
+            }
+        };
+        Ok(At { step, bare })
+    }
+
+    /// Adds `field`, whose name ends `at` there.
+    fn add(&mut self, field: XfaField, at: At) {
+        let index = self.list.len() as u32;
+        self.list.push(field);
+        if let Some((_, first)) = self.steps.get_mut(at.step as usize)
+            && *first == TOP
+        {
+            *first = index;
         }
+        if let Some(end) = self.ends.get_mut(at.bare as usize) {
+            *end = match end {
+                End::None => End::One(index),
+                End::One(_) | End::Several => End::Several,
+            };
+        }
+    }
+
+    /// How many steps there are without their places.
+    #[cfg(test)]
+    pub(super) fn bare_steps(&self) -> usize {
+        self.ends.len()
+    }
+}
+
+/// What a step of a full name costs to keep, and one without its place.
+const STEP: usize = size_of::<(Step, u32)>() + size_of::<(Step, u32)>() + ENTRY;
+const BARE: usize = size_of::<((u32, u32), u32)>() + size_of::<End>() + ENTRY;
+
+/// The steps of a full name: what's between its periods, but for those with a
+/// `\` before them, which are a name's own.
+fn steps_of(name: &str) -> impl Iterator<Item = &str> {
+    let mut before = '.';
+    name.split(move |c| {
+        let ends = c == '.' && before != '\\';
+        before = c;
+        ends
+    })
+}
+
+/// A step's name, as it's written, and the digits of its place, if it has one.
+fn placed(step: &str) -> (&str, Option<&str>) {
+    let split = step
+        .strip_suffix(']')
+        .and_then(|step| step.rsplit_once('['));
+    match split {
+        Some((name, nth)) if !nth.is_empty() && nth.bytes().all(|b| b.is_ascii_digit()) => {
+            (name, Some(nth))
+        }
+        _ => (step, None),
+    }
+}
+
+/// A name whose periods are written `\.`.
+fn unescaped(name: &str) -> Cow<'_, str> {
+    match name.contains("\\.") {
+        true => Cow::Owned(name.replace("\\.", ".")),
+        false => Cow::Borrowed(name),
     }
 }
 
@@ -316,8 +480,7 @@ impl Fields {
 enum Open {
     /// The template itself, or an object that holds others.
     Holder {
-        /// The step it is, or [`TOP`].
-        step: u32,
+        at: At,
         /// Whether what's in it is counted apart from what's around it.
         counts: bool,
         /// The strongest presence of it and what it's in.
@@ -406,7 +569,11 @@ impl Builder {
         sink: &mut S,
     ) -> Result<(), Halt> {
         self.begun = true;
-        self.hold(TOP, true, Presence::Visible);
+        let top = At {
+            step: TOP,
+            bare: TOP,
+        };
+        self.hold(top, true, Presence::Visible);
         while let Some(&within) = self.open.last() {
             match xml.next(budget, sink)? {
                 Item::Start(tag) => {
@@ -463,8 +630,8 @@ impl Builder {
             return Ok(false);
         }
         match within {
-            Open::Holder { step, presence, .. } => {
-                let within = (step, presence);
+            Open::Holder { at, presence, .. } => {
+                let within = (at, presence);
                 self.object(within, element.local, xml, tag, budget, sink)
             }
             Open::Field { .. } if element.local == b"bind" => {
@@ -583,12 +750,12 @@ impl Builder {
         }
     }
 
-    /// Reads the object `tag`, named `local`, that's in the one at the step
-    /// and of the presence `within`, opening it if it's one that holds fields or is one; anything
-    /// else, a prototype among it, is left out.
+    /// Reads the object `tag`, named `local`, that's in the one there and of
+    /// the presence `within`, opening it if it's a field or holds some;
+    /// anything else, a prototype among it, is left out.
     fn object<S: Sink<Fault> + ?Sized>(
         &mut self,
-        (parent, around): (u32, Presence),
+        (parent, around): (At, Presence),
         local: &[u8],
         xml: &Xml<'_>,
         tag: &BytesStart<'_>,
@@ -602,15 +769,10 @@ impl Builder {
         let name = name.filter(|name| !name.is_empty());
         let (number, nth) = self.counted(object, unnamed, name.as_deref(), budget)?;
         let named = name.is_some();
-        let step = Step {
-            parent,
-            name: number,
-            nth,
-        };
         if let Object::Draw | Object::ContentArea = object {
             return Ok(false);
         }
-        let step = self.fields.step(step, budget)?;
+        let at = self.fields.at(parent, number, nth, budget)?;
         let prototype = has_prototype(xml, tag, sink);
         let own = |sink: &mut S| {
             let [presence] = xml.attributes(tag, [b"presence"], sink);
@@ -621,7 +783,7 @@ impl Builder {
             Object::ExclGroup => XfaFieldKind::ExclGroup,
             Object::Subform => {
                 let presence = around.max(own(sink));
-                self.hold(step, named, presence);
+                self.hold(at, named, presence);
                 return Ok(true);
             }
             // The rest have no presence of their own.
@@ -631,13 +793,13 @@ impl Builder {
                     Object::PageArea => named,
                     _ => false,
                 };
-                self.hold(step, counts, around);
+                self.hold(at, counts, around);
                 return Ok(true);
             }
         };
         let presence = own(sink);
         budget.charge_memory(size_of::<XfaField>())?;
-        self.fields.list.push(XfaField {
+        let field = XfaField {
             name: named.then(|| self.fields.names.shared(number)),
             kind,
             bind: Bind::default(),
@@ -648,8 +810,9 @@ impl Builder {
             effective: around.max(presence),
             prototype,
             cut: false,
-            step,
-        });
+            step: at.step,
+        };
+        self.fields.add(field, at);
         self.met = Met::default();
         self.open.push(Open::Field {
             lends: !named && kind == XfaFieldKind::ExclGroup,
@@ -657,11 +820,11 @@ impl Builder {
         Ok(true)
     }
 
-    /// Opens an object that holds others, at `step`, a scope of its own where
+    /// Opens an object that holds others, `at` there, a scope of its own where
     /// it `counts`, what's in it of `presence` at least.
-    fn hold(&mut self, step: u32, counts: bool, presence: Presence) {
+    fn hold(&mut self, at: At, counts: bool, presence: Presence) {
         self.open.push(Open::Holder {
-            step,
+            at,
             counts,
             presence,
         });

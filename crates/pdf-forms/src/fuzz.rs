@@ -127,8 +127,8 @@
 //! 10. The form's XFA (`xfa`), and the input as its one packet: its packets,
 //!     some exactly where `FormKind::has_xfa` says so, each one's data, the
 //!     template's fields, and what the datasets hold, alike under `&mut ()`
-//!     and a `Vec` sink, within the budget or refused for it; each field with
-//!     a full name; the data a tree, each node found by its path; no fault's
+//!     and a `Vec` sink, within the budget or refused for it; each field
+//!     found by its full name; the data a tree, each node found by its path; no fault's
 //!     message past a line.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.

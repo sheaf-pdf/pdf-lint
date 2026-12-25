@@ -5,7 +5,7 @@ use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, WithStreams, dict, resolve_fn};
 
-use super::{DataKind, Datasets, Packets, Part, Xfa};
+use super::{DataKind, Datasets, Found, Packets, Part, Xfa};
 use crate::limits::Caps;
 use crate::{Error, Fault, FormKind};
 
@@ -46,7 +46,7 @@ pub(crate) fn check(data: &[u8]) {
 }
 
 /// Reads the XFA of `catalog`'s form, held to `caps`: its packets some exactly where the
-/// form's kind has XFA, its fields each with a full name, and its data a tree
+/// form's kind has XFA, its fields each found by a full name, and its data a tree
 /// whose paths find their nodes; each alike under `&mut ()` and a `Vec` sink, or refused.
 pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
     objects: O,
@@ -73,6 +73,21 @@ pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
                 .map(|index| xfa.full_name(index).expect("each field has a full name"))
                 .collect();
             assert_eq!(xfa.full_name(names.len()), None);
+            for (index, name) in names.iter().enumerate() {
+                let Some(Found::Exact(first)) = xfa.find(name) else {
+                    panic!("{name} isn't found");
+                };
+                assert!(first <= index && names[first] == *name);
+                let other = xfa
+                    .find(&format!("{name}[0]"))
+                    .or(xfa.find(&name[..name.len() - 1]));
+                assert!(other.is_none_or(|found| found.index() < names.len()));
+                // A place no field has: its path alone, if that's one's.
+                let (path, _) = name.rsplit_once('[').expect("a name ends in its place");
+                let other = xfa.find(&format!("{path}[4294967295]"));
+                assert!(!matches!(other, Some(Found::Exact(_))));
+                assert_eq!(other, xfa.find(path));
+            }
             let nodes: Vec<_> = (xfa.data().nodes())
                 .map(|node| (format!("{node:?}"), node.text().map(str::to_owned)))
                 .collect();

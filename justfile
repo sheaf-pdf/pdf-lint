@@ -762,7 +762,7 @@ msrv: (_matrix "msrv")
 # pressed, from plain data too, and its text fields', buttons' and choice
 # fields' appearances made, from plain data (a text field's in a font and a
 # TrueType or CFF-outline OpenType program the input carries as a fallback)
-# and for each widget read, and its XFA's packets and data; `raster`, pdf-raster's page and content rasterizer across viewports,
+# and for each widget read, and its XFA's packets, fields and data; `raster`, pdf-raster's page and content rasterizer across viewports,
 # clips, text, images, transparency, patterns, shadings and annotations;
 # `linearize`, pdf-linearize's plan of any graph, what's assembled from it, hint tables from any bytes, any facts of a file,
 # and any bytes as a file, laid out, read back and checked; `pdfs`, a file read

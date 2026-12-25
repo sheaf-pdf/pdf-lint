@@ -70,7 +70,8 @@
 //!   `xfa::Packets::read` finds the packets of `/XFA` by name, decoding none,
 //!   and `xfa::Xfa::read` reads its template's fields, each by the full name
 //!   the AcroForm has it under (`xfa::Xfa::full_name`), with its tooltip,
-//!   its presence and how it binds (`xfa::XfaField`), and the data its
+//!   its presence and how it binds (`xfa::XfaField`), each found by an
+//!   AcroForm field's name (`xfa::Xfa::find`), and the data its
 //!   datasets hold, each value at its path (`xfa::Datasets::get`). What's absent, what doesn't read and what
 //!   was read in part are told apart (`xfa::Part`).
 //!

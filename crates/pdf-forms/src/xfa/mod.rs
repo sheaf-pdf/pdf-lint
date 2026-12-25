@@ -8,8 +8,8 @@
 //! [`Packets::read`] finds the packets, each an XML document or a piece of
 //! one, by name, and decodes none until its [`data`](Packet::data) is asked
 //! for. [`Xfa::read`] reads two of them: the template's [fields](Xfa::fields),
-//! each by the [full name](Xfa::full_name) the AcroForm has it under, and the
-//! datasets as [`Datasets`], the data's groups and values, each at its path.
+//! each by the [full name](Xfa::full_name) the AcroForm has it under, which
+//! [`Xfa::find`] looks one up by, and the datasets as [`Datasets`], the data's groups and values, each at its path.
 //!
 //! What isn't there, what couldn't be read, and what was read in part are
 //! told apart ([`Part`]), so a form with no data is never taken for one whose
@@ -27,20 +27,40 @@
 //! use pdf_forms::pdf_objects::limits::Budget;
 //! use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_forms::pdf_objects::{Object, ObjectId, WithStreams, dict, resolve_fn};
-//! use pdf_forms::xfa::{Part, Xfa};
+//! use pdf_forms::xfa::{Found, Part, Xfa};
 //!
-//! let packet = br#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+//! let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+//!   <subform name="form1">
+//!     <field name="name"><assist><toolTip>Your name</toolTip></assist></field>
+//!     <subform name="row"><field name="n"/></subform>
+//!   </subform>
+//! </template>"#;
+//! let datasets = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 //!   <xfa:data><form1><name>Ada</name><row><n>1</n></row><row><n>2</n></row></form1></xfa:data>
 //! </xfa:datasets>"#;
 //! let stream = Object::stream(dict! {});
-//! let objects = resolve_fn(|id: ObjectId| (id.number == 5).then_some(&stream));
-//! let file = WithStreams::new(objects, |_: ObjectId, _: usize| Ok(packet.to_vec()));
+//! let objects = resolve_fn(|id: ObjectId| matches!(id.number, 5 | 6).then_some(&stream));
+//! let file = WithStreams::new(objects, |id: ObjectId, _: usize| {
+//!     Ok(if id.number == 5 { template } else { datasets }.as_bytes().to_vec())
+//! });
 //! let catalog = dict! { "AcroForm" => dict! {
-//!     "XFA" => vec![Object::text("datasets"), Object::reference(5)],
+//!     "XFA" => vec![
+//!         Object::text("template"),
+//!         Object::reference(5),
+//!         Object::text("datasets"),
+//!         Object::reference(6),
+//!     ],
 //! } };
 //!
 //! let budget = &mut Budget::default();
 //! let xfa = Xfa::read(file, &catalog, Rules::Pdfium, budget, &mut ()).unwrap().unwrap();
+//! assert_eq!(xfa.template(), &Part::Read { stopped: None });
+//! assert_eq!(xfa.full_name(0).as_deref(), Some("form1[0].name[0]"));
+//! assert_eq!(xfa.find("form1[0].name[0]"), Some(Found::Exact(0)));
+//! assert_eq!(xfa.fields()[0].tooltip(), Some("Your name"));
+//! // The AcroForm's second row is the template's one row, repeated.
+//! assert_eq!(xfa.find("form1[0].row[1].n[0]"), Some(Found::OtherInstance(1)));
+//!
 //! assert_eq!(xfa.datasets(), &Part::Read { stopped: None });
 //! let data = xfa.data();
 //! assert_eq!(data.get("form1.name").unwrap().text(), Some("Ada"));
@@ -73,7 +93,7 @@ mod xml;
 
 pub use datasets::{DataKind, DataNode, Datasets};
 pub use packets::{Packet, Packets};
-pub use template::{Bind, Presence, XfaField, XfaFieldKind};
+pub use template::{Bind, Found, Presence, XfaField, XfaFieldKind};
 
 use packets::gone_without;
 use template::Fields;
@@ -256,6 +276,23 @@ impl<'o> Xfa<'o> {
     #[must_use]
     pub fn full_name(&self, index: usize) -> Option<String> {
         self.fields.full_name(index)
+    }
+
+    /// The template's field that an AcroForm's field of the full name `name`
+    /// ([`Form::full_name`](crate::Form::full_name)) is: the one of that
+    /// [full name](Self::full_name), the first if a template not made as the
+    /// designer makes one has two; else the only one of that name without
+    /// places (`form1.Row.cell` for `form1[0].Row[3].cell[0]`), where one
+    /// field alone has it. None where there's no such field, or several could
+    /// be it.
+    ///
+    /// Where the [`template`](Self::template) was read in part, one it has
+    /// further on may have been the field too.
+    ///
+    /// It takes time as `name` is long, however many fields there are.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<Found> {
+        self.fields.find(name)
     }
 }
 

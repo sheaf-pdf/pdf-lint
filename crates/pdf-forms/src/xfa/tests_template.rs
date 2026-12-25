@@ -7,7 +7,9 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{ObjectId, WithStreams};
 
 use super::tests::{A, B, WHOLE, catalog, datasets, objects, text, to};
-use super::{Bind, Encoding, Part, Presence, Stop, StopWhy, Unread, Xfa, XfaField, XfaFieldKind};
+use super::{
+    Bind, Encoding, Found, Part, Presence, Stop, StopWhy, Unread, Xfa, XfaField, XfaFieldKind,
+};
 use crate::hygiene::{bounded, long, one_line};
 use crate::limits::Caps;
 use crate::{Error, Fault};
@@ -805,4 +807,126 @@ fn a_fields_texts_are_charged() {
         &format!("<field><assist><toolTip>{spaces}</toolTip></assist></field>"),
         1_000
     ));
+}
+
+/// What each of `names` is found to be in a template that holds `inside`,
+/// each of whose own names finds its field.
+#[track_caller]
+fn finds(inside: &str, expected: &[(&str, Option<Found>)]) {
+    let packet = template(inside);
+    let packets = [(Some("template"), packet.as_bytes())];
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+        let own = names(xfa);
+        for (index, name) in own.iter().enumerate() {
+            let first = own.iter().position(|other| other == name);
+            assert_eq!(xfa.find(name), first.map(Found::Exact), "{index} {name}");
+        }
+        let found = expected.iter().map(|&(name, _)| (name, xfa.find(name)));
+        found.collect::<Vec<_>>()
+    });
+    assert_eq!(read.unwrap(), expected);
+}
+
+/// A name finds its own field, else the one field of its path, and nothing
+/// where two have it, under one parent or under two of one name.
+#[test]
+fn a_field_is_found_by_its_name_or_its_path() {
+    use Found::{Exact, OtherInstance};
+    finds(
+        "<subform name=\"f\"><field name=\"a\"/><field name=\"b\"/><field name=\"b\"/>\
+         <subform name=\"Row\"><field name=\"cell\"/><field name=\"one\"/></subform>\
+         <subform name=\"Row\"><field name=\"cell\"/><field name=\"two\"/></subform></subform>",
+        &[
+            ("f[0].a[0]", Some(Exact(0))),
+            ("f[0].a[1]", Some(OtherInstance(0))),
+            ("f[2].a[0]", Some(OtherInstance(0))),
+            ("f.a", Some(OtherInstance(0))),
+            ("f[0].a", Some(OtherInstance(0))),
+            ("f[0].a[00]", Some(OtherInstance(0))),
+            ("f[0].a[99999999999]", Some(OtherInstance(0))),
+            ("f[0].b[1]", Some(Exact(2))),
+            ("f[0].b[2]", None),
+            ("f.b", None),
+            ("f[0].Row[1].cell[0]", Some(Exact(5))),
+            ("f[0].Row[2].cell[0]", None),
+            // Each is in one of the two rows alone.
+            ("f[0].Row[2].one[0]", Some(OtherInstance(4))),
+            ("f[0].Row[0].two[0]", Some(OtherInstance(6))),
+            // What isn't a field, or isn't there.
+            ("f[0]", None),
+            ("f[0].Row[0]", None),
+            ("f[0].c[0]", None),
+            ("a[0]", None),
+            ("f[0].a[0].a[0]", None),
+            ("", None),
+            (".", None),
+            ("f[0].", None),
+            (".f[0].a[0]", None),
+            ("f[0]..a[0]", None),
+            ("f[0].a[]", None),
+            ("f[0].a[-1]", None),
+            ("f[0].a[0]x", None),
+        ],
+    );
+}
+
+/// Periods in names, unnamed objects, and names a designer wouldn't write are
+/// found as they're written.
+#[test]
+fn odd_names_are_found_as_theyre_written() {
+    use Found::{Exact, OtherInstance};
+    finds(
+        "<subform name=\"a.b\"><field name=\"e.g.\"/><field/><subform><field name=\"c\"/></subform>\
+         </subform><subform name=\"a\"><subform name=\"b\"><field name=\"x[1]\"/>\
+         <field name=\"\\\"/><field name=\"\\.y\"/></subform></subform>",
+        &[
+            ("a\\.b[0].e\\.g\\.[0]", Some(Exact(0))),
+            ("a\\.b.e\\.g\\.", Some(OtherInstance(0))),
+            ("a.b[0].e\\.g\\.[0]", None),
+            ("a\\.b[0].#field[0]", Some(OtherInstance(1))),
+            ("a\\.b[0].#field[1]", Some(Exact(1))),
+            ("a\\.b[0].#field[2]", Some(OtherInstance(1))),
+            ("a\\.b[0].#subform[0].c[0]", Some(Exact(2))),
+            ("a\\.b[0].#subform[4].c[0]", Some(OtherInstance(2))),
+            ("a\\.b[0].c[0]", None),
+            ("a[0].b[0].x[1][0]", Some(Exact(3))),
+            ("a[0].b[0].\\[0]", Some(Exact(4))),
+            ("a[0].b[0].\\\\.y[0]", Some(Exact(5))),
+        ],
+    );
+    // One named as another, unnamed, is called: the first has the name, and
+    // neither alone has the path.
+    finds(
+        "<subform><field name=\"a\"/></subform><subform name=\"#subform\"><field name=\"a\"/>\
+         <field name=\"b\"/></subform>",
+        &[
+            ("#subform[0].a[0]", Some(Exact(0))),
+            ("#subform[0].b[0]", Some(Exact(2))),
+            ("#subform[1].a[0]", None),
+            ("#subform[1].b[0]", Some(OtherInstance(2))),
+        ],
+    );
+}
+
+/// However many subforms of a name there are, they're one step of a path
+/// without places, so a name not found by its places isn't looked for in each.
+#[test]
+fn many_subforms_of_a_name_are_one_step_of_a_path() {
+    for rows in [1, 1_000] {
+        let packet = template(&format!(
+            "<subform name=\"f\">{}<subform name=\"Row\"><field name=\"last\"/></subform></subform>",
+            "<subform name=\"Row\"><field name=\"cell\"/></subform>".repeat(rows)
+        ));
+        let packets = [(Some("template"), packet.as_bytes())];
+        let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+            // `f`, `Row`, `cell` and `last`.
+            assert_eq!(xfa.fields.bare_steps(), 4);
+            [
+                xfa.find("f[0].Row[5000].last[0]"),
+                xfa.find("f[0].Row[5000].cell[0]"),
+            ]
+        });
+        let cell = (rows == 1).then_some(Found::OtherInstance(0));
+        assert_eq!(read.unwrap(), [Some(Found::OtherInstance(rows)), cell]);
+    }
 }
