@@ -48,6 +48,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
+use std::sync::Arc;
 
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
@@ -58,7 +59,7 @@ use crate::cmap::{CMap, CidMap, Ranges, Scheme, number, two_bytes};
 use crate::limits::Caps;
 use crate::phases::phase;
 use crate::predefined::{self, BfString, Collection, Split};
-use crate::program::{CidGlyphs, Face, FallbackMap, SimpleGlyphs};
+use crate::program::{CidGlyphs, Face, FallbackMap, OutlineCache, SimpleGlyphs};
 use crate::reader::Reader;
 use crate::type1::Refusal;
 use crate::{Encoding, Error, Fault, Std14, glyph_text};
@@ -1158,6 +1159,19 @@ impl Font {
     /// exceeded resource bounds (leaving `out` unchanged).
     pub fn outline(&self, code: u32, hint_ppem: Option<f32>, out: &mut Vec<OutlineVerb>) -> bool {
         self.outline_status(code, hint_ppem, out) == OutlineOutcome::Drawn
+    }
+
+    /// Its glyphs' outlines kept in `cache` from here on, with those of the fonts that
+    /// share it.
+    pub(crate) fn keep_outlines_in(&mut self, cache: &Arc<OutlineCache>) {
+        match &mut self.outlines {
+            Outlines::Codes {
+                glyphs: Some(glyphs),
+                ..
+            } => glyphs.keep_outlines_in(cache),
+            Outlines::Glyphs(glyphs) => glyphs.keep_outlines_in(cache),
+            Outlines::Codes { glyphs: None, .. } | Outlines::None => {}
+        }
     }
 
     /// Appends the contour of `code`'s glyph in glyph units (`1000.0` = 1 em)

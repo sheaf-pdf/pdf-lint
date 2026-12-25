@@ -64,6 +64,7 @@ use skrifa::raw::{FontRef, TableProvider};
 use crate::font::{Base, OutlineOutcome, OutlineVerb, OwnText, Simple, SimpleMap};
 use crate::type1::Refusal;
 use keys::Keys;
+use outlines::{Key, Outline, face_number};
 use pdf_objects::limits::Budget;
 use pdf_objects::text::pdf_doc_char;
 
@@ -72,6 +73,10 @@ use crate::{Encoding, GlyphBox, glyph_text, name_code_point, type1};
 
 pub(crate) mod charstrings;
 pub(crate) mod keys;
+mod names;
+mod outlines;
+
+pub(crate) use outlines::OutlineCache;
 
 /// A font's program, read, as FreeType opens it: its format, its units per
 /// em, what its face says of its heights, and what drawing its glyphs
@@ -112,19 +117,18 @@ pub(crate) struct Face {
     /// ([`OUTLINE_COMMANDS`](crate::limits::OUTLINE_COMMANDS), as the face's
     /// constants have it).
     commands: usize,
-    /// Cached `(gid, ppem_quarter)` contours and active `(ppem_quarter, HintingInstance)`.
-    outline_cache: Mutex<FaceOutlineCache>,
+    /// The outlines drawn of its glyphs, its own, or those of every font a
+    /// [`Fonts`](crate::Fonts) keeps ([`Face::keep_outlines_in`]).
+    outlines: Arc<OutlineCache>,
+    /// What tells its outlines from another face's there.
+    number: u64,
+    /// What hints its glyphs at the last size they were hinted for, in quarters of a
+    /// pixel an em.
+    hinter: Mutex<Option<(u16, HintingInstance)>>,
 }
 
-const MAX_CACHED_OUTLINES: usize = 4_096;
-
-type CachedOutlineEntry = (OutlineOutcome, Arc<[OutlineVerb]>, Option<f32>);
-
-#[derive(Default)]
-struct FaceOutlineCache {
-    hinter: Option<(u16, HintingInstance)>,
-    outlines: HashMap<(u32, u16), CachedOutlineEntry>,
-}
+/// The most characters a [`FallbackMap`] remembers the glyphs of.
+const MAX_MEMO: usize = 4_096;
 
 /// A program's format, as FreeType tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +209,9 @@ impl Face {
             type1: None,
             keys: None,
             commands: caps.outline_commands,
-            outline_cache: Mutex::new(FaceOutlineCache::default()),
+            outlines: Arc::default(),
+            number: face_number(),
+            hinter: Mutex::new(None),
         };
         if let Some(font) = sfnt(&data) {
             face.sfnt(&font, named).ok_or(Malformed)?;
@@ -498,6 +504,11 @@ impl SimpleGlyphs {
         SimpleGlyphs { face, gids }
     }
 
+    /// Its outlines kept in `cache` from here on.
+    pub(crate) fn keep_outlines_in(&mut self, cache: &Arc<OutlineCache>) {
+        self.face.keep_outlines_in(cache);
+    }
+
     pub(crate) fn outline_status(
         &self,
         code: u32,
@@ -538,6 +549,11 @@ impl CidGlyphs {
             to_gid: to_gid.map(Vec::into_boxed_slice),
             drawn: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Its outlines kept in `cache` from here on.
+    pub(crate) fn keep_outlines_in(&mut self, cache: &Arc<OutlineCache>) {
+        self.face.keep_outlines_in(cache);
     }
 
     pub(crate) fn face(&self) -> &Face {
@@ -1767,13 +1783,7 @@ impl<'a> Charmaps<'a> {
                     && post.version().to_major_minor() != (3, 0)
                 {
                     charmaps.glyph_names = true;
-                    for gid in 0..charmaps.glyphs.min(u32::from(u16::MAX)) {
-                        if let Some(name) =
-                            post.glyph_name(skrifa::raw::types::GlyphId16::new(gid as u16))
-                        {
-                            named.push((gid, name.as_bytes().to_vec()));
-                        }
-                    }
+                    named = names::of(&post, charmaps.glyphs);
                 }
                 if let Ok(cmap) = font.cmap() {
                     let data = cmap.offset_data().as_bytes();
@@ -2634,7 +2644,18 @@ impl Face {
         }
     }
 
+    /// Its outlines kept in `cache` from here on, with those of the faces that share it.
+    fn keep_outlines_in(&mut self, cache: &Arc<OutlineCache>) {
+        self.outlines = Arc::clone(cache);
+    }
+
+    /// The size a glyph is hinted for where a caller asks for `hint_ppem`, and that in
+    /// quarters of a pixel an em; none and 0 where it isn't hinted. Only a TrueType
+    /// program's glyphs are: a CFF or Type 1 one's outline is the same at every size.
     fn effective_ppem_key(&self, hint_ppem: Option<f32>) -> (Option<f32>, u16) {
+        if self.format != Format::Glyf {
+            return (None, 0);
+        }
         let want_ppem = match (hint_ppem, self.tricky) {
             (Some(p), _) if p.is_finite() && p >= 4.0 => Some(p.min(512.0)),
             (None, true) => Some(16.0),
@@ -2650,7 +2671,7 @@ impl Face {
     }
 
     /// Emits contour verbs in glyph units (`1000.0` = 1 em) for `gid`, consulting and populating
-    /// the bounded per-face `(gid, ppem)` outline cache.
+    /// the outline cache ([`OutlineCache`]).
     fn outline_gid_cached(
         &self,
         gid: u32,
@@ -2661,15 +2682,14 @@ impl Face {
             return (OutlineOutcome::NoGlyph, None);
         }
         let (eff_ppem, ppem_key) = self.effective_ppem_key(hint_ppem);
-        {
-            let guard = self
-                .outline_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some((outcome, verbs, ps_adv)) = guard.outlines.get(&(gid, ppem_key)) {
-                out.extend_from_slice(verbs);
-                return (*outcome, *ps_adv);
-            }
+        let key = Key {
+            face: self.number,
+            gid,
+            ppem: ppem_key,
+        };
+        if let Some(kept) = self.outlines.get(key) {
+            out.extend_from_slice(&kept.verbs);
+            return (kept.outcome, kept.advance);
         }
 
         let Some(view) = self.view() else {
@@ -2696,17 +2716,12 @@ impl Face {
             local_verbs.clear();
         }
         out.extend_from_slice(&local_verbs);
-        let shared: Arc<[OutlineVerb]> = local_verbs.into();
-        let mut guard = self
-            .outline_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if guard.outlines.len() >= MAX_CACHED_OUTLINES {
-            guard.outlines.clear();
-        }
-        guard
-            .outlines
-            .insert((gid, ppem_key), (outcome, shared, ps_adv));
+        let drawn = Outline {
+            outcome,
+            verbs: local_verbs.into(),
+            advance: ps_adv,
+        };
+        self.outlines.keep(key, drawn);
         (outcome, ps_adv)
     }
 
@@ -2730,21 +2745,18 @@ impl Face {
         };
 
         if let Some(ppem) = eff_ppem {
-            let mut guard = self
-                .outline_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !matches!(guard.hinter.as_ref(), Some((k, _)) if *k == ppem_key) {
+            let mut hinter = self.hinter.lock().unwrap_or_else(PoisonError::into_inner);
+            if !matches!(hinter.as_ref(), Some((k, _)) if *k == ppem_key) {
                 let opts = HintingOptions::from(HintingMode::Smooth {
                     lcd_subpixel: None,
                     preserve_linear_metrics: true,
                 });
-                guard.hinter =
+                *hinter =
                     HintingInstance::new(&outlines, Size::new(ppem), LocationRef::default(), opts)
                         .ok()
                         .map(|h| (ppem_key, h));
             }
-            if let Some((_, hinter)) = guard.hinter.as_ref() {
+            if let Some((_, hinter)) = hinter.as_ref() {
                 let start = out.len();
                 let mut pen = ScaledPen {
                     scale: 1000.0 / ppem,
@@ -2811,7 +2823,7 @@ impl Face {
         let view = self.view()?;
         let Some(gid) = map.resolve_gid(&view, ch) else {
             let mut guard = map.memo.lock().unwrap_or_else(PoisonError::into_inner);
-            if guard.len() < MAX_CACHED_OUTLINES {
+            if guard.len() < MAX_MEMO {
                 guard.insert(ch, None);
             }
             return None;
@@ -2839,7 +2851,7 @@ impl Face {
         }
         let memo_val = advance.map(|a| (gid, a));
         let mut guard = map.memo.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.len() >= MAX_CACHED_OUTLINES {
+        if guard.len() >= MAX_MEMO {
             guard.clear();
         }
         guard.insert(ch, memo_val);

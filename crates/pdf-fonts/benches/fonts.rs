@@ -12,6 +12,11 @@
 //!   font embedding each kind of program the crate's PDFium cases are written
 //!   with, TrueType (`program/truetype`), CFF (`program/cff`) and Type 1
 //!   (`program/type1`).
+//! - `outline`: with `programs`, `Font::outline_status` of `A` in each of those
+//!   programs: the first time it's drawn (`.../first`), at 16 sizes one after
+//!   another (`.../sizes`), and once it's been drawn (`.../again`); and
+//!   `FallbackProgram::from_slice` of a TrueType program of 20,000 glyphs, each
+//!   named by its `post`, out of order (`names`).
 //! - `codes`: a string of 64 KiB through `Font::codes`, walked by `next`
 //!   (`.../next`) and counted (`.../count`): in a simple font (`simple`), in
 //!   Identity-H (`identity`), in an embedded CMap of codes of a byte and of two
@@ -33,7 +38,7 @@
 //!   two with a `/ToUnicode`, saving and restoring the font, and draws a form of
 //!   ten strings 100 times, over fonts read once (`page`).
 //!
-//! Throughput is in fonts, bytes of a string, codes, names, picks or strings
+//! Throughput is in fonts, outlines, glyphs named, bytes of a string, codes, names, picks or strings
 //! shown. Each input is held to what it gives before it's timed: a font to its
 //! kind, the faults told of it (none), what it cost, and its widths, CIDs,
 //! boxes and text; a string to each of its codes and to its text; a name to its
@@ -49,7 +54,11 @@ use std::collections::HashMap;
 use std::hint::black_box;
 use std::ops::Range;
 
+#[cfg(feature = "programs")]
+use criterion::BatchSize;
 use criterion::{Criterion, Throughput};
+#[cfg(feature = "programs")]
+use pdf_fixtures::font::{Glyph, TrueType};
 use pdf_fonts::pdf_content_streams::{Concat, ResCx};
 use pdf_fonts::pdf_objects::fault::Place;
 use pdf_fonts::pdf_objects::limits::{Bounds, Budget};
@@ -61,6 +70,9 @@ use pdf_fonts::{
     Descendant, Encoding, Fault, Font, FontKind, Fonts, GlyphBox, Std14, glyph_text,
     name_code_point, shown,
 };
+
+#[cfg(feature = "programs")]
+use pdf_fonts::{FallbackProgram, OutlineOutcome, OutlineVerb};
 
 /// Each departure a font's reading tells, kept.
 type Faults = Vec<(Place, Fault)>;
@@ -1057,12 +1069,100 @@ fn shown_group(c: &mut Criterion) {
     group.finish();
 }
 
+/// What drawing a glyph costs: the first time, a font read apart from its timing, at one
+/// size after another, and again, once it's been drawn; and the names of a program of
+/// many glyphs, named out of order.
+#[cfg(feature = "programs")]
+fn outline_group(c: &mut Criterion) {
+    const SIZES: u8 = 16;
+    let mut group = c.benchmark_group("outline");
+    let code = u32::from(b'A');
+    let draw = |font: &Font, ppem: Option<f32>, verbs: &mut Vec<OutlineVerb>| {
+        verbs.clear();
+        let outcome = font.outline_status(code, ppem, verbs);
+        assert_eq!(outcome, OutlineOutcome::Drawn, "outline: A is drawn");
+    };
+    for (name, pdf, font, _) in programs() {
+        let read = || {
+            let pick = Object::from(font.clone());
+            let fonts = Fonts::for_rendering();
+            let read = fonts.get(&pdf, &pick, &mut BUDGET.budget());
+            read.expect("outline: it reads").expect("outline: a font")
+        };
+        let mut verbs = Vec::new();
+        draw(&read(), None, &mut verbs);
+        assert!(verbs.len() > 3, "outline/{name}: its verbs");
+        group.throughput(Throughput::Elements(1));
+        group.bench_function(format!("{name}/first"), |b| {
+            b.iter_batched_ref(
+                read,
+                |font| draw(font, None, &mut verbs),
+                BatchSize::SmallInput,
+            )
+        });
+        group.throughput(Throughput::Elements(u64::from(SIZES)));
+        group.bench_function(format!("{name}/sizes"), |b| {
+            b.iter_batched_ref(
+                read,
+                |font| (8..8 + SIZES).for_each(|n| draw(font, Some(n.into()), &mut verbs)),
+                BatchSize::SmallInput,
+            )
+        });
+        let kept = read();
+        group.throughput(Throughput::Elements(1));
+        group.bench_function(format!("{name}/again"), |b| {
+            b.iter(|| draw(black_box(&kept), None, &mut verbs))
+        });
+    }
+
+    let program = many_names();
+    let open = |program: &[u8]| {
+        FallbackProgram::from_slice(program, &mut BUDGET.budget()).expect("outline: it opens")
+    };
+    let advance = open(&program).outline_char('A', None, &mut Vec::new());
+    assert_eq!(advance, Some(500.0), "outline/names: A's advance");
+    group.throughput(Throughput::Elements(NAMED.into()));
+    group.bench_function("names", |b| b.iter(|| open(black_box(&program))));
+    group.finish();
+}
+
+/// How many glyphs [`many_names`] has.
+#[cfg(feature = "programs")]
+const NAMED: u16 = 20_000;
+
+/// A TrueType program of [`NAMED`] glyphs, `A` the second, each named by its `post`, no
+/// two that are neighbours by neighbouring strings.
+#[cfg(feature = "programs")]
+fn many_names() -> Vec<u8> {
+    let mut font = TrueType::new(1000);
+    while font.glyph(Glyph::Empty, 500) < NAMED - 1 {}
+    font.map('A', 1);
+    let mut tables = font.tables();
+    let mut post = 0x0002_0000u32.to_be_bytes().to_vec();
+    post.extend([0; 28]);
+    post.extend(NAMED.to_be_bytes());
+    for gid in 0..u32::from(NAMED) {
+        // 7,919 shares no factor with the count, so each string is named once.
+        let string = gid * 7_919 % u32::from(NAMED);
+        post.extend((258 + string as u16).to_be_bytes());
+    }
+    for n in 0..NAMED {
+        let name = format!("g{n}");
+        post.push(name.len() as u8);
+        post.extend(name.bytes());
+    }
+    pdf_fixtures::font::set(&mut tables, *b"post", post);
+    pdf_fixtures::font::sfnt([0, 1, 0, 0], &tables)
+}
+
 /// The groups, as one benchmark binary: what `criterion_group!` and
 /// `criterion_main!` would write, without the public function the first
 /// makes.
 fn main() {
     let mut criterion = Criterion::default().configure_from_args();
     read_group(&mut criterion);
+    #[cfg(feature = "programs")]
+    outline_group(&mut criterion);
     codes_group(&mut criterion);
     text_group(&mut criterion);
     widths_group(&mut criterion);
