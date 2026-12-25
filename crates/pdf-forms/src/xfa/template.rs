@@ -148,6 +148,12 @@ pub struct XfaField {
     binds: bool,
     /// Whether it's a list of which more than one item may be chosen.
     multiple: bool,
+    /// Whether it has a picture that its value may be shown, or be in the
+    /// data, by.
+    pictured: bool,
+    /// The first [`STATES`] of a field's first `items`, or the first of each
+    /// button's of an exclusion group: empty for one lost.
+    items: Vec<Box<str>>,
     /// The step its full name ends in.
     step: u32,
 }
@@ -216,8 +222,9 @@ impl XfaField {
         self.effective
     }
 
-    /// Whether it, or a piece of it that's read (its `bind`, `assist` or
-    /// `ui`), is based on a prototype (`use` or `usehref`). None is followed
+    /// Whether it, or a piece of it that's read (its `bind`, `assist`, `ui`,
+    /// `items` or `format`, or a button of an exclusion group), is based on a
+    /// prototype (`use` or `usehref`). None is followed
     /// ([`Fault::XfaPrototype`]), so it may have what isn't said here.
     #[must_use]
     pub const fn has_prototype(&self) -> bool {
@@ -239,6 +246,18 @@ impl XfaField {
     /// Whether more than one item of it may be chosen, its value a list.
     pub(super) const fn is_multiple(&self) -> bool {
         self.multiple
+    }
+
+    /// Whether a picture may have the AcroForm's value written another way.
+    pub(super) const fn is_pictured(&self) -> bool {
+        self.pictured
+    }
+
+    /// What it has for its states: for a check box when it's on, off and
+    /// neither, and for an exclusion group each button's when it's on; empty
+    /// for one that isn't known.
+    pub(super) fn items(&self) -> &[Box<str>] {
+        &self.items
     }
 }
 
@@ -284,6 +303,10 @@ impl Found {
         }
     }
 }
+
+/// How many states a check box may have: on, off and neither. No more of a
+/// field's `items` are kept, which may be a long list's.
+const STATES: usize = 3;
 
 /// An object of the template that takes a place, in the template's order, each
 /// before what's in it. The data is bound over these once the whole template
@@ -335,7 +358,7 @@ impl Occur {
         let number = |value: Option<&str>| value.and_then(|value| value.trim().parse::<i32>().ok());
         let least = number(min).and_then(|min| min.try_into().ok()).unwrap_or(1);
         match number(max).map(u32::try_from) {
-            Some(Ok(0)) => Occur { least: 0, most: 0 },
+            Some(Ok(0)) => Occur { least, most: 0 },
             Some(Ok(most)) => Occur {
                 least,
                 most: most.max(least),
@@ -613,6 +636,14 @@ enum Open {
     /// The last field's `assist`, and its `ui`.
     Assist,
     Ui,
+    /// Its `format` or its `bind`, either of which may hold a picture.
+    Format,
+    /// A field of it, where it's an exclusion group: one of its buttons.
+    Button,
+    /// The first `items` of it, or of the button that's open.
+    Items {
+        button: bool,
+    },
     /// A text of it.
     Text(Said),
     /// An element in that text, which goes on through it.
@@ -624,6 +655,8 @@ enum Open {
 enum Said {
     Tooltip,
     Speak,
+    Picture,
+    Item,
 }
 
 /// What's been met of the field being read: the first of each is its own.
@@ -634,12 +667,19 @@ struct Met {
     bind: bool,
     tooltip: bool,
     speak: bool,
+    /// Its `items`, or those of the button of it that's open, and how many of
+    /// them.
+    items: bool,
+    counted: usize,
 }
 
-/// A text as it's read, its white space made one space as it comes.
+/// A text as it's read, its white space made one space as it comes, unless
+/// it's an item's.
 #[derive(Default)]
 struct Text {
     said: String,
+    /// Whether its white space is kept.
+    raw: bool,
     /// Whether white space came after what's there.
     space: bool,
     /// Whether it holds a reference to nothing known.
@@ -719,7 +759,7 @@ impl Builder {
                                 field.binds |= !self.met.bind && !self.met.based;
                             }
                         }
-                        Open::Text(said) => self.said(said, budget),
+                        Open::Text(said) => self.said(said, budget)?,
                         _ => {}
                     }
                 }
@@ -775,10 +815,20 @@ impl Builder {
                 self.object(within, element.local, xml, tag, budget, sink)
             }
             Open::Field { .. } if element.local == b"bind" => {
-                if !std::mem::replace(&mut self.met.bind, true) {
-                    self.bind(xml, tag, budget, sink)?;
+                if std::mem::replace(&mut self.met.bind, true) {
+                    return Ok(false);
                 }
-                Ok(false)
+                self.bind(xml, tag, budget, sink)?;
+                self.open.push(Open::Format);
+                Ok(true)
+            }
+            Open::Field { .. } if element.local == b"format" => {
+                self.based(xml, tag, sink);
+                self.open.push(Open::Format);
+                Ok(true)
+            }
+            Open::Field { .. } if element.local == b"items" && !self.is_group() => {
+                Ok(self.items(false, xml, tag, sink))
             }
             Open::Field { .. } if element.local == b"assist" => {
                 self.based(xml, tag, sink);
@@ -795,7 +845,40 @@ impl Builder {
                     let name = name_of(xml, tag, sink);
                     self.counted(object, unnamed, name.as_deref(), budget)?;
                 }
-                Ok(false)
+                if element.local != b"field" || !self.is_group() {
+                    return Ok(false);
+                }
+                // In a set with a name it's counted with none it could move, but
+                // it may take a value of its own.
+                if !lends && let Some(name) = name_of(xml, tag, &mut ()) {
+                    let number = self.fields.names.number(&name, budget)?;
+                    self.outline(Object::Field, TOP, number, true, budget)?;
+                }
+                self.based(xml, tag, sink);
+                self.met.items = false;
+                self.open.push(Open::Button);
+                Ok(true)
+            }
+            Open::Button if element.local == b"items" => Ok(self.items(true, xml, tag, sink)),
+            Open::Button => Ok(false),
+            Open::Items { button } => {
+                let most = if button { 1 } else { STATES };
+                if self.met.counted == most {
+                    return Ok(false);
+                }
+                self.met.counted += 1;
+                self.based(xml, tag, sink);
+                self.text.raw = true;
+                self.open.push(Open::Text(Said::Item));
+                Ok(true)
+            }
+            Open::Format => {
+                let is_picture = element.local == b"picture";
+                if is_picture {
+                    self.based(xml, tag, sink);
+                    self.open.push(Open::Text(Said::Picture));
+                }
+                Ok(is_picture)
             }
             Open::Ui => {
                 if element.local == b"choiceList" {
@@ -825,6 +908,29 @@ impl Builder {
             }
             Open::Text(_) | Open::InText => Ok(false),
         }
+    }
+
+    /// Whether the last field is an exclusion group.
+    fn is_group(&self) -> bool {
+        (self.fields.list.last()).is_some_and(|field| field.kind == XfaFieldKind::ExclGroup)
+    }
+
+    /// Opens the `items` that `tag` starts, of a `button` or of the last field
+    /// itself, where they're the first of it.
+    fn items<S: Sink<Fault> + ?Sized>(
+        &mut self,
+        button: bool,
+        xml: &Xml<'_>,
+        tag: &BytesStart<'_>,
+        sink: &mut S,
+    ) -> bool {
+        if std::mem::replace(&mut self.met.items, true) {
+            return false;
+        }
+        self.based(xml, tag, sink);
+        self.met.counted = 0;
+        self.open.push(Open::Items { button });
+        true
     }
 
     /// Reads the last field's `bind`.
@@ -903,8 +1009,18 @@ impl Builder {
 
     /// Adds to the text that's open.
     fn push(&mut self, more: &str, budget: &mut Budget) -> Result<(), BudgetExhausted> {
-        let Text { said, space, lost } = &mut self.text;
+        let Text {
+            said,
+            raw,
+            space,
+            lost,
+        } = &mut self.text;
         if *lost {
+            return Ok(());
+        }
+        if *raw {
+            budget.charge_memory(more.len())?;
+            said.push_str(more);
             return Ok(());
         }
         let before = said.len();
@@ -921,21 +1037,41 @@ impl Builder {
         budget.charge_memory(said.len() - before)
     }
 
-    /// Gives the text that closed to the last field, unless it's lost or
-    /// empty.
-    fn said(&mut self, which: Said, budget: &mut Budget) {
+    /// Gives the text that closed to the last field: a tooltip or a spoken
+    /// text unless it's lost or empty, an item whatever it is, and of a picture
+    /// whether there is one.
+    fn said(&mut self, which: Said, budget: &mut Budget) -> Result<(), BudgetExhausted> {
         let Text { said, lost, .. } = std::mem::take(&mut self.text);
-        if lost {
-            budget.release_memory(said.len());
-            return;
-        }
-        let Some(field) = self.fields.list.last_mut().filter(|_| !said.is_empty()) else {
-            return;
+        let length = said.len();
+        let is_some = lost || !said.is_empty();
+        let said: Option<Box<str>> = (!lost && !said.is_empty()).then(|| said.into());
+        let Some(field) = self.fields.list.last_mut() else {
+            return Ok(());
         };
-        match which {
-            Said::Tooltip => field.tooltip = Some(said.into()),
-            Said::Speak => field.speak = Some(said.into()),
+        let is_kept = match which {
+            Said::Item => {
+                // Its place, the list of them grown among it.
+                budget.charge_memory(2 * size_of::<Box<str>>())?;
+                field.items.push(said.unwrap_or_default());
+                !lost
+            }
+            Said::Picture => {
+                field.pictured |= is_some;
+                false
+            }
+            Said::Tooltip => {
+                field.tooltip = said;
+                !lost
+            }
+            Said::Speak => {
+                field.speak = said;
+                !lost
+            }
+        };
+        if !is_kept {
+            budget.release_memory(length);
         }
+        Ok(())
     }
 
     /// Reads the object `tag`, named `local`, that's in the one there and of
@@ -1009,9 +1145,14 @@ impl Builder {
             cut: false,
             binds: false,
             multiple: false,
+            pictured: false,
+            items: Vec::new(),
             step: at.step,
         };
         outlined.field = self.fields.list.len() as u32;
+        // The buttons of a set with no name are counted beside it.
+        let lends = !named && kind == XfaFieldKind::ExclGroup;
+        outlined.lends = lends;
         self.fields.add(field, at);
         self.met = Met {
             based: prototype,
@@ -1019,7 +1160,7 @@ impl Builder {
         };
         self.open.push(Open::Field {
             object: index,
-            lends: !named && kind == XfaFieldKind::ExclGroup,
+            lends,
         });
         Ok(true)
     }
@@ -1058,22 +1199,11 @@ impl Builder {
         let Some(scope) = self.scopes.last_mut() else {
             return Ok((number, 0));
         };
-        budget.charge_memory(size_of::<Outlined>())?;
-        self.outline.push(Outlined {
-            object,
-            end: self.outline.len() as u32 + 1,
-            scope: scope.number,
-            lends: false,
-            name: number,
-            named: name.is_some(),
-            field: TOP,
-            bind: None,
-            occur: None,
-            based: false,
-            bind_based: false,
-            occur_based: false,
-            cut: false,
-        });
+        let within = scope.number;
+        self.outline(object, within, number, name.is_some(), budget)?;
+        let Some(scope) = self.scopes.last_mut() else {
+            return Ok((number, 0));
+        };
         let of_kind = &mut scope.kinds[object as usize];
         *of_kind += 1;
         if name.is_none() {
@@ -1088,6 +1218,35 @@ impl Builder {
         };
         *of_name += 1;
         Ok((number, *of_name - 1))
+    }
+
+    /// Adds an object to the outline, in `scope`, by the number of the `name` it
+    /// goes by, and whether that's its own.
+    fn outline(
+        &mut self,
+        object: Object,
+        scope: u32,
+        name: u32,
+        named: bool,
+        budget: &mut Budget,
+    ) -> Result<(), BudgetExhausted> {
+        budget.charge_memory(size_of::<Outlined>())?;
+        self.outline.push(Outlined {
+            object,
+            end: self.outline.len() as u32 + 1,
+            scope,
+            lends: false,
+            name,
+            named,
+            field: TOP,
+            bind: None,
+            occur: None,
+            based: false,
+            bind_based: false,
+            occur_based: false,
+            cut: false,
+        });
+        Ok(())
     }
 
     /// The fields read, the last cut where it's still open, and the outline of

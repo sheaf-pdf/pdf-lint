@@ -39,6 +39,9 @@ fn read(template: &str, data: &str) -> Vec<String> {
     read.unwrap()
 }
 
+/// What makes an empty element of the data a group.
+const GROUP: &str = "xfa:dataNode=\"dataGroup\"";
+
 /// Holds the fields of a template that holds `inside` to have what's
 /// `expected` of the data `data`.
 #[track_caller]
@@ -212,9 +215,9 @@ fn a_subform_that_repeats_takes_a_group_each_time() {
         "<f><r><a>1</a></r><r><a>2</a></r><r><a>3</a></r><r><a>4</a></r></f>",
         &["1", "4?"],
     );
-    // One that's never there takes none.
+    // One that's never there takes none; or PDFium has it there once with none.
     for never in ["<occur max=\"0\"/>", "<occur min=\"3\" max=\"0\"/>"] {
-        binds(&form(never), data, &["Unbound", "1?", "s"]);
+        binds(&form(never), data, &["Unbound?", "1?", "s"]);
     }
 }
 
@@ -254,9 +257,324 @@ fn a_subform_that_repeats_shares_what_its_in() {
          <field name=\"b\"/><subform name=\"in\"><field name=\"c\"/><field name=\"b\"/></subform>\
          </subform><field name=\"a\"/><field name=\"b\"/><field name=\"c\"/></subform>",
         "<f><r><a>1</a><in/></r><r/><a>2</a><b>3</b><b>4</b><b>5</b><c>6</c><c>7</c></f>",
-        // `a` was in the group.
-        &["1", "3", "6", "4", "2", "5?", "7?"],
+        // The second group lacks its `a`, and takes the one around it.
+        &["1", "3", "6", "4", "2?", "5?", "7?"],
     );
+}
+
+/// A subform is in the form again for as long as anything in it finds a value,
+/// in its scope or in those around it: so what's left of a name in it, or of
+/// its own, isn't known to be a later field's.
+#[test]
+fn what_a_subform_that_repeats_may_take_is_unsure() {
+    let row = "<subform name=\"s\"><occur max=\"-1\"/><field name=\"a\"/></subform>";
+    let field = |name: &str| format!("<field name=\"{name}\"/>");
+    let (a, b) = (field("a"), field("b"));
+    for (inside, data, expected) in [
+        // One more, for the value around.
+        (format!("{row}{a}"), "<s><a>1</a></s><a>2</a>", "1 2?"),
+        (
+            format!("{row}{a}{a}"),
+            "<s><a>1</a></s><a>2</a><a>3</a>",
+            "1 2? 3?",
+        ),
+        (
+            format!("{}{a}", row.replace("-1", "2")),
+            "<s><a>1</a></s><a>2</a><a>3</a>",
+            "1 2?",
+        ),
+        // A later group with none of its own.
+        (
+            format!("{row}{a}"),
+            &format!("<s><a>1</a></s><s {GROUP}/><a>2</a><a>3</a>"),
+            "1 2?",
+        ),
+        // Its groups are those around it too, as many as it may have.
+        (
+            format!("<subform name=\"b\">{row}</subform><subform name=\"s\">{a}</subform>"),
+            "<b><s><a>1</a></s></b><s><a>2</a></s><s><a>3</a></s>",
+            "1 NoData",
+        ),
+        (
+            format!(
+                "<subform name=\"b\">{}</subform><subform name=\"s\">{a}</subform>",
+                row.replace("-1", "2")
+            ),
+            "<b><s><a>1</a></s></b><s><a>2</a></s><s><a>3</a></s>",
+            "1 3",
+        ),
+        // With one in another, what either has.
+        (
+            format!(
+                "<subform name=\"t\"><occur max=\"-1\"/>{row}{a}{b}</subform>{a}{b}<field name=\"c\"/>"
+            ),
+            "<a>1</a><a>2</a><a>3</a><b>4</b><b>5</b><c>6</c>",
+            "1 2? 4 3? 5? 6",
+        ),
+        // What it has no name of is a later field's, and so is what's in a group
+        // that's bound after it.
+        (format!("{row}{b}"), "<s><a>1</a></s><b>2</b>", "1 2"),
+        (
+            format!("{row}<subform name=\"t\">{a}{a}</subform>{a}"),
+            "<s><a>1</a></s><t><a>2</a></t><a>3</a><a>4</a>",
+            "1 2 3? 4?",
+        ),
+        // But not what's in one that was bound before.
+        (
+            format!("<subform name=\"t\">{a}{row}{a}</subform>"),
+            "<t><a>1</a><s><a>2</a></s><a>3</a></t>",
+            "1 2 3?",
+        ),
+        // Nor a group of a name in it, nor what's in that.
+        (
+            format!(
+                "<subform name=\"r\"><occur max=\"-1\"/><subform name=\"s\">{b}</subform></subform>\
+                 <subform name=\"t\"><subform name=\"s\">{a}</subform></subform>"
+            ),
+            "<s><b>1</b></s><s><a>2</a></s>",
+            "1 2?",
+        ),
+        // In one that repeats after another does.
+        (
+            format!("{row}<subform name=\"t\"><occur max=\"-1\"/>{a}{a}</subform>"),
+            "<s><a>1</a></s><a>2</a><a>3</a>",
+            "1 2? 3?",
+        ),
+        // The pages come last, wherever they are.
+        (
+            format!("<pageSet><pageArea>{a}{b}</pageArea></pageSet>{row}"),
+            "<a>1</a><a>2</a><b>3</b>",
+            "2? 3 1",
+        ),
+    ] {
+        let form = format!("<subform name=\"f\">{inside}</subform>");
+        let expected: Vec<_> = expected.split(' ').collect();
+        binds(&form, &format!("<f>{data}</f>"), &expected);
+    }
+}
+
+/// So does what a subform that repeats names by a reference, from wherever it
+/// is then.
+#[test]
+fn what_a_reference_that_repeats_may_take_is_unsure() {
+    let by =
+        |path: &str| format!("<field name=\"x\"><bind match=\"dataRef\" ref=\"{path}\"/></field>");
+    let row = |inside: &str| format!("<subform name=\"s\"><occur max=\"-1\"/>{inside}</subform>");
+    let after = "<field name=\"a\"/><field name=\"b\"/>";
+    let data = "<s><a>1</a></s><a>2</a><b>3</b><t><b>4</b></t>";
+    for (inside, data, expected) in [
+        (row(&by("$.a")), data, "1 2? 3"),
+        (row(&by("a")), data, "1 2? 3"),
+        // The same again from the record.
+        (row(&by("$record.a")), data, "2 NoData 3"),
+        // From the record it's no other than it was.
+        (
+            row(&by("$record.a[1]")),
+            "<a>1</a><a>2</a><b>3</b>",
+            "2 1 3",
+        ),
+        // One that's in a group, whichever.
+        (row(&by("$.t.b")), data, "NoData 2 3?"),
+        (
+            row(
+                "<subform name=\"x\"><bind match=\"dataRef\" ref=\"$record.r[*]\"/>\
+                 <field name=\"b\"/></subform>",
+            ),
+            "<s><a>1</a></s><r><b>2</b></r><r><a>3</a></r><b>4</b>",
+            "2 NoData 4?",
+        ),
+        // What's in a group a reference names looks around that.
+        (
+            "<subform name=\"x\"><bind match=\"dataRef\" ref=\"$.t.u\"/><occur max=\"-1\"/>\
+             <field name=\"b\"/></subform><subform name=\"t\"><field name=\"b\"/></subform>"
+                .to_owned(),
+            "<t><u><b>1</b></u><b>2</b></t>",
+            "1 2? NoData NoData",
+        ),
+    ] {
+        let form = format!("<subform name=\"f\">{inside}{after}</subform>");
+        let expected: Vec<_> = expected.split(' ').collect();
+        binds(&form, &format!("<f>{data}</f>"), &expected);
+    }
+}
+
+/// Where it isn't known which value a field takes, or a subform which group,
+/// whether a later one of the name has its own isn't either.
+#[test]
+fn what_an_unknown_binding_may_take_is_unsure() {
+    let by = |path: &str| format!("<bind match=\"dataRef\" ref=\"{path}\"/>");
+    let global = "<bind match=\"global\"/>";
+    let field = |name: &str, bind: &str| format!("<field name=\"{name}\">{bind}</field>");
+    let subform =
+        |bind: &str, inside: &str| format!("<subform name=\"s\">{bind}{inside}</subform>");
+    let (a, b) = (field("a", ""), field("b", ""));
+    let row = |max: &str, inside: &str| subform(&format!("<occur max=\"{max}\"/>"), inside);
+    for (inside, data, expected) in [
+        // One of several, which PDFium picks.
+        (
+            format!("{}{a}{b}", field("x", &by("$.a[*]"))),
+            "<a>1</a><a>2</a><b>3</b>",
+            "Several 1? 3",
+        ),
+        (
+            format!("{}{a}{b}", field("a", global)),
+            "<a>1</a><a>2</a><b>3</b>",
+            "Several 1? 3",
+        ),
+        (
+            format!("{}{b}{a}", subform(&by("$.t[*].u"), &a)),
+            "<t><u/></t><t><u/></t><a>1</a><b>2</b>",
+            "Several 2 1?",
+        ),
+        // Any, for all that's known.
+        (
+            format!("{a}{}{b}", field("x", &by("$..a"))),
+            "<a>1</a><b>2</b>",
+            "1 NotFollowed 2?",
+        ),
+        // Of a name something before already may take more of, too.
+        (
+            format!(
+                "{}<subform name=\"t\">{}{a}</subform>",
+                row("-1", &a),
+                field("x", &by("$..a"))
+            ),
+            "<s><a>1</a></s><t><a>2</a></t>",
+            "1 NotFollowed 2?",
+        ),
+        // The next of each of a name, however many that is.
+        (
+            format!(
+                "<subform><bind match=\"dataRef\" ref=\"$record.s[*]\"/>\
+                 <occur min=\"2\" max=\"2\"/></subform>{}",
+                subform("", &a)
+            ),
+            "<s><a>1</a></s><s><a>2</a></s><s><a>3</a></s>",
+            "3?",
+        ),
+        // A set of subforms, in the order the data has.
+        (
+            format!(
+                "<subformSet relation=\"choice\">{a}</subformSet><subform name=\"t\">{a}</subform>"
+            ),
+            "<a>1</a><a>2</a>",
+            "1? 2?",
+        ),
+        // A group that a subform has when it's there again, and one it may be
+        // there more often for than its `max`.
+        (
+            row("2", &field("b", global)),
+            "<s><a>1</a></s><s><b>2</b></s>",
+            "2?",
+        ),
+        (
+            format!(
+                "<subform name=\"t\"><occur max=\"-1\"/><subform name=\"s\"><occur min=\"2\" max=\"-1\"/>\
+                 {}</subform></subform>",
+                field("a", global)
+            ),
+            "<t><s><a>1</a></s></t>",
+            "1?",
+        ),
+        // A group another has: PDFium binds the second to none.
+        (
+            format!("{}{}{a}{b}", subform("", ""), subform(&by("$.s"), &a)),
+            &format!("<s {GROUP}/><a>1</a><a>2</a><b>3</b>"),
+            "1? 2? 3",
+        ),
+        // A value of a global name that another has already.
+        (
+            format!("{a}{}{}", field("a", global), field("a", global)),
+            "<a>1</a>",
+            "1 1? 1?",
+        ),
+        // Each of a name, a value the first of them.
+        (
+            format!("{}{}", subform(&by("$.s[*]"), &a), subform("", &a)),
+            "<s>0</s><s><a>1</a></s><s><a>2</a></s>",
+            "1? 2?",
+        ),
+        // A set that has none takes one of a button's name.
+        (
+            format!("<exclGroup name=\"g\">{a}</exclGroup>{a}{b}"),
+            "<a>1</a><b>2</b>",
+            "NoData 1? 2",
+        ),
+        (
+            format!("<exclGroup name=\"g\">{a}</exclGroup>{a}{b}"),
+            "<g>0</g><a>1</a><b>2</b>",
+            "0 1 2",
+        ),
+    ] {
+        let form = format!("<subform name=\"f\">{inside}</subform>");
+        let expected: Vec<_> = expected.split(' ').collect();
+        binds(&form, &format!("<f>{data}</f>"), &expected);
+    }
+}
+
+/// A subform the form may be without is in it only where something in it has a
+/// value of its own: a value that's shared, or that's the one of its name,
+/// doesn't have it there.
+#[test]
+fn what_may_not_be_in_the_form_is_unsure() {
+    let by =
+        |path: &str| format!("<field name=\"x\"><bind match=\"dataRef\" ref=\"{path}\"/></field>");
+    let may = |inside: &str| format!("<subform name=\"s\"><occur min=\"0\"/>{inside}</subform>");
+    let global = "<field name=\"g\"><bind match=\"global\"/></field>";
+    let (a, b) = ("<field name=\"a\"/>", "<field name=\"b\"/>");
+    for (inside, expected) in [
+        (format!("{}{}", by("$.a"), may(&by("$.a"))), "1 1?"),
+        (
+            format!("{}{}", by("$.a"), may(&format!("{}{b}", by("$.a")))),
+            "1 1 2",
+        ),
+        (may(&by("$.a")), "1"),
+        (format!("{}{global}", may(global)), "3? 3?"),
+        (format!("{}{global}", may(&format!("{b}{global}"))), "2 3 3"),
+        // In another it may be without, that's in the form for what's in it.
+        (may(&format!("{}{global}", may(b))), "2 3"),
+        // With no group of its reference, PDFium doesn't look in it.
+        (
+            format!(
+                "{}{a}{b}",
+                may("<bind match=\"dataRef\" ref=\"$.none\"/><field name=\"a\"/>")
+            ),
+            "1? NoData 2",
+        ),
+        // PDFium has one that's never there once, where it has to be there.
+        (
+            format!("<subform name=\"s\"><occur max=\"0\"/>{a}</subform>{a}{b}"),
+            "Unbound? 1? 2",
+        ),
+        (
+            format!("<subform name=\"s\"><occur min=\"0\" max=\"0\"/>{a}</subform>{a}{b}"),
+            "Unbound 1 2",
+        ),
+        // Nor for a group that's named from the record.
+        (
+            may("<bind match=\"dataRef\" ref=\"$.none\"/><subform>\
+                 <bind match=\"dataRef\" ref=\"$record.t\"/><field name=\"c\"/></subform>"),
+            "4?",
+        ),
+        // A group of its own has it there; but one that isn't known to be doesn't.
+        (
+            format!("<subform name=\"t\"><occur min=\"0\"/>{global}</subform>"),
+            "3",
+        ),
+        (
+            format!(
+                "<subform name=\"o\"><occur max=\"-1\"/><subform name=\"t\"/></subform>\
+                 <subform name=\"u\"><bind match=\"dataRef\" ref=\"$.t[*]\"/>\
+                 <occur min=\"0\"/>{global}</subform>"
+            ),
+            "3?",
+        ),
+    ] {
+        let form = format!("<subform name=\"f\">{inside}</subform>");
+        let expected: Vec<_> = expected.split(' ').collect();
+        let data = "<a>1</a><b>2</b><g>3</g><t><c>4</c></t><t><c>5</c></t><t><c>6</c></t>";
+        binds(&form, &format!("<f>{data}</f>"), &expected);
+    }
 }
 
 /// The place in the form of what's after an object that repeats, or that may
@@ -287,7 +605,14 @@ fn what_an_object_that_repeats_moves_is_unsure() {
         "<f><a>1</a><a>2</a><s>3</s><b>4</b><g>5</g></f>",
         &["1", "2?", "3?", "4?", "5"],
     );
-    // A set of subforms may have them in another order, or leave some out.
+    // A set of subforms may have them in another order, or leave some out, and
+    // an unnamed one of buttons in it has them counted beside it.
+    binds(
+        "<subform name=\"f\"><subformSet relation=\"unordered\"><exclGroup><field name=\"a\"/>\
+         </exclGroup></subformSet><field name=\"a\"/><field name=\"b\"/></subform>",
+        "<f><b>1</b></f>",
+        &["Unbound?", "NoData?", "1"],
+    );
     for (relation, unsure) in [
         ("", ""),
         (" relation=\"ordered\"", ""),
@@ -299,7 +624,7 @@ fn what_an_object_that_repeats_moves_is_unsure() {
                  <field name=\"a\"/></subform>"
             ),
             "<f><a>1</a><a>2</a></f>",
-            &["1", &format!("2{unsure}")],
+            &[&format!("1{unsure}"), &format!("2{unsure}")],
         );
     }
 }
@@ -464,7 +789,8 @@ fn a_subform_binds_by_a_reference() {
             "NotFollowed",
             "out",
             "Unbound",
-            "2",
+            // `x` may be bound to any group, this one too.
+            "2?",
         ],
     );
 }
@@ -631,43 +957,105 @@ fn a_stop_in_the_template_is_told_apart() {
 /// whole says of it, or that the read stopped before what would say.
 #[test]
 fn no_stop_gives_another_value() {
-    let form = template(
-        "<subform name=\"x\"><field name=\"a\"/></subform><subform name=\"f\">\
-         <pageSet><pageArea><field name=\"a\"/></pageArea></pageSet>\
-         <field name=\"a\"/><subform name=\"s\"><field name=\"a\"/><field name=\"b\"/>\
-         <occur max=\"2\"/></subform><subform name=\"s\"><field name=\"b\"/><field name=\"c\"/>\
-         <bind match=\"none\"/></subform><subform name=\"s\"><field name=\"b\"/></subform>\
-         <subform name=\"t\"><field name=\"b\"/><occur max=\"0\"/></subform>\
-         <subform name=\"u\"><bind match=\"dataRef\" ref=\"$record.s[*]\"/><field name=\"b\"/></subform>\
-         <field name=\"b\"><ui><choiceList open=\"multiSelect\"/></ui></field>\
-         <field name=\"d\"><bind match=\"global\"/></field><field name=\"c\"><bind match=\"none\"/></field>\
-         <field name=\"e\"><bind match=\"dataRef\" ref=\"$.s[*].b\"/></field>\
-         <field name=\"e\"><bind match=\"dataRef\" ref=\"$data.g.b\"/></field></subform>",
+    let by = |path: &str| format!("<bind match=\"dataRef\" ref=\"{path}\"/>");
+    let (b, global) = (
+        "<field name=\"b\"/>",
+        "<field name=\"b\"><bind match=\"global\"/></field>",
     );
-    let data = datasets(
-        "<k>0</k><f><a>1</a><s><b>2</b><a>3</a></s><c>4 &amp; 5</c><s><b>6</b></s><b>7</b><a/>\
-         <s><b>8</b></s><b><value>9</value></b><d>10</d><t><b>11</b></t></f><g><b>12</b></g>",
-    );
-    let whole = read(&form, &data);
-    let known = |value: &String| !value.starts_with("Stopped");
-    assert!(whole.iter().all(known), "{whole:?}");
-    let same = |form: &str, data: &str| {
-        let read = read(form, data);
-        for (index, value) in read.iter().enumerate().filter(|(_, value)| known(value)) {
-            let of = |value: &str| value.trim_end_matches('?').to_owned();
-            assert_eq!(
-                of(value),
-                of(&whole[index]),
-                "field {index}\n{form}\n{data}"
-            );
+    for (inside, data) in [
+        (
+            "<pageSet><pageArea><field name=\"a\"/></pageArea></pageSet>\
+             <field name=\"a\"/><subform name=\"s\"><field name=\"a\"/><field name=\"b\"/>\
+             <occur max=\"2\"/></subform><subform name=\"s\"><field name=\"b\"/><field name=\"c\"/>\
+             <bind match=\"none\"/></subform><subform name=\"s\"><field name=\"b\"/></subform>\
+             <subform name=\"t\"><field name=\"b\"/><occur max=\"0\"/></subform>\
+             <subform name=\"u\"><bind match=\"dataRef\" ref=\"$record.s[*]\"/><field name=\"b\"/></subform>\
+             <field name=\"b\"><ui><choiceList open=\"multiSelect\"/></ui></field>\
+             <field name=\"d\"><bind match=\"global\"/></field><field name=\"c\"><bind match=\"none\"/></field>\
+             <field name=\"e\"><bind match=\"dataRef\" ref=\"$.s[*].b\"/></field>\
+             <field name=\"e\"><bind match=\"dataRef\" ref=\"$data.g.b\"/></field>"
+                .to_owned(),
+            "<a>1</a><s><b>2</b><a>3</a></s><c>4 &amp; 5</c><s><b>6</b></s><b>7</b><a/>\
+             <s><b>8</b></s><b><value>9</value></b><d>10</d><t><b>11</b></t>",
+        ),
+        // A value that's taken from around a group with none, and from around one
+        // that's named by a reference.
+        (
+            format!("<subform name=\"s\">{b}</subform>{b}"),
+            "<b>1</b><s><c/></s><b>2</b>",
+        ),
+        (
+            format!("<subform name=\"o\">{}{b}</subform>{b}", by("$record.s")),
+            "<b>1</b><b>2</b><s><c/></s>",
+        ),
+        // A value a field of a set has, which isn't known to be in the form
+        // before the set ends.
+        (
+            format!(
+                "<subformSet name=\"q\">{global}<subform name=\"c\">{b}</subform></subformSet>\
+                 <field name=\"c\"/>"
+            ),
+            "<c><b>1</b></c>",
+        ),
+        // A group the one that isn't read whole may have.
+        (
+            format!(
+                "<subform name=\"o\">{}<subform name=\"c\">{}{b}</subform></subform>",
+                by("$.a"),
+                by("$record.a[*]")
+            ),
+            "<a><b>1</b></a><a><b>2</b></a>",
+        ),
+        // Groups that are each of a name only while they're in the one.
+        (
+            format!("<subform name=\"a\">{}{b}</subform>", by("$record.a[*].b[*]")),
+            "<a><b><b>1</b></b><b>2</b></a><c/>",
+        ),
+        // A group named from the record in what several groups may be.
+        (
+            format!(
+                "<subform name=\"a\">{}<subform name=\"b\">{}{b}</subform></subform>",
+                by("$record.b[*].a"),
+                by("$record.b[1].c[0]")
+            ),
+            "<b><a/></b><b><c><b>1</b></c></b>",
+        ),
+        (
+            format!(
+                "<subform name=\"o\">{}<subform name=\"c\">{}<subform name=\"a\">{}{b}</subform>\
+                 </subform></subform>",
+                by("$.a"),
+                by("$record.a[*].a"),
+                by("$record.a[0]")
+            ),
+            "<a><a>1</a><b>2</b></a><a>3</a>",
+        ),
+    ] {
+        let form = template(&format!(
+            "<subform name=\"x\"><field name=\"a\"/></subform><subform name=\"f\">{inside}</subform>"
+        ));
+        let data = datasets(&format!("<k>0</k><f>{data}</f><g><b>12</b></g>"));
+        let whole = read(&form, &data);
+        let known = |value: &String| !value.starts_with("Stopped");
+        assert!(whole.iter().all(known), "{whole:?}");
+        let same = |form: &str, data: &str| {
+            let read = read(form, data);
+            for (index, value) in read.iter().enumerate().filter(|(_, value)| known(value)) {
+                let of = |value: &str| value.trim_end_matches('?').to_owned();
+                assert_eq!(
+                    of(value),
+                    of(&whole[index]),
+                    "field {index}\n{form}\n{data}"
+                );
+            }
+        };
+        // Before the datasets begin there are none.
+        for end in data.find("<xfa:data>").unwrap()..data.len() {
+            same(&form, &data[..end]);
         }
-    };
-    // Before the datasets begin there are none.
-    for end in data.find("<xfa:data>").unwrap()..data.len() {
-        same(&form, &data[..end]);
-    }
-    for end in form.find("<subform").unwrap()..form.len() {
-        same(&form[..end], &data);
+        for end in form.find("<subform").unwrap()..form.len() {
+            same(&form[..end], &data);
+        }
     }
 }
 
@@ -861,6 +1249,29 @@ fn what_binding_goes_through_is_charged() {
     let sets = memory(&pages("<pageSet/>"), &one);
     // Less than one costs: reading the template came near it.
     assert!(sets > memory(&pages("<area/>"), &one) + 20 * MANY);
+
+    // Each name an object that repeats may take one of, each object the form
+    // may be without, and each field in one whose value is by a reference.
+    let row = |max: u32, name: &str| {
+        format!("<subform name=\"s\"><occur max=\"{max}\"/><field name=\"{name}\"/></subform>")
+    };
+    let rows = |max| {
+        form(
+            &(0..MANY)
+                .map(|n| row(max, &format!("a{n}")))
+                .collect::<String>(),
+        )
+    };
+    assert!(memory(&rows(2), &each) > memory(&rows(1), &each) + 20 * MANY);
+    let shared = |least: u32| {
+        let set = format!(
+            "<subformSet><occur min=\"{least}\"/><field><bind match=\"dataRef\" ref=\"$.a1\"/>\
+             </field></subformSet>"
+        );
+        form(&set.repeat(MANY))
+    };
+    // More than either costs alone.
+    assert!(memory(&shared(0), &each) > memory(&shared(1), &each) + 20 * MANY);
 }
 
 /// Binding keeps nothing but what's kept of each field: a template and its data
@@ -870,7 +1281,12 @@ fn what_binds_is_given_back() {
     const MANY: usize = 1_000;
     // Each may be in the form many times, so each name is one that's moved.
     let repeats: String = (0..MANY)
-        .map(|n| format!("<subform name=\"r{n}\"><occur max=\"-1\"/><bind match=\"dataRef\" ref=\"$.a\"/></subform>"))
+        .map(|n| {
+            format!(
+                "<subform name=\"r{n}\"><occur min=\"0\" max=\"-1\"/>\
+                 <field name=\"a{n}\"><bind match=\"dataRef\" ref=\"$.a{n}\"/></field></subform>"
+            )
+        })
         .collect();
     let form = template(&format!(
         "<subform name=\"f\">{repeats}<field name=\"a1\"><bind match=\"global\"/></field>{}</subform>",
@@ -928,11 +1344,11 @@ fn the_fuzz_seed_binds_each_way() {
     assert_eq!(
         values,
         [
-            "7",
+            "7?",
             "1",
             "2",
             "Unbound?",
-            "NoData",
+            "NoData?",
             "Unbound?",
             "[\"5\", \"6\"]",
             "8",

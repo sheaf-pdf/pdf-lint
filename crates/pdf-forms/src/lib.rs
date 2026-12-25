@@ -73,8 +73,10 @@
 //!   its presence and how it binds (`xfa::XfaField`), each found by an
 //!   AcroForm field's name (`xfa::Xfa::find`), and the data its datasets
 //!   hold, each value at its path (`xfa::Datasets::get`) and each field's by
-//!   how it binds (`xfa::Xfa::value`). What's absent, what doesn't read and
-//!   what was read in part are told apart (`xfa::Part`).
+//!   how it binds (`xfa::Xfa::value`), which is compared with the
+//!   AcroForm's where that can be told (`xfa::Xfa::compare`). What's absent,
+//!   what doesn't read and what was read in part are told apart
+//!   (`xfa::Part`).
 //!
 //! # Example
 //!

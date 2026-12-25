@@ -23,6 +23,8 @@
 //! Its fields are bound to its data for a unit each object of the template and
 //! each node of the data, and each group one is looked for in; and for memory
 //! what they're looked up by while that goes on, and what's kept of each.
+//! Comparing one with the AcroForm's spends a unit each 64 bytes of the
+//! field's full name, the two values and the items they're looked for in.
 
 /// How deep the field tree is read: a field this deep under `/Fields` or deeper
 /// is left out with [`Fault::TooDeep`](crate::Fault::TooDeep), and the tree

@@ -122,7 +122,7 @@ pub enum Fault {
     #[cfg(feature = "xfa")]
     XfaValue,
     /// An object of the XFA's template that's read, or a piece of one that is
-    /// (a `bind` or an `occur`, say), is based on a prototype (`use` or
+    /// (its `bind` or its `items`, say), is based on a prototype (`use` or
     /// `usehref`), which isn't followed: what it has from there, fields among
     /// it, isn't read.
     #[cfg(feature = "xfa")]

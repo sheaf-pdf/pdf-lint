@@ -11,7 +11,9 @@
 //! each by the [full name](Xfa::full_name) the AcroForm has it under, which
 //! [`Xfa::find`] looks one up by, and the datasets as [`Datasets`], the data's
 //! groups and values, each at its path. [`Xfa::value`] binds the one to the
-//! other: what the data holds for a field, or why there's nothing known.
+//! other: what the data holds for a field, or why there's nothing known. And
+//! [`Xfa::compare`] says whether that's what the AcroForm has for it, as far
+//! as that can be told ([`Agreement`]).
 //!
 //! What isn't there, what couldn't be read, and what was read in part are
 //! told apart ([`Part`]), so a form with no data is never taken for one whose
@@ -26,10 +28,11 @@
 //! is passed over, and an entity it declares isn't expanded.
 //!
 //! ```
+//! use pdf_forms::Form;
 //! use pdf_forms::pdf_objects::limits::Budget;
 //! use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_forms::pdf_objects::{Object, ObjectId, WithStreams, dict, resolve_fn};
-//! use pdf_forms::xfa::{Found, Part, Xfa, XfaValue};
+//! use pdf_forms::xfa::{Agreement, Found, Part, Xfa, XfaValue};
 //!
 //! let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 //!   <subform name="form1">
@@ -45,7 +48,13 @@
 //! let file = WithStreams::new(objects, |id: ObjectId, _: usize| {
 //!     Ok(if id.number == 5 { template } else { datasets }.as_bytes().to_vec())
 //! });
+//! let name = dict! {
+//!     "T" => Object::text("form1[0].name[0]"),
+//!     "FT" => Object::name("Tx"),
+//!     "V" => Object::text("Grace"),
+//! };
 //! let catalog = dict! { "AcroForm" => dict! {
+//!     "Fields" => vec![Object::from(name)],
 //!     "XFA" => vec![
 //!         Object::text("template"),
 //!         Object::reference(5),
@@ -70,6 +79,9 @@
 //!
 //! assert_eq!(xfa.value(0), Some(XfaValue::Text("Ada")));
 //! assert_eq!(xfa.value(1), Some(XfaValue::Text("1")));
+//! // The AcroForm's copy was changed, and the XFA's wasn't.
+//! let form = Form::read(file, &catalog, Rules::Pdfium, budget).unwrap().unwrap();
+//! assert_eq!(xfa.compare(&form, 0, budget).unwrap(), Some(Agreement::Differs));
 //! ```
 
 use std::fmt;
@@ -84,6 +96,7 @@ use crate::fault::Fault;
 use crate::limits::Caps;
 use crate::phases::phase;
 
+mod compare;
 mod datasets;
 #[cfg(any(test, fuzzing))]
 pub(crate) mod fuzz;
@@ -93,12 +106,15 @@ mod template;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_compare;
+#[cfg(test)]
 mod tests_template;
 #[cfg(test)]
 mod tests_values;
 mod values;
 mod xml;
 
+pub use compare::{Agreement, Untold};
 pub use datasets::{DataKind, DataNode, Datasets};
 pub use packets::{Packet, Packets};
 pub use template::{Bind, Found, Presence, XfaField, XfaFieldKind};
