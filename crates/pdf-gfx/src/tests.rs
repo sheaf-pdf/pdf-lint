@@ -3549,19 +3549,20 @@ fn a_two_byte_code_that_ends_in_zero_isnt_written_as_one() {
 }
 
 /// Over Adobe's CMaps of mixed bytes, whose code 0x20 is a collection's
-/// half-width space, read as U+2002, a space is that byte, and U+2002 keeps
-/// it; over one of two bytes a space is its own code.
+/// half-width space, read as U+0020 as PDFium reads it, a space is that byte,
+/// and U+2002, which no code reads as, is refused; over one of two bytes a
+/// space is its own code.
 #[cfg(all(feature = "text-layout", feature = "predefined-cmaps"))]
 #[test]
 fn a_space_over_the_predefined_cmaps_of_mixed_bytes_is_one_byte() {
     use crate::{LayoutFont, TextBoxStyle, layout_text};
 
     let store = Store::default();
-    for (cmap, ordering, space, en) in [
-        ("90ms-RKSJ-H", "Japan1", &b" "[..], Some(&b" "[..])),
-        ("GBK-EUC-H", "GB1", b" ", Some(b" ")),
-        ("ETen-B5-H", "CNS1", b" ", Some(b" ")),
-        ("UniJIS-UTF16-H", "Japan1", b"\0 ", None),
+    for (cmap, ordering, space, mixed) in [
+        ("90ms-RKSJ-H", "Japan1", &b" "[..], true),
+        ("GBK-EUC-H", "GB1", b" ", true),
+        ("ETen-B5-H", "CNS1", b" ", true),
+        ("UniJIS-UTF16-H", "Japan1", b"\0 ", false),
     ] {
         let font = font_of(
             &store,
@@ -3595,10 +3596,11 @@ fn a_space_over_the_predefined_cmaps_of_mixed_bytes_is_one_byte() {
             encoder.encode_char(ch, &mut code).then_some(code)
         };
         assert_eq!(code_of(' ').as_deref(), Some(space), "{cmap}");
-        if let Some(en) = en {
-            assert_eq!(code_of('\u{2002}').as_deref(), Some(en), "{cmap}");
+        if mixed {
+            assert_eq!(font.code_text(0x20).as_deref(), Some(" "), "{cmap}");
+            assert_eq!(code_of('\u{2002}'), None, "{cmap}");
             assert_eq!(encoder.char_advance(' '), Some(500.0), "{cmap}");
-            assert_eq!(written(&font, &encoder, ' ').as_deref(), Some(en));
+            assert_eq!(written(&font, &encoder, ' ').as_deref(), Some(space));
         }
         let laid = layout_text(
             &encoder,
