@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use pdf_content_streams::{
-    Blend, Color, Concat, FORM_DEPTH, FillRule, GState, Join, LineCap, LineJoin, Paint, Res,
-    Reserved, TextMode,
+    Blend, Color, Concat, ErrorKind, FORM_DEPTH, FillRule, GState, Join, LineCap, LineJoin, Paint,
+    Res, Reserved, TextMode,
 };
 use pdf_fonts::{Fonts, Std14};
+use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
@@ -2821,6 +2822,112 @@ fn text_page_reads_a_glyph_of_no_known_outline() {
     assert_eq!(page.text(), "A");
 }
 
+/// Content that doesn't lex to its end is read as far as it lexes, as PDFium
+/// (chromium/8152) reads it, and told: a string, a hex string, an array and an
+/// inline image left open each end the content, the text before them the page's. A
+/// form so cut ends alone, and what's drawn after it is read. Interpreting the same
+/// content stops with the error.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_reads_content_as_far_as_it_lexes() {
+    let shown = |content: &[u8]| {
+        let mut store = Store::default();
+        let cut = store.put_stream(
+            dict! { "Type" => Object::name("XObject"), "Subtype" => Object::name("Form") },
+            b"BT /F1 12 Tf 50 650 Td (in the form) Tj ET BT (cut".to_vec(),
+        );
+        let resources = Object::from(dict! {
+            "Font" => dict! { "F1" => Std14::Helvetica.dict() },
+            "XObject" => dict! { "Fm1" => cut },
+        });
+        let read = |sink: &mut Vec<(Place, Fault)>| {
+            crate::TextPage::extract_with(
+                store.as_streams(),
+                &Concat::new(&[content]),
+                Some(&resources),
+                &Fonts::default(),
+                crate::TextPageOpts::DEFAULT,
+                &mut Budget::default(),
+                sink,
+            )
+            .expect("read past what doesn't lex")
+        };
+        let mut told = Vec::new();
+        let page = read(&mut told);
+        let interpreted = interpret(
+            store.as_streams(),
+            &Concat::new(&[content]),
+            Some(&resources),
+            &Fonts::default(),
+            Opts::default(),
+            &mut Budget::default(),
+            |_| ControlFlow::Continue(()),
+        );
+        (page.text().to_string(), told, interpreted, cut)
+    };
+    let before = "BT /F1 12 Tf 50 700 Td (kept) Tj ET ";
+    // What's left open, the kind of error it is, and where in it the error is.
+    for (rest, kind, opens) in [
+        (
+            "BT /F1 12 Tf 50 600 Td (cut off mid str",
+            ErrorKind::String,
+            23,
+        ),
+        ("BT /F1 12 Tf 50 600 Td <48656c6c", ErrorKind::HexString, 23),
+        (
+            "BT /F1 12 Tf 50 600 Td [(lost) 20 (too) Tj",
+            ErrorKind::Array,
+            23,
+        ),
+        ("BI /W 1 /H 1 /BPC 8 /CS /G ID x", ErrorKind::InlineImage, 0),
+    ] {
+        let content = format!("{before}{rest}");
+        let (text, told, interpreted, _) = shown(content.as_bytes());
+        assert_eq!(text, "kept", "{rest}");
+        let at = before.len() + opens;
+        let error = pdf_content_streams::Error { at, kind };
+        assert!(
+            matches!(&told[..], [(_, Fault::ContentUnlexed(e))] if *e == error),
+            "{rest}: {told:?}"
+        );
+        assert!(
+            matches!(&interpreted, Err(Error::Content { form: None, error: e }) if *e == error),
+            "{rest}: {interpreted:?}"
+        );
+    }
+    // A string the page's second stream leaves open takes the third's bytes with it.
+    let streams: [&[u8]; 3] = [
+        before.as_bytes(),
+        b"BT /F1 12 Tf 50 600 Td (cut off mid str",
+        b"BT /F1 12 Tf 50 500 Td (third) Tj ET",
+    ];
+    let store = Store::default();
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => Std14::Helvetica.dict() } });
+    let page = crate::TextPage::extract(
+        store.as_streams(),
+        &Concat::new(&streams),
+        Some(&resources),
+        &Fonts::default(),
+        crate::TextPageOpts::DEFAULT,
+        &mut Budget::default(),
+    )
+    .expect("read past what doesn't lex");
+    assert_eq!(page.text(), "kept");
+    // A form cut short ends alone: the page goes on.
+    let content = format!("{before}/Fm1 Do BT /F1 12 Tf 50 600 Td (after) Tj ET");
+    let (text, told, interpreted, cut) = shown(content.as_bytes());
+    assert_eq!(text, "kept\nin the form\nafter");
+    assert!(
+        matches!(&told[..], [(place, Fault::ContentUnlexed(e))]
+            if e.kind == ErrorKind::String && place.object == Some(cut)),
+        "{told:?}"
+    );
+    assert!(
+        matches!(&interpreted, Err(Error::Content { form: Some(form), .. }) if *form == cut),
+        "{interpreted:?}"
+    );
+}
+
 /// The text in a rectangle that takes in every character is the page's text, and
 /// one that leaves some out has the rest as they read: a line with nothing in it
 /// isn't there, and a space drawn beside what's left out neither begins a line nor
@@ -4172,8 +4279,6 @@ fn default_appearance_parse_is_refused_past_a_content_cap() {
 /// What's left is given back however the reading ends.
 #[test]
 fn default_appearance_parse_spends_its_budget_and_gives_back_whats_left() {
-    use pdf_content_streams::ErrorKind;
-
     // One sample, its data compressed: decoded to find where it ends.
     let src =
         b"/Helv 12 Tf BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID x\x9cc\x00\x00\x00\x01\x00\x01 EI 0 g";
@@ -7759,7 +7864,6 @@ fn a_forms_frame_is_read_without_its_resources() {
 #[test]
 fn every_kind_of_access_fault_is_told_as_the_crates() {
     use pdf_objects::access::{self, FaultKind};
-    use pdf_objects::fault::Place;
 
     let id = ObjectId::new(7, 0);
     for &kind in FaultKind::ALL {

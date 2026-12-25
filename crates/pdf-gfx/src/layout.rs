@@ -42,7 +42,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::geom::{Matrix, Point, Quad, Rect, Rotation};
-use crate::interp::{Forms, Kind, Opts, Summary, Wants, holding, interpret_held};
+use crate::interp::{Forms, Kind, Opts, Summary, Unlexed, Wants, holding, interpret_held};
 use crate::marked::Marks;
 use crate::phases::phase;
 use crate::text::TextShow;
@@ -527,9 +527,16 @@ impl TextPage {
     /// as it's kept: each glyph placed, with its text, and what laying them out
     /// holds, the characters and lines of the page given back included.
     ///
+    /// Content that doesn't lex to its end, a string, an array, a dictionary or
+    /// an inline image the file leaves open, is read as far as it lexes, as
+    /// PDFium reads it: the page has the text drawn before it, and a form so cut
+    /// the text of what it's drawn in ([`Fault::ContentUnlexed`]).
+    ///
     /// # Errors
     ///
-    /// Propagates any [`Error`] returned by [`interpret_with`](crate::interpret_with), and
+    /// Propagates any [`Error`] returned by [`interpret_with`](crate::interpret_with)
+    /// but [`Error::Content`] for content that doesn't lex to its end, which is
+    /// none here (a cap of `pdf-content-streams` passed still is), and
     /// [`Error::Budget`] where what's kept is past what's left of `budget`'s
     /// memory.
     pub fn extract<'a, S>(
@@ -607,6 +614,7 @@ impl TextPage {
             interp_opts,
             budget,
             held,
+            Unlexed::Ends,
             sink,
             &mut |ev| {
                 let op = OpKey {

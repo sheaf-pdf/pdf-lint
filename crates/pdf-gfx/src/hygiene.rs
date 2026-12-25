@@ -70,6 +70,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         },
         Fault::DefaultAppearanceTextMode { at: 9 },
         Fault::DefaultAppearanceNoFont,
+        Fault::ContentUnlexed(lexed),
     ];
     let mut said: Vec<String> = faults.iter().map(ToString::to_string).collect();
     assert_eq!(

@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_content_streams::{
-    Concat, FORM_DEPTH, ImageStream, InlineImage, Operand, Operation, Operator, Operators, Paint,
-    ResCx, operations,
+    Concat, ErrorKind, FORM_DEPTH, ImageStream, InlineImage, Operand, Operation, Operator,
+    Operators, Paint, ResCx, operations,
 };
 use pdf_fonts::{Error as FontError, FontId, FontKind, FontScope, Fonts};
 use pdf_objects::fault::{Place, Sink};
@@ -423,7 +423,16 @@ where
     phase!(DEBUG, "interpret", bytes = content.bytes().len());
     holding(content, budget, |budget, held| {
         interpret_held(
-            objects, content, resources, fonts, opts, budget, held, sink, &mut visit,
+            objects,
+            content,
+            resources,
+            fonts,
+            opts,
+            budget,
+            held,
+            Unlexed::Fails,
+            sink,
+            &mut visit,
         )
     })
 }
@@ -448,10 +457,38 @@ pub(crate) fn holding<T>(
     ran
 }
 
+/// What an interpretation makes of content that stops lexing for the file's own
+/// damage: a string, an array, a dictionary or an inline image that doesn't end
+/// ([`cut_short`]). A cap of `pdf-content-streams` passed fails either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unlexed {
+    /// [`Error::Content`], as [`interpret`] says.
+    Fails,
+    /// The stream ends there, the page's or a form's, as it ends where its bytes
+    /// do, and it's told ([`Fault::ContentUnlexed`]): what a form is drawn in goes
+    /// on. As PDFium reads one, which is what a page's text wants
+    /// ([`TextPage`](crate::TextPage)).
+    Ends,
+}
+
+/// Whether `kind` is of content that doesn't lex to its end, the file's damage,
+/// and no cap passed: what's left of the content is all inside what doesn't end.
+const fn cut_short(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::String
+            | ErrorKind::HexString
+            | ErrorKind::Array
+            | ErrorKind::Dict
+            | ErrorKind::InlineImage
+    )
+}
+
 /// Interprets `content` as [`interpret_with`] does, the content held by the
 /// caller and charged by it ([`holding`]): it charges nothing for the content,
 /// and adds to `held` the bytes of each form's stream it charges as it reads one,
 /// on every path, for the caller to give back once the run's forms are let go.
+/// Content that doesn't lex to its end is `unlexed`'s to say.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn interpret_held<'o, O, S>(
     objects: O,
@@ -461,6 +498,7 @@ pub(crate) fn interpret_held<'o, O, S>(
     opts: Opts,
     budget: &mut Budget,
     held: &mut usize,
+    unlexed: Unlexed,
     sink: &mut S,
     visit: &mut dyn FnMut(Event<'_>) -> ControlFlow<()>,
 ) -> Result<Summary, Error>
@@ -476,6 +514,7 @@ where
         page_res: &page_res,
         fonts: fonts.scope(),
         opts,
+        unlexed,
         visit,
         summary: Summary::default(),
         saved: 0,
@@ -517,6 +556,7 @@ struct Run<'a, 'c, 'o, O, S: ?Sized> {
     page_res: &'a ResCx,
     fonts: FontScope<'a>,
     opts: Opts,
+    unlexed: Unlexed,
     visit: &'a mut dyn FnMut(Event<'_>) -> ControlFlow<()>,
     summary: Summary,
     saved: usize,
@@ -680,6 +720,10 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             };
             let stepped = match step {
                 Ok(step) => self.step(frame, &mut local, step),
+                Err(error) if self.unlexed == Unlexed::Ends && cut_short(error.kind) => {
+                    self.tell_at(frame, error.at, Fault::ContentUnlexed(error));
+                    break Ok(());
+                }
                 Err(error) => Err(Stop::from(error)),
             };
             if stepped.is_err() {

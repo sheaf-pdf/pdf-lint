@@ -48,7 +48,7 @@ use crate::encode::{
 use crate::error::{Error, Unwritable};
 use crate::fault::Fault;
 use crate::geom::{Matrix, PageGeom, Point, Rect, Rotation};
-use crate::interp::{Event, Forms, Kind, Opts, Wants, holding, interpret_held};
+use crate::interp::{Event, Forms, Kind, Opts, Unlexed, Wants, holding, interpret_held};
 use crate::phases::phase;
 use crate::state::{State, nums};
 
@@ -1029,6 +1029,7 @@ where
         opts,
         budget,
         held,
+        Unlexed::Fails,
         sink,
         &mut |event| {
             match event.kind {
@@ -1487,6 +1488,7 @@ where
             },
             budget,
             &mut scanned,
+            Unlexed::Fails,
             &mut (),
             &mut |event| {
                 if let Kind::MarkedBegin(mark) = event.kind
@@ -1627,6 +1629,7 @@ where
         interp_opts,
         budget,
         held,
+        Unlexed::Fails,
         sink,
         &mut |mut event| {
             match &event.kind {
