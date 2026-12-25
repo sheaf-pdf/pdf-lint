@@ -22,7 +22,7 @@ use crate::read::{Reader, locked_string};
 pub struct Packets<'o> {
     list: Vec<Packet<'o>>,
     /// Whether they're the one stream that holds the whole.
-    whole: bool,
+    pub(super) whole: bool,
 }
 
 /// One packet of a form's `/XFA`: its name and the stream that holds it.
@@ -137,7 +137,7 @@ impl<'o> Packets<'o> {
     }
 
     /// Every packet of a name.
-    fn named(&self, name: &str) -> impl Iterator<Item = &Packet<'o>> {
+    pub(super) fn named(&self, name: &str) -> impl Iterator<Item = &Packet<'o>> {
         (self.list.iter()).filter(move |packet| packet.name == Some(name.as_bytes()))
     }
 }
@@ -272,7 +272,7 @@ impl fmt::Debug for Packet<'_> {
 /// # Errors
 ///
 /// Why it was refused, where that's the caller's.
-fn gone_without<S: Sink<Fault> + ?Sized>(
+pub(super) fn gone_without<S: Sink<Fault> + ?Sized>(
     stream: ObjectId,
     refused: Refused,
     sink: &mut S,

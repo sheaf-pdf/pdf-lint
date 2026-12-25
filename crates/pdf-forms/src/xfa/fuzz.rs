@@ -3,9 +3,10 @@
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Resolve, Streams};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, WithStreams, dict, resolve_fn};
 
-use super::Packets;
+use super::{DataKind, Datasets, Packets, Part, Xfa};
+use crate::limits::Caps;
 use crate::{Error, Fault, FormKind};
 
 /// Seeds as [`crate::fuzz::SEEDS`] are, whose forms have XFA: a template and
@@ -23,13 +24,27 @@ pub(crate) const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"windows-1252\"?><datasets/>",
 ];
 
-/// Reads the XFA of `catalog`'s form: its packets some exactly where the
-/// form's kind has XFA, and each one's data, alike under `&mut ()` and a `Vec`
-/// sink, or refused.
+/// Reads `data` as the one stream of a form's XFA, and as a datasets packet.
+pub(crate) fn check(data: &[u8]) {
+    let stream = Object::stream(dict! {});
+    let objects = resolve_fn(|id: ObjectId| (id.number == 1).then_some(&stream));
+    let file = WithStreams::new(objects, |_: ObjectId, _: usize| Ok(data.to_vec()));
+    let named = Object::from(vec![Object::text("datasets"), Object::reference(1)]);
+    let catalogs =
+        [Object::reference(1), named].map(|xfa| dict! { "AcroForm" => dict! { "XFA" => xfa } });
+    for catalog in &catalogs {
+        read(file, catalog, Rules::Pdfium, &Caps::DEFAULT);
+    }
+}
+
+/// Reads the XFA of `catalog`'s form, held to `caps`: its packets some exactly where the
+/// form's kind has XFA, and its data a tree whose paths find their nodes; each
+/// alike under `&mut ()` and a `Vec` sink, or refused.
 pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
     objects: O,
     catalog: &'o Dict,
     rules: Rules,
+    caps: &Caps,
 ) {
     // Room for a small packet, and little enough for one to run out of.
     let bounds = Bounds::DEFAULT.with_work(1 << 10).with_memory(1 << 15);
@@ -42,6 +57,25 @@ pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
     for packet in packets.iter().flatten().flat_map(Packets::iter) {
         let _ = alike(&bounds, |budget, sink| packet.data(&objects, budget, sink));
     }
+    let read = alike(&bounds, |budget, sink| {
+        let read = Xfa::read_under(objects, catalog, rules, caps, budget, sink)?;
+        Ok(read.map(|xfa| {
+            holds(xfa.data());
+            let nodes: Vec<_> = (xfa.data().nodes())
+                .map(|node| (format!("{node:?}"), node.text().map(str::to_owned)))
+                .collect();
+            (format!("{xfa:?}"), xfa, nodes)
+        }))
+    });
+    let Ok(Some((_, xfa, _))) = read else { return };
+    assert_eq!(xfa.packets(), &packets.unwrap().unwrap());
+    let whole = xfa.packets().iter().any(|packet| packet.name().is_none());
+    match xfa.datasets() {
+        Part::Absent => assert!(whole || xfa.packets().get("datasets").is_none()),
+        Part::Unread(_) => {}
+        Part::Read { .. } => return,
+    }
+    assert!(xfa.data().is_empty());
 }
 
 /// What `call` gives within a budget of `bounds`, held to be the same
@@ -58,4 +92,23 @@ fn alike<T: std::fmt::Debug>(
         assert!(!fault.to_string().contains('\n'));
     }
     quiet
+}
+
+/// Holds `data` to a tree: each node after the one it's in, found by its path
+/// and by no other's, a value's text or its loss.
+fn holds(data: &Datasets) {
+    for (index, node) in data.nodes().enumerate() {
+        assert_eq!(node.index(), index);
+        assert!(node.parent().is_none_or(|parent| parent < index));
+        let path = data.path(index).expect("each node has a path");
+        let found = data.get(&path).expect("a node's path finds it");
+        assert_eq!(found.index(), index, "{path}");
+        let lost = node.is_lost();
+        assert_eq!(
+            node.text().is_some(),
+            node.kind() == DataKind::Value && !lost
+        );
+        assert!(!lost || node.kind() == DataKind::Value);
+        assert!(!node.is_nil() || node.text().is_none_or(str::is_empty));
+    }
 }

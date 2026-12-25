@@ -97,8 +97,9 @@ fn public_types_are_send_and_sync() {
     check::<crate::FormKind>();
     #[cfg(feature = "xfa")]
     {
-        check::<crate::xfa::Packets<'static>>();
-        check::<crate::xfa::Packet<'static>>();
+        check::<crate::xfa::Xfa<'static>>();
+        check::<crate::xfa::DataNode<'static>>();
+        check::<crate::xfa::Part>();
     }
 }
 

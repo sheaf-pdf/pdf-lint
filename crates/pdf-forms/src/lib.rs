@@ -67,7 +67,10 @@
 //!   an annotation's is, made a `pdf_annots::SynthesizedAp` (`From`, with
 //!   `text-layout`) and applied into a store.
 //! - With `xfa`, the `xfa` module reads a form's XFA copy and changes nothing:
-//!   `xfa::Packets::read` finds the packets of `/XFA` by name, decoding none.
+//!   `xfa::Packets::read` finds the packets of `/XFA` by name, decoding none,
+//!   and `xfa::Xfa::read` reads the data its datasets hold, each value at its
+//!   path (`xfa::Datasets::get`). What's absent, what doesn't read and what
+//!   was read in part are told apart (`xfa::Part`).
 //!
 //! # Example
 //!
@@ -202,5 +205,7 @@ pub use field::{
 pub use form::Form;
 pub use kind::FormKind;
 pub use limits::{COMB_CELLS, Cap, FIELD_DEPTH};
+#[cfg(feature = "xfa")]
+pub use limits::{XFA_BINDINGS, XFA_DEPTH};
 pub use pages::{FormPage, Placed};
 pub use pdf_annots::Quadding;

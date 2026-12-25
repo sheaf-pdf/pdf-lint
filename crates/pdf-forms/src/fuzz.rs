@@ -124,10 +124,11 @@
 //!    `Form::alternate_name`, none of the text past the budget's memory,
 //!    `Form::additional_actions`, and `Form::scripts` of a few triggers, a
 //!    script only of an event that has a JavaScript action.
-//! 10. The form's XFA (`xfa`): its packets, some exactly where
-//!     `FormKind::has_xfa` says so, and each one's data, alike under `&mut ()`
-//!     and a `Vec` sink, within the budget or refused for it; no fault's
-//!     message past a line.
+//! 10. The form's XFA (`xfa`), and the input as its one packet: its packets,
+//!     some exactly where `FormKind::has_xfa` says so, each one's data, and
+//!     what the datasets hold, alike under `&mut ()` and a `Vec` sink, within
+//!     the budget or refused for it; the data a tree, each node found by its
+//!     path; no fault's message past a line.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 
@@ -279,6 +280,8 @@ pub fn check(data: &[u8]) {
         .collect();
     read(parsed.objects(), &parsed.catalog, &pages);
     check_group(data);
+    #[cfg(feature = "xfa")]
+    crate::xfa::fuzz::check(data);
     #[cfg(feature = "text-layout")]
     check_buttons(data);
     #[cfg(feature = "text-layout")]
@@ -381,6 +384,10 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(
         caps: Caps {
             depth: 4,
             comb_cells: 1 << 6,
+            #[cfg(feature = "xfa")]
+            xfa_depth: 8,
+            #[cfg(feature = "xfa")]
+            xfa_bindings: 4,
         },
     };
     // Each page once, then the first again.
@@ -392,7 +399,7 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(
 
     for rules in [Rules::Iso, Rules::Pdfium] {
         #[cfg(feature = "xfa")]
-        crate::xfa::fuzz::read(objects, catalog, rules);
+        crate::xfa::fuzz::read(objects, catalog, rules, &within.caps);
         let caps = &within.caps;
         let alone = both(|sink| {
             Form::read_under(objects, catalog, rules, caps, &mut within.budget(), sink)

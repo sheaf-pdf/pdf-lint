@@ -94,6 +94,33 @@ pub enum Fault {
     /// ([`Packets::read`](crate::xfa::Packets::read)).
     #[cfg(feature = "xfa")]
     XfaPairSkipped(usize),
+    /// The XFA has a second packet of this name; the first is read.
+    #[cfg(feature = "xfa")]
+    XfaPacketTwice(&'static str),
+    /// Nothing of the XFA's packet of this name was read, for a reason of its
+    /// own. (One whose stream doesn't decode is
+    /// [`DamagedObject`](Self::DamagedObject) or
+    /// [`Undecoded`](Self::Undecoded), and one that stopped before the part
+    /// began [`XfaStopped`](Self::XfaStopped).)
+    #[cfg(feature = "xfa")]
+    XfaUnread {
+        /// The packet's name.
+        packet: &'static str,
+        /// Why it wasn't read.
+        why: crate::xfa::Unread,
+    },
+    /// The read of an XFA packet stopped; what came before is kept.
+    #[cfg(feature = "xfa")]
+    XfaStopped(crate::xfa::Stop),
+    /// An attribute in an XFA packet doesn't read: it has no quotes or no
+    /// value, or an entity that isn't known in one that's read. The element's
+    /// others are read.
+    #[cfg(feature = "xfa")]
+    XfaAttribute,
+    /// A value of the XFA's data holds a reference that stands for nothing
+    /// known, or an `&` that starts none, so its text isn't given.
+    #[cfg(feature = "xfa")]
+    XfaValue,
 }
 
 impl From<pdf_annots::Fault> for Fault {
@@ -146,6 +173,20 @@ impl fmt::Display for Fault {
             #[cfg(feature = "xfa")]
             Self::XfaPairSkipped(index) => {
                 write!(f, "pair {index} of /XFA is not a name and a stream")
+            }
+            #[cfg(feature = "xfa")]
+            Self::XfaPacketTwice(packet) => write!(f, "/XFA has more than one {packet} packet"),
+            #[cfg(feature = "xfa")]
+            Self::XfaUnread { packet, why } => {
+                write!(f, "/XFA's {packet} packet isn't read: {why}")
+            }
+            #[cfg(feature = "xfa")]
+            Self::XfaStopped(stop) => write!(f, "{stop}"),
+            #[cfg(feature = "xfa")]
+            Self::XfaAttribute => f.write_str("an attribute in an XFA packet doesn't read"),
+            #[cfg(feature = "xfa")]
+            Self::XfaValue => {
+                f.write_str("a value of the XFA's data holds a reference to nothing known")
             }
         }
     }

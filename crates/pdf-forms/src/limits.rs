@@ -17,8 +17,9 @@
 //! for it: a string many of them reach by reference is kept, and charged, once
 //! for each. A reference is followed as far as `pdf-objects`' `HOPS`.
 //!
-//! A form's XFA (`xfa`) spends a unit of work each pair of `/XFA`'s array, and
-//! memory each packet found.
+//! A form's XFA (`xfa`) spends a unit of work each pair of `/XFA`'s array, each
+//! 64 bytes of a packet read, and each element, attribute and reference of its
+//! XML; and of memory a packet's data while it's read, and what's kept of it.
 
 /// How deep the field tree is read: a field this deep under `/Fields` or deeper
 /// is left out with [`Fault::TooDeep`](crate::Fault::TooDeep), and the tree
@@ -32,6 +33,20 @@ pub const FIELD_DEPTH: usize = 64;
 /// appearance holds (kind 4, as `pdf_objects::limits` has the kinds).
 pub const COMB_CELLS: usize = 1_024;
 
+/// How many levels of an XFA packet's elements are read (`xfa`); at a deeper
+/// one the read stops, [`StopWhy::TooDeep`](crate::xfa::StopWhy::TooDeep)
+/// (kind 4, as `pdf_objects::limits` has the kinds: a number of ours, which no
+/// real form comes near).
+#[cfg(feature = "xfa")]
+pub const XFA_DEPTH: usize = 256;
+
+/// How many namespaces may be bound at once in an XFA packet, on the elements
+/// open at any point (`xfa`); past it the read stops,
+/// [`StopWhy::TooManyBindings`](crate::xfa::StopWhy::TooManyBindings) (kind 4:
+/// a number of ours, as each name read looks through those bound).
+#[cfg(feature = "xfa")]
+pub const XFA_BINDINGS: usize = 128;
+
 /// The constants a read or an appearance is held to, which this crate's own
 /// tests and fuzz body set small: the public paths take [`Caps::DEFAULT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +56,12 @@ pub(crate) struct Caps {
     /// [`COMB_CELLS`].
     #[cfg_attr(not(feature = "text-layout"), allow(dead_code))]
     pub(crate) comb_cells: usize,
+    /// [`XFA_DEPTH`].
+    #[cfg(feature = "xfa")]
+    pub(crate) xfa_depth: usize,
+    /// [`XFA_BINDINGS`].
+    #[cfg(feature = "xfa")]
+    pub(crate) xfa_bindings: usize,
 }
 
 impl Caps {
@@ -48,6 +69,10 @@ impl Caps {
     pub(crate) const DEFAULT: Caps = Caps {
         depth: FIELD_DEPTH,
         comb_cells: COMB_CELLS,
+        #[cfg(feature = "xfa")]
+        xfa_depth: XFA_DEPTH,
+        #[cfg(feature = "xfa")]
+        xfa_bindings: XFA_BINDINGS,
     };
 }
 

@@ -1111,6 +1111,7 @@ dependencies = [
  "pdf-objects",
  "pdf-semantics",
  "pdf-structure",
+ "quick-xml",
  "thiserror",
  "tracing",
  "unicode-normalization",
