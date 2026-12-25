@@ -73,7 +73,7 @@ mod xml;
 
 pub use datasets::{DataKind, DataNode, Datasets};
 pub use packets::{Packet, Packets};
-pub use template::{XfaField, XfaFieldKind};
+pub use template::{Bind, Presence, XfaField, XfaFieldKind};
 
 use packets::gone_without;
 use template::Fields;

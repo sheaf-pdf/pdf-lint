@@ -21,7 +21,7 @@ pub(crate) const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /Fields [] /XFA 1 0 R >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"UTF-8\"?><xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"/><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f><a>1</a></f></xfa:data></xfa:datasets></xdp:xdp>",
     b"<< /AcroForm << /XFA 1 0 R >> >>\xff[2 0 R 3 0 R (datasets) 4 0 R (datasets) 5 0 R /config 3 0 R (odd)]\xff(template)\xff<< >>\nstream\n<template/>\xff3 0 R\xff<< >>\nstream\n<datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"/>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<!DOCTYPE d [<!ENTITY e \"1\">]><datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"><data><a bad>&e;</a><b>fish & chips</b><c>1</d></data></datasets>",
-    b"<< /AcroForm << /XFA 1 0 R >> >>\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\"><subform name=\"f\"><pageSet><pageArea name=\"P\"><field name=\"a\"/></pageArea><pageArea/></pageSet><proto><field name=\"p\"/></proto><subform><field name=\"a.b\"/><draw name=\"a\"/><field/></subform><area name=\"r\"><field name=\"a\"/></area><subformSet><exclGroup name=\"g\"><field/></exclGroup><exclGroup><field name=\"a\"/></exclGroup></subformSet><field name=\"a\"/><field name=\"#field\"/></subform></template>",
+    b"<< /AcroForm << /XFA 1 0 R >> >>\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\"><subform name=\"f\"><pageSet><pageArea name=\"P\"><field name=\"a\"/></pageArea><pageArea/></pageSet><proto><field name=\"p\"/></proto><subform><field name=\"a.b\"/><draw name=\"a\"/><field/></subform><area name=\"r\"><field name=\"a\" presence=\"hidden\"><bind match=\"dataRef\" ref=\"$.a[*]\"/><assist><toolTip>a &amp;\n b</toolTip><speak disable=\"1\">c<b> d</b></speak></assist></field></area><subformSet><subform name=\"s\" presence=\"inactive\"><field use=\"#p\"><bind match=\"global\"/><assist><toolTip>&no;</toolTip></assist></field></subform><exclGroup name=\"g\"><bind match=\"none\"/><field/></exclGroup><exclGroup><field name=\"a\"/></exclGroup></subformSet><field name=\"a\"/><field name=\"#field\"/></subform></template>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<\0d\0/\0>\0",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"windows-1252\"?><datasets/>",
 ];
@@ -76,6 +76,12 @@ pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
             let nodes: Vec<_> = (xfa.data().nodes())
                 .map(|node| (format!("{node:?}"), node.text().map(str::to_owned)))
                 .collect();
+            for field in xfa.fields() {
+                assert!(field.effective_presence() >= field.presence());
+                for text in [field.tooltip(), field.speak()].into_iter().flatten() {
+                    assert!(text.split(' ').all(|word| !word.is_empty()));
+                }
+            }
             let fields = format!("{:?}", xfa.fields());
             (format!("{xfa:?}"), xfa, nodes, names, fields)
         }))

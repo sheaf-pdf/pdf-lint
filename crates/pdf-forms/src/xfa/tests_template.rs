@@ -7,7 +7,7 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{ObjectId, WithStreams};
 
 use super::tests::{A, B, WHOLE, catalog, datasets, objects, text, to};
-use super::{Encoding, Part, Stop, StopWhy, Unread, Xfa, XfaFieldKind};
+use super::{Bind, Encoding, Part, Presence, Stop, StopWhy, Unread, Xfa, XfaField, XfaFieldKind};
 use crate::hygiene::{bounded, long, one_line};
 use crate::limits::Caps;
 use crate::{Error, Fault};
@@ -489,7 +489,7 @@ fn a_long_name_over_many_fields_is_kept_once() {
 fn debug_is_bounded() {
     let long = long();
     let packet = template(&format!(
-        "<field name=\"{long}\"/><subform name=\"{long}&{long};\"/><{long} {long}/></{long}>"
+        "<field name=\"{long}\"><bind match=\"dataRef\" ref=\"{long}\"/><assist><toolTip>{long}</toolTip><speak>{long}</speak></assist></field><subform name=\"{long}&{long};\"/><{long} {long}/></{long}>"
     ));
     let packets = [(Some("template"), packet.as_bytes())];
     let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, told| {
@@ -505,4 +505,304 @@ fn debug_is_bounded() {
         one_line(&fault.to_string());
         assert!(!fault.to_string().contains("sss"), "{fault}");
     }
+}
+
+/// What `with` makes of each field of a template that holds `inside`, which
+/// reads whole, and what's told.
+fn fields<T>(inside: &str, with: impl Fn(&XfaField) -> T) -> (Vec<T>, Vec<Fault>) {
+    let packet = template(inside);
+    let packets = [(Some("template"), packet.as_bytes())];
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, told| {
+        assert_eq!(xfa.template(), &WHOLE, "{inside}");
+        assert!(xfa.fields().iter().all(|field| !field.is_cut()));
+        let told = told.into_iter().map(|(_, fault)| fault).collect();
+        (xfa.fields().iter().map(&with).collect(), told)
+    });
+    read.unwrap()
+}
+
+/// A field binds as its first `bind` says, a container's no field's.
+#[test]
+fn a_field_binds_as_its_bind_says() {
+    let field = |inside: &str| format!("<field>{inside}</field>");
+    let path = |path: &str| Bind::DataRef(path.into());
+    for (inside, bind) in [
+        ("", Bind::Once),
+        ("<bind/>", Bind::Once),
+        ("<bind match=\"once\" ref=\"$.a\"/>", Bind::Once),
+        ("<bind match=\"other\"/>", Bind::Once),
+        ("<bind match=\"none\"/>", Bind::None),
+        ("<bind match=\"global\"/>", Bind::Global),
+        (
+            "<bind match=\"dataRef\" ref=\"$.a&#46;b[*]\"/>",
+            path("$.a.b[*]"),
+        ),
+        ("<bind match=\"dataRef\"/>", path("")),
+        ("<bind/><bind match=\"none\"/>", Bind::Once),
+        ("<bind match=\"none\"><picture/></bind><bind/>", Bind::None),
+        ("<x:bind xmlns:x=\"x\" match=\"none\"/>", Bind::Once),
+        ("<ui><bind match=\"none\"/></ui>", Bind::Once),
+    ] {
+        let group =
+            format!("<exclGroup>{inside}<field><bind match=\"global\"/></field></exclGroup>");
+        let read = fields(&(field(inside) + &group), |field| field.bind().clone());
+        assert_eq!(read, (vec![bind.clone(), bind], vec![]), "{inside}");
+    }
+    let inside =
+        "<subform><field><bind match=\"global\"/></field><bind match=\"none\"/><field/></subform>";
+    let read = fields(inside, |field| field.bind().clone());
+    assert_eq!(read.0, [Bind::Global, Bind::Once]);
+    // One that doesn't read is told, and says nothing.
+    let read = fields(&field("<bind match=\"&no;\"/>"), |field| {
+        field.bind().clone()
+    });
+    assert_eq!(read, (vec![Bind::Once], vec![Fault::XfaAttribute]));
+}
+
+/// A field's tooltip and spoken text are its own `assist`'s, the first of
+/// each, white space in them made one space.
+#[test]
+fn a_field_has_the_texts_of_its_assist() {
+    let texts = |field: &XfaField| {
+        let own = |text: Option<&str>| text.map(str::to_owned);
+        let alternate = field.alternate_text();
+        assert_eq!(alternate, field.tooltip().or(field.speak()));
+        (
+            own(field.tooltip()),
+            own(field.speak()),
+            field.speak_is_disabled(),
+        )
+    };
+    let some = |text: &str| Some(text.to_owned());
+    for (assist, expected) in [
+        ("<toolTip>tip</toolTip>", (some("tip"), None, false)),
+        (
+            "<speak disable=\"1\">said</speak>",
+            (None, some("said"), true),
+        ),
+        (
+            "<speak disable=\"0\" priority=\"toolTip\">said</speak><toolTip>tip</toolTip>",
+            (some("tip"), some("said"), false),
+        ),
+        (
+            "<toolTip>\r\n a\t&#160;b<!-- no -->c <![CDATA[ <d>]]>&amp;&#x20;&#233; </toolTip>",
+            (some("a bc <d>& \u{e9}"), None, false),
+        ),
+        (
+            "<toolTip>a<b>b <i>c</i></b>d</toolTip>",
+            (some("ab cd"), None, false),
+        ),
+        ("<toolTip/><toolTip>second</toolTip>", (None, None, false)),
+        ("<toolTip> \n </toolTip><speak/>", (None, None, false)),
+        (
+            "<speak>1</speak><speak disable=\"1\">2</speak>",
+            (None, some("1"), false),
+        ),
+        ("<other><toolTip>no</toolTip></other>", (None, None, false)),
+        (
+            "<x:toolTip xmlns:x=\"x\">no</x:toolTip>",
+            (None, None, false),
+        ),
+    ] {
+        let inside = format!(
+            "<field><toolTip>no</toolTip><assist>{assist}</assist></field>\
+             <exclGroup><assist>{assist}</assist>\
+             <field><assist><toolTip>no</toolTip></assist></field></exclGroup>\
+             <subform><assist><toolTip>no</toolTip></assist><field/></subform>"
+        );
+        let read = fields(&inside, texts);
+        let each = vec![expected.clone(), expected, (None, None, false)];
+        assert_eq!(read, (each, vec![]), "{assist}");
+    }
+}
+
+/// A text with a reference to nothing known isn't given in part, and is told
+/// once; the field's other text is given.
+#[test]
+fn a_text_with_an_unknown_reference_is_lost() {
+    let texts = |field: &XfaField| {
+        let own = |text: Option<&str>| text.map(str::to_owned);
+        (own(field.tooltip()), own(field.alternate_text()))
+    };
+    let inside = "<field><assist><toolTip>one &two; <b>&three;</b> four</toolTip>\
+                  <speak>said</speak></assist></field>\
+                  <field><assist><toolTip>fish & chips</toolTip></assist></field>\
+                  <field><assist><toolTip>whole</toolTip></assist></field>";
+    let (read, told) = fields(inside, texts);
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        read,
+        [
+            (None, some("said")),
+            (None, None),
+            (some("whole"), some("whole")),
+        ]
+    );
+    assert_eq!(told, [Fault::XfaValue, Fault::XfaValue]);
+}
+
+/// A field's presence is its own, and in effect the strongest of its own and
+/// those of the subforms it's in.
+#[test]
+fn a_field_is_as_hidden_as_what_its_in() {
+    use Presence::{Hidden, Inactive, Invisible, Visible};
+    let inside = "<field/><field presence=\"visible\"/><field presence=\"other\"/>\
+        <field presence=\"invisible\"/><exclGroup presence=\"hidden\"/><field presence=\"inactive\"/>\
+        <subform presence=\"hidden\"><field/><field presence=\"invisible\"/>\
+        <area presence=\"inactive\"><subformSet><subform name=\"s\" presence=\"visible\"><field/>\
+        <field presence=\"inactive\"/></subform></subformSet></area>\
+        <subform presence=\"inactive\"><field presence=\"hidden\"/></subform>\
+        <pageSet presence=\"inactive\"><pageArea presence=\"inactive\"><field/></pageArea></pageSet>\
+        </subform><field/>";
+    let read = fields(inside, |field| {
+        (field.presence(), field.effective_presence())
+    });
+    assert_eq!(read.1, []);
+    assert_eq!(
+        read.0,
+        [
+            (Visible, Visible),
+            (Visible, Visible),
+            (Visible, Visible),
+            (Invisible, Invisible),
+            (Hidden, Hidden),
+            (Inactive, Inactive),
+            (Visible, Hidden),
+            (Invisible, Hidden),
+            (Visible, Hidden),
+            (Inactive, Inactive),
+            (Hidden, Inactive),
+            (Visible, Hidden),
+            (Visible, Visible),
+        ]
+    );
+    assert!(Visible < Invisible && Invisible < Hidden && Hidden < Inactive);
+}
+
+/// A prototype isn't followed: what's based on one is told, and a field that
+/// is, or whose pieces are, says so.
+#[test]
+fn a_prototype_is_told_and_not_followed() {
+    let inside = "<proto><field id=\"p\" use=\"#q\"><bind match=\"none\"/></field></proto>\
+        <field use=\"#p\"/><field usehref=\"a.xdp#p\"/><field use=\"\" usehref=\"\"/>\
+        <field><bind use=\"#b\"/></field><field><assist use=\"#a\"/></field>\
+        <field><assist><toolTip use=\"#t\"/><speak usehref=\"#s\">said</speak></assist></field>\
+        <field><ui use=\"#u\"/><assist><other use=\"#o\"/></assist></field>\
+        <draw use=\"#d\"/><subform use=\"#f\"><field/></subform><exclGroup use=\"#g\"/>";
+    let (read, told) = fields(inside, |field| {
+        assert_eq!(field.bind(), &Bind::Once);
+        field.has_prototype()
+    });
+    assert_eq!(
+        read,
+        [true, true, false, true, true, true, false, false, true]
+    );
+    assert_eq!(told, vec![Fault::XfaPrototype; 8]);
+}
+
+/// A field the read stopped in says so, and gives no text cut short.
+#[test]
+fn a_field_a_stop_is_in_is_cut() {
+    let whole = template(
+        "<field name=\"a\"/><field name=\"b\" presence=\"hidden\"><bind match=\"none\"/>\
+         <assist><toolTip>one</toolTip><speak>two</speak></assist></field><field name=\"c\"/>",
+    );
+    let of = |until: &str| {
+        let packet = &whole[..whole.find(until).unwrap()];
+        let packets = [(Some("template"), packet.as_bytes())];
+        let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+            let fields = xfa.fields().iter().map(|field| {
+                let (tooltip, speak) = (field.tooltip().is_some(), field.speak().is_some());
+                (field.is_cut(), field.bind().clone(), tooltip, speak)
+            });
+            fields.collect::<Vec<_>>()
+        });
+        read.unwrap()
+    };
+    let a = (false, Bind::Once, false, false);
+    let b = |cut, bind, tooltip, speak| vec![a.clone(), (cut, bind, tooltip, speak)];
+    assert_eq!(of("<bind"), b(true, Bind::Once, false, false));
+    assert_eq!(of("<assist"), b(true, Bind::None, false, false));
+    assert_eq!(of("</toolTip"), b(true, Bind::None, false, false));
+    assert_eq!(of("wo</speak"), b(true, Bind::None, true, false));
+    assert_eq!(of("<field name=\"c\""), b(false, Bind::None, true, true));
+}
+
+/// A template of the shapes real forms have, each with its name and what it
+/// says for one who can't see it.
+#[test]
+fn a_form_reads_as_its_designer_named_it() {
+    let packet = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">\
+        <template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\">\n\
+        <subform name=\"topmostSubform\"><subform name=\"Page1\"><bind match=\"none\"/>\n  \
+        <draw name=\"c1_1\"/>\n  \
+        <field name=\"f1_01\"><assist><speak disable=\"1\">Your first name</speak></assist></field>\n  \
+        <field name=\"f1_01\"><assist><toolTip>Second &amp; last</toolTip><speak>not this</speak></assist></field>\n  \
+        <field name=\"c1_1\"><items><integer>1</integer><integer>0</integer></items></field>\n  \
+        <exclGroup name=\"status\"><field name=\"single\"/><field name=\"married\"/></exclGroup>\n  \
+        <subform name=\"Row\"><field name=\"cell\"/></subform>\n  \
+        <subform><field name=\"inner\"/><field name=\"f1_01\"/></subform>\n  \
+        <field name=\"nowhere\"><bind match=\"none\"/></field>\n  \
+        <field name=\"byref\"><bind match=\"dataRef\" ref=\"$record.other.thing\"/></field>\n  \
+        <field name=\"e.g.\"/>\n  <proto><field name=\"ghost\"/></proto>\n\
+        </subform></subform></template></xdp:xdp>";
+    let read = read_in(
+        &[(None, packet.as_bytes())],
+        &Caps::DEFAULT,
+        &Bounds::DEFAULT,
+        |xfa, told| {
+            assert_eq!((xfa.template(), told), (&WHOLE, vec![]));
+            let texts =
+                (xfa.fields().iter()).map(|field| field.alternate_text().map(str::to_owned));
+            names(xfa).into_iter().zip(texts).collect::<Vec<_>>()
+        },
+    );
+    let expected = [
+        ("f1_01[0]", Some("Your first name")),
+        ("f1_01[1]", Some("Second & last")),
+        // A drawn one of the same name came first.
+        ("c1_1[1]", None),
+        ("status[0]", None),
+        ("Row[0].cell[0]", None),
+        // An unnamed subform is the second subform, and Page1's third f1_01 is
+        // in it.
+        ("#subform[1].inner[0]", None),
+        ("#subform[1].f1_01[2]", None),
+        ("nowhere[0]", None),
+        ("byref[0]", None),
+        ("e\\.g\\.[0]", None),
+    ]
+    .map(|(name, text)| {
+        let full = format!("topmostSubform[0].Page1[0].{name}");
+        (full, text.map(str::to_owned))
+    });
+    assert_eq!(read.unwrap(), expected);
+}
+
+/// What a field keeps of its texts and its reference is memory, and a text
+/// that's lost is none.
+#[test]
+fn a_fields_texts_are_charged() {
+    let long = "x".repeat(50_000);
+    let reads = |inside: &str, more: usize| {
+        let packet = template(inside);
+        let packets = [(Some("template"), packet.as_bytes())];
+        let bounds = Bounds::DEFAULT.with_memory(packet.len() + more);
+        read_in(&packets, &Caps::DEFAULT, &bounds, |_, _| ()).is_ok()
+    };
+    for inside in [
+        format!("<field><assist><toolTip>{long}</toolTip></assist></field>"),
+        format!("<field><assist><speak>{long}</speak></assist></field>"),
+        format!("<field><bind match=\"dataRef\" ref=\"{long}\"/></field>"),
+    ] {
+        assert!(!reads(&inside, 50_000) && reads(&inside, 51_000));
+    }
+    let lost = format!("<field><assist><toolTip>{long}&no;</toolTip></assist></field>");
+    assert!(reads(&lost.repeat(4), 52_000));
+    assert!(!reads(&lost.replace("&no;", "").repeat(4), 190_000));
+    let spaces = " ".repeat(50_000);
+    assert!(reads(
+        &format!("<field><assist><toolTip>{spaces}</toolTip></assist></field>"),
+        1_000
+    ));
 }

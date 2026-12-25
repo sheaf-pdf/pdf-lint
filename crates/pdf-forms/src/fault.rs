@@ -116,10 +116,16 @@ pub enum Fault {
     /// others are read.
     #[cfg(feature = "xfa")]
     XfaAttribute,
-    /// A value of the XFA's data holds a reference that stands for nothing
-    /// known, or an `&` that starts none, so its text isn't given.
+    /// A value of the XFA's data, or a text its template gives for a field,
+    /// holds a reference that stands for nothing known, or an `&` that starts
+    /// none, so it isn't given.
     #[cfg(feature = "xfa")]
     XfaValue,
+    /// An object of the XFA's template that's read, or a piece of a field, is
+    /// based on a prototype (`use` or `usehref`), which isn't followed: what
+    /// it has from there, fields among it, isn't read.
+    #[cfg(feature = "xfa")]
+    XfaPrototype,
 }
 
 impl From<pdf_annots::Fault> for Fault {
@@ -187,8 +193,10 @@ impl fmt::Display for Fault {
             #[cfg(feature = "xfa")]
             Self::XfaAttribute => f.write_str("an attribute in an XFA packet doesn't read"),
             #[cfg(feature = "xfa")]
-            Self::XfaValue => {
-                f.write_str("a value of the XFA's data holds a reference to nothing known")
+            Self::XfaValue => f.write_str("a text of the XFA holds a reference to nothing known"),
+            #[cfg(feature = "xfa")]
+            Self::XfaPrototype => {
+                f.write_str("an object of the XFA's template is based on a prototype, not read")
             }
         }
     }

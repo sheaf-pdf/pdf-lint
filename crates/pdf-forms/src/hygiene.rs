@@ -57,6 +57,7 @@ fn xfa_faults(stream: ObjectId) -> Vec<Fault> {
         Fault::XfaPacketTwice("datasets"),
         Fault::XfaAttribute,
         Fault::XfaValue,
+        Fault::XfaPrototype,
     ];
     faults.extend(stops.map(Fault::XfaStopped));
     faults.extend([None, Some("template")].into_iter().flat_map(|packet| {
