@@ -198,12 +198,13 @@ fn a_set_of_pages_counts_its_own() {
         "<subform name=\"f\"><pageSet>\
          <pageArea name=\"Page1\"><contentArea name=\"a\"/><field name=\"a\"/></pageArea>\
          <pageArea><contentArea/><field name=\"b\"/></pageArea>\
-         <pageArea><field name=\"b\"/></pageArea></pageSet>\
+         <pageArea><field name=\"b\"/><field name=\"a\"/></pageArea></pageSet>\
          <subform name=\"Page1\"><field name=\"a\"/></subform><field name=\"b\"/></subform>",
         &[
             "f[0].#pageSet[0].Page1[0].a[1]",
             "f[0].#pageSet[0].#pageArea[1].b[0]",
             "f[0].#pageSet[0].#pageArea[2].b[1]",
+            "f[0].#pageSet[0].#pageArea[2].a[0]",
             "f[0].Page1[0].a[0]",
             "f[0].b[0]",
         ],
@@ -218,14 +219,16 @@ fn a_groups_buttons_are_no_fields() {
         "<subform name=\"f\">\
          <exclGroup name=\"g\"><field name=\"a\"/><field name=\"b\"/></exclGroup>\
          <field name=\"a\"><field name=\"b\"/><subform name=\"s\"><field name=\"c\"/></subform></field>\
-         <exclGroup><field name=\"a\"/><field/></exclGroup>\
+         <field><field name=\"a\"/><field/></field>\
+         <exclGroup><field name=\"a\"/><field name=\"\"/></exclGroup>\
          <field name=\"a\"/><field/></subform>",
         &[
             "f[0].g[0]",
             "f[0].a[0]",
+            "f[0].#field[1]",
             "f[0].#exclGroup[1]",
             "f[0].a[2]",
-            "f[0].#field[4]",
+            "f[0].#field[5]",
         ],
     );
     let packet = template("<field name=\"a\"/><exclGroup name=\"b\"/><field/>");
@@ -252,6 +255,12 @@ fn a_period_in_a_name_is_escaped() {
         "<subform name=\"a.b\"><field name=\"e.g.\"/><field name=\"x\\y[1]&lt;&#233;\"/></subform>",
         &["a\\.b[0].e\\.g\\.[0]", "a\\.b[0].x\\y[1]<\u{e9}[0]"],
     );
+}
+
+/// Of an attribute given twice the first counts, as it does in the data.
+#[test]
+fn the_first_of_a_repeated_attribute_counts() {
+    named("<field name=\"a\" name=\"b\"/>", &["a[0]"]);
 }
 
 /// A prototype is no part of the form, whatever's in it, and takes no place;
@@ -358,8 +367,9 @@ fn the_template_and_the_datasets_are_apart() {
         (Part::Unread(why.clone()), Fault::XfaUnread { packet, why })
     };
     let (part, told) = root(template_);
-    let swapped = parts(&[(template_, &data), (datasets_, &data)]);
-    assert_eq!(swapped, (part, 0, WHOLE, 2, vec![told]));
+    let after = (part, 0, WHOLE, 2, vec![told]);
+    assert_eq!(parts(&[(template_, &data), (datasets_, &data)]), after);
+    assert_eq!(parts(&[(template_, &whole("")), (datasets_, &data)]), after);
     // Nothing of the one stream is told once, of both.
     let (part, told) = root(None);
     let neither = parts(&[(None, "<a/>")]);
@@ -460,6 +470,35 @@ fn a_small_budget_is_an_error_in_a_template() {
         !memory[0] && memory[127] && memory.is_sorted(),
         "{memory:?}"
     );
+}
+
+/// Each object and each name is memory, by what it costs to keep; so are the
+/// counts of the names in each scope, which are given back.
+#[test]
+fn what_a_template_keeps_is_charged() {
+    const MANY: usize = 500;
+    // What a read of a template of `MANY` objects keeps, for each.
+    let kept = |object: &dyn Fn(usize) -> String| {
+        let packet = template(&(0..MANY).map(object).collect::<String>());
+        let store = objects(vec![]);
+        let catalog = catalog(vec![text("template"), to(1)]);
+        let file = WithStreams::new(&store, |_: ObjectId, _: usize| {
+            Ok(packet.clone().into_bytes())
+        });
+        let budget = &mut Bounds::DEFAULT.budget();
+        let read = Xfa::read(file, &catalog, Rules::Iso, budget, &mut ());
+        assert_eq!(read.unwrap().unwrap().template(), &WHOLE);
+        budget.memory_used() / MANY
+    };
+    let step = kept(&|_| "<area/>".to_owned());
+    assert!((40..80).contains(&step), "{step}");
+    let field = kept(&|_| "<field/>".to_owned());
+    assert!((step + 80..step + 160).contains(&field), "{field}");
+    // A drawn thing's name alone.
+    let name = kept(&|n| format!("<draw name=\"{n}\"/>"));
+    assert!((96..102).contains(&name), "{name}");
+    let path = kept(&|n| format!("<area name=\"{n}\"/>")) - name - step;
+    assert!((20..60).contains(&path), "{path}");
 }
 
 /// Many fields under one long name cost what they and the name do, not one by
@@ -890,6 +929,9 @@ fn odd_names_are_found_as_theyre_written() {
             ("a\\.b[0].#subform[4].c[0]", Some(OtherInstance(2))),
             ("a\\.b[0].c[0]", None),
             ("a[0].b[0].x[1][0]", Some(Exact(3))),
+            ("a[0].b[0].x[1][2]", Some(OtherInstance(3))),
+            // Without its place, it's an `x` at the place 1.
+            ("a[0].b[0].x[1]", None),
             ("a[0].b[0].\\[0]", Some(Exact(4))),
             ("a[0].b[0].\\\\.y[0]", Some(Exact(5))),
         ],

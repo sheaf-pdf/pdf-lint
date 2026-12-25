@@ -13,15 +13,15 @@ use crate::{Error, Fault, FormKind};
 /// datasets, with groups, repeats, marks, rich text, CDATA and references; one
 /// stream that holds the whole; pairs that aren't, by reference and out of
 /// step; a DOCTYPE's entities, an attribute and an end tag that don't read; a
-/// template's objects, with names and without; and a packet in UTF-16 and one
-/// that says it's in another encoding.
+/// template's objects, with names and without, and a name that ends as a place
+/// does; and a packet in UTF-16 and one that says it's in another encoding.
 #[cfg(test)]
 pub(crate) const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /Fields [] /XFA [(preamble) 1 0 R (template) 2 0 R (datasets) 3 0 R (postamble) 4 0 R] >> >>\xff<< >>\nstream\n<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/2.8/\"><subform name=\"form1\"><field name=\"a\"/></subform></template>\xff<< >>\nstream\n<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><xfa:data><form1><a>1</a><a>2 &amp; &#65;</a><b xsi:nil=\"true\"/><c.d xfa:contentType=\"text/html\"><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>x<br/>y</p></body></c.d><v xfa:dataNode=\"dataValue\">m<w>n</w></v><g xfa:dataNode=\"dataGroup\"/><e><![CDATA[<z>]]></e></form1></xfa:data></xfa:datasets>\xff<< >>\nstream\n</xdp:xdp>",
     b"<< /AcroForm << /Fields [] /XFA 1 0 R >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"UTF-8\"?><xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"/><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f><a>1</a></f></xfa:data></xfa:datasets></xdp:xdp>",
     b"<< /AcroForm << /XFA 1 0 R >> >>\xff[2 0 R 3 0 R (datasets) 4 0 R (datasets) 5 0 R /config 3 0 R (odd)]\xff(template)\xff<< >>\nstream\n<template/>\xff3 0 R\xff<< >>\nstream\n<datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"/>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<!DOCTYPE d [<!ENTITY e \"1\">]><datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"><data><a bad>&e;</a><b>fish & chips</b><c>1</d></data></datasets>",
-    b"<< /AcroForm << /XFA 1 0 R >> >>\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\"><subform name=\"f\"><pageSet><pageArea name=\"P\"><field name=\"a\"/></pageArea><pageArea/></pageSet><proto><field name=\"p\"/></proto><subform><field name=\"a.b\"/><draw name=\"a\"/><field/></subform><area name=\"r\"><field name=\"a\" presence=\"hidden\"><bind match=\"dataRef\" ref=\"$.a[*]\"/><assist><toolTip>a &amp;\n b</toolTip><speak disable=\"1\">c<b> d</b></speak></assist></field></area><subformSet><subform name=\"s\" presence=\"inactive\"><field use=\"#p\"><bind match=\"global\"/><assist><toolTip>&no;</toolTip></assist></field></subform><exclGroup name=\"g\"><bind match=\"none\"/><field/></exclGroup><exclGroup><field name=\"a\"/></exclGroup></subformSet><field name=\"a\"/><field name=\"#field\"/></subform></template>",
+    b"<< /AcroForm << /XFA 1 0 R >> >>\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.0/\"><subform name=\"f\"><pageSet><pageArea name=\"P\"><field name=\"a\"/></pageArea><pageArea/></pageSet><proto><field name=\"p\"/></proto><subform><field name=\"a.b\"/><draw name=\"a\"/><field/></subform><area name=\"r\"><field name=\"a\" presence=\"hidden\"><bind match=\"dataRef\" ref=\"$.a[*]\"/><assist><toolTip>a &amp;\n b</toolTip><speak disable=\"1\">c<b> d</b></speak></assist></field></area><subformSet><subform name=\"s\" presence=\"inactive\"><field use=\"#p\"><bind match=\"global\"/><assist><toolTip>&no;</toolTip></assist></field></subform><exclGroup name=\"g\"><bind match=\"none\"/><field/></exclGroup><exclGroup><field name=\"a\"/></exclGroup></subformSet><field name=\"a\"/><field name=\"#field\"/><field name=\"a[0]\"/></subform></template>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<\0d\0/\0>\0",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"windows-1252\"?><datasets/>",
 ];
@@ -82,11 +82,17 @@ pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
                     .find(&format!("{name}[0]"))
                     .or(xfa.find(&name[..name.len() - 1]));
                 assert!(other.is_none_or(|found| found.index() < names.len()));
-                // A place no field has: its path alone, if that's one's.
+                // A place no field has: its path alone, if that's one's. A
+                // field named `a[0]` has a path that reads as `a`'s at 0.
                 let (path, _) = name.rsplit_once('[').expect("a name ends in its place");
                 let other = xfa.find(&format!("{path}[4294967295]"));
                 assert!(!matches!(other, Some(Found::Exact(_))));
-                assert_eq!(other, xfa.find(path));
+                let nth = path.strip_suffix(']').and_then(|own| own.rsplit_once('['));
+                let is_place =
+                    |nth: &str| !nth.is_empty() && nth.bytes().all(|b| b.is_ascii_digit());
+                if !nth.is_some_and(|(_, nth)| is_place(nth)) {
+                    assert_eq!(other, xfa.find(path));
+                }
             }
             let nodes: Vec<_> = (xfa.data().nodes())
                 .map(|node| (format!("{node:?}"), node.text().map(str::to_owned)))

@@ -647,7 +647,7 @@ impl Builder {
             }
             Open::Field { lends } => {
                 if lends && let Some((object, unnamed)) = object(element.local) {
-                    let [name] = xml.attributes(tag, [b"name"], sink);
+                    let name = name_of(xml, tag, sink);
                     self.counted(object, unnamed, name.as_deref(), budget)?;
                 }
                 Ok(false)
@@ -765,8 +765,7 @@ impl Builder {
         let Some((object, unnamed)) = object(local) else {
             return Ok(false);
         };
-        let [name] = xml.attributes(tag, [b"name"], sink);
-        let name = name.filter(|name| !name.is_empty());
+        let name = name_of(xml, tag, sink);
         let (number, nth) = self.counted(object, unnamed, name.as_deref(), budget)?;
         let named = name.is_some();
         if let Object::Draw | Object::ContentArea = object {
@@ -847,7 +846,6 @@ impl Builder {
         name: Option<&str>,
         budget: &mut Budget,
     ) -> Result<(u32, u32), BudgetExhausted> {
-        let name = name.filter(|name| !name.is_empty());
         let number = self.fields.names.number(name.unwrap_or(unnamed), budget)?;
         // The template's own scope is open while anything's read in it.
         let Some(scope) = self.scopes.last_mut() else {
@@ -892,6 +890,16 @@ pub(super) fn is_templates(element: &Element<'_>) -> bool {
 
 /// What a name's count in a scope costs to keep.
 const NAMED: usize = size_of::<((u32, u32), u32)>() + ENTRY;
+
+/// The name `tag` gives itself; an empty one is none.
+fn name_of<'t, 'x, S: Sink<Fault> + ?Sized>(
+    xml: &Xml<'x>,
+    tag: &'t BytesStart<'x>,
+    sink: &mut S,
+) -> Option<Cow<'t, str>> {
+    let [name] = xml.attributes(tag, [b"name"], sink);
+    name.filter(|name| !name.is_empty())
+}
 
 /// Whether `tag` is based on a prototype, which is told, as none is followed.
 fn has_prototype<S: Sink<Fault> + ?Sized>(
