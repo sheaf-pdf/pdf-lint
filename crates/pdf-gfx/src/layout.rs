@@ -749,13 +749,18 @@ impl TextPage {
 
     /// Extracts the UTF-8 text of characters whose tight boxes intersect `rect`
     /// (preserving inter-word spaces and line breaks between matched lines,
-    /// analogous to `FPDFText_GetBoundedText`).
+    /// analogous to `FPDFText_GetBoundedText`). A line none of which is in `rect`
+    /// is left out whole, and a space drawn beside what's left out is as one
+    /// made between words: it begins no line and follows no other space. So with
+    /// every character in `rect` it's [`TextPage::text`].
     #[must_use]
     pub fn text_in_rect(&self, rect: Rect) -> String {
         let query = Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
         let mut out = String::new();
         let mut last_line: Option<usize> = None;
         let mut pending_space = false;
+        // The line a character was left out of since one was last kept.
+        let mut cut: Option<usize> = None;
 
         for c in &self.chars {
             if c.generated {
@@ -768,18 +773,25 @@ impl TextPage {
             let inside =
                 b.x1 >= query.x0 && b.x0 <= query.x1 && b.y1 >= query.y0 && b.y0 <= query.y1;
             if !inside {
+                cut = Some(c.line);
+                continue;
+            }
+            if c.ch == ' ' && cut == Some(c.line) {
+                if last_line == Some(c.line) {
+                    pending_space = true;
+                }
                 continue;
             }
             if let Some(prev_line) = last_line
                 && prev_line != c.line
             {
                 out.push('\n');
-                pending_space = false;
-            } else if pending_space && !out.ends_with(' ') && !out.ends_with('\n') {
+            } else if pending_space && !out.ends_with(' ') {
                 out.push(' ');
-                pending_space = false;
             }
+            pending_space = false;
             last_line = Some(c.line);
+            cut = None;
             out.push(c.ch);
         }
         out

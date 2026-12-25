@@ -2821,6 +2821,55 @@ fn text_page_reads_a_glyph_of_no_known_outline() {
     assert_eq!(page.text(), "A");
 }
 
+/// The text in a rectangle that takes in every character is the page's text, and
+/// one that leaves some out has the rest as they read: a line with nothing in it
+/// isn't there, and a space drawn beside what's left out neither begins a line nor
+/// follows another space.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_s_text_in_a_rectangle_is_its_text_but_what_s_outside() {
+    let all = Rect::new(
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::INFINITY,
+    );
+    for content in [
+        "(one) Tj 40 0 Td (two) Tj",
+        "(one) Tj ( ) Tj (two) Tj 0 -14 Td (three  four ) Tj 0 -14 Td ( five) Tj",
+        "[(half) -139 ( ) -140 (space)] TJ 0 -14 Td [(two) -300 (words)] TJ",
+        "(par\\255 ) Tj 0 -14 Td (ty) Tj",
+        "40 0 Td (world) Tj -40 0 Td (hello) Tj",
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text_in_rect(all), page.text(), "{content}");
+    }
+    // Three lines from x = 50, the second from 20, whose `left` ends at 36 and
+    // the space drawn after it at 39.3: a rectangle from 37 has the space in it
+    // and not the word, and the line begins at the next word.
+    let page = text_shown(
+        "BT /F1 12 Tf 50 700 Td (first line) Tj -30 -14 Td (left) Tj ( of them) Tj \
+         30 -14 Td (third line) Tj ET",
+    );
+    assert_eq!(page.text(), "first line\nleft of them\nthird line");
+    let from = |x0: f32, y0: f32, x1: f32, y1: f32| page.text_in_rect(Rect::new(x0, y0, x1, y1));
+    assert_eq!(
+        from(37.0, 0.0, 600.0, 800.0),
+        "first line\nof them\nthird line"
+    );
+    // From 74, the lines' ends alone: `third` ends at 73.3, and the space after
+    // it begins no line.
+    assert_eq!(from(74.0, 0.0, 600.0, 800.0), "line\nm\nline");
+    // A line wholly outside, the last or one between, is left out whole.
+    assert_eq!(from(0.0, 682.0, 600.0, 800.0), "first line\nleft of them");
+    assert_eq!(
+        from(0.0, 0.0, 600.0, 682.0).as_str(),
+        "third line",
+        "the first two are above it"
+    );
+    assert_eq!(from(0.0, 0.0, 10.0, 10.0), "");
+}
+
 /// A space drawn is itself, where it's drawn, and one put in a gap is generated.
 #[cfg(feature = "text-layout")]
 #[test]
