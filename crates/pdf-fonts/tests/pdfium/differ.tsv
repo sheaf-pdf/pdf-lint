@@ -9,10 +9,6 @@ enc-pdfdoc	PDFDocEncoding is no font's encoding by ISO 32000-2 and isn't read, s
 base-pdfdoc	As enc-pdfdoc.
 base-macexpert	MacExpertEncoding's small capitals and old-style figures aren't read, so the font's own stands; PDFium has a table of it, and its text is the table's, or what the codes it hasn't draw.
 win-none-widths	The Euro, in Helvetica with no /Widths: Adobe's width, said to be guessed (Font::width_guessed), as PDFium's own face has it wider and Adobe gives it no box.
-predefined-low-gbk-euc-h	A CID's text is Adobe's UCS2 CMap's, here U+2002 for the code 0x20's CID; PDFium's own table, which differs from it at some twelve thousand CIDs, has U+0020.
-predefined-low-90ms-rksj-h	As predefined-low-gbk-euc-h.
-predefined-low-eten-b5-h	As predefined-low-gbk-euc-h.
-predefined-low-gb-euc-h	As predefined-low-gbk-euc-h.
 t3-enc-other-names	A Type 3 font's text is its glyphs' names', as a simple font's is, on purpose, here B for code 65; PDFium reads none from a Type 3 font's encoding, so its text is the code's.
 t3-text	As t3-enc-other-names.
 t3-w-rounds-otherwise	An Object holds a real as an f64, so 1.00000005960464478 comes to its 32-bit float by rounding the f64, 1; PDFium parses the digits to a float itself, a step past it.

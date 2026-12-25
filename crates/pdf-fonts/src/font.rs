@@ -58,7 +58,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, a
 use crate::cmap::{CMap, CidMap, Ranges, Scheme, number, two_bytes};
 use crate::limits::Caps;
 use crate::phases::phase;
-use crate::predefined::{self, BfString, Collection, Split};
+use crate::predefined::{self, Collection, Split};
 use crate::program::{CidGlyphs, Face, FallbackMap, OutlineCache, SimpleGlyphs};
 use crate::reader::Reader;
 use crate::type1::Refusal;
@@ -1257,6 +1257,15 @@ impl Font {
         (self.decoder.code_text(code)).or_else(|| self.cid_text(self.cid_text?, code))
     }
 
+    /// Whether `code` is WinAnsiEncoding's second hyphen, 0xAD, by that encoding's names
+    /// alone, no `/ToUnicode`, `/Differences` or program saying its text: its
+    /// [`Font::code_text`] is the soft hyphen it means, and its glyph the hyphen (ISO
+    /// 32000-2, D.2), which PDFium (chromium/8152) reads.
+    #[must_use]
+    pub fn draws_hyphen(&self, code: u32) -> bool {
+        code == 0xAD && self.decoder.hyphen && self.decoder.mapped_text(code).is_none()
+    }
+
     /// The text `s`, a string shown in it, is: each code's ([`Font::code_text`]), its
     /// codes split as text is read, by its `/ToUnicode`'s codespace ranges where a
     /// composite font has one and its encoding isn't Identity, or as they're drawn
@@ -1288,11 +1297,7 @@ impl Font {
             CidText::Code => Some(String::from(char::from_u32(code).filter(|&c| c != '\0')?)),
             CidText::Cid(to_unicode) => {
                 let cid = self.cid(code).filter(|&cid| cid != 0)?;
-                match to_unicode.lookup_bf_string(cid)? {
-                    BfString::Char(c) if c != '\0' => Some(String::from(c)),
-                    BfString::String(s) if s != "\0" => Some(s),
-                    _ => None,
-                }
+                predefined::cid_text(to_unicode, cid).filter(|text| text != "\0")
             }
         }
     }
@@ -1335,10 +1340,7 @@ impl Font {
     fn cid_text(&self, cid_text: CidText, code: u32) -> Option<Cow<'_, str>> {
         let text = match cid_text {
             CidText::Code => String::from(char::from_u32(code)?),
-            CidText::Cid(to_unicode) => match to_unicode.lookup_bf_string(self.cid(code)?)? {
-                BfString::Char(c) => String::from(c),
-                BfString::String(s) => s,
-            },
+            CidText::Cid(to_unicode) => predefined::cid_text(to_unicode, self.cid(code)?)?,
         };
         (text != "\0").then_some(Cow::Owned(text))
     }
@@ -3081,6 +3083,8 @@ struct Decoder {
     cmap: CMap,
     /// A simple font's codes, by its encoding.
     encoded: Option<Box<[Option<String>]>>,
+    /// Whether code 0xAD's text is WinAnsiEncoding's by its name.
+    hyphen: bool,
 }
 
 impl Decoder {
@@ -3135,6 +3139,7 @@ impl Decoder {
                 to_unicode: false,
                 cmap,
                 encoded: None,
+                hyphen: false,
             };
         };
         let subtype = reader.name(font, b"Subtype");
@@ -3150,7 +3155,10 @@ impl Decoder {
         });
         let by_name = match bare {
             Some(name) if name.starts_with(b"Symbol") => Some(Encoding::Symbol),
-            Some(b"ZapfDingbats" | b"Dingbats") => Some(Encoding::ZapfDingbats),
+            // A foundry's says whose it is after (`ZapfDingbatsITC`).
+            Some(name) if name.starts_with(b"ZapfDingbats") || name == b"Dingbats" => {
+                Some(Encoding::ZapfDingbats)
+            }
             _ => type1.then_some(Encoding::Standard),
         };
         let base = encoded.base.or(by_name);
@@ -3164,6 +3172,7 @@ impl Decoder {
             && encoded.base == Some(Encoding::Symbol)
             && !encoded.embedded
             && encoded.flags & NONSYMBOLIC == 0;
+        let hyphen = base == Some(Encoding::WinAnsi) && encoded.differences[0xAD].is_none();
         let encoded = (0..=255u8)
             .map(|code| match encoded.differences[code as usize] {
                 Some(b".notdef") if notdef_is_space => Some(String::from(" ")),
@@ -3179,11 +3188,13 @@ impl Decoder {
             to_unicode: false,
             cmap,
             encoded: Some(encoded),
+            hyphen,
         }
     }
 
     /// What of a simple font's codes' text is its program's, over what's by its name.
     fn take_own_text(&mut self, own: OwnText) {
+        self.hyphen &= own.get(0xAD).is_none_or(Option::is_none);
         if let Some(encoded) = &mut self.encoded {
             for (slot, text) in encoded.iter_mut().zip(own) {
                 if let Some(text) = text {
@@ -3211,12 +3222,15 @@ impl Decoder {
         Some(out)
     }
 
+    /// The text `code` is by its `/ToUnicode`.
+    fn mapped_text(&self, code: u32) -> Option<Cow<'_, str>> {
+        // With no `/ToUnicode` read, its CMap is one of nothing, which maps no code.
+        self.to_unicode.then(|| self.cmap.get(code)).flatten()
+    }
+
     /// The text `code` is: its `/ToUnicode` mapping, or its encoding's.
     fn code_text(&self, code: u32) -> Option<Cow<'_, str>> {
-        // With no `/ToUnicode` read, its CMap is one of nothing, which maps no code.
-        if self.to_unicode
-            && let Some(text) = self.cmap.get(code)
-        {
+        if let Some(text) = self.mapped_text(code) {
             return Some(text);
         }
         Some(Cow::Borrowed(

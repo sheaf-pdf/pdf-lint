@@ -429,6 +429,10 @@ fn type0_text_as_pdfium_reads_it() {
         b"1 begincidrange <0000> <FFFF> 0 endcidrange".to_vec(),
     ));
     assert_eq!(text(&mut pdf, cmap.into(), japan1.clone()), None);
+    // Its halfwidth space and bar are the ones typed.
+    let halfwidth = type0(&mut pdf, Object::name("Identity-H"), japan1.clone());
+    let halfwidth = font_of(&pdf, halfwidth);
+    assert_eq!(halfwidth.text(b"\x00\xe7\x01\x43").as_deref(), Some(" |"));
     // CID 0, `.notdef`, is Adobe's U+FFFD, as PDFium reads it, but a
     // string showing it isn't text: it's told from another by its bytes.
     let font = type0(&mut pdf, Object::name("Identity-H"), japan1.clone());
@@ -489,6 +493,68 @@ fn a_font_s_space_is_the_code_pdfium_measures() {
     let spaces = b"1 beginbfchar <0003> <0020> endbfchar".to_vec();
     font.set("ToUnicode", pdf.add_object(Stream::new(dict! {}, spaces)));
     assert_eq!(font_of(&pdf, font).space_code(), Some(3));
+}
+
+/// Code 0xAD draws a hyphen where its text is WinAnsiEncoding's by its name, and is the
+/// soft hyphen it means; where a `/ToUnicode` or a `/Differences` says it, or another
+/// encoding has it, it's what they say.
+#[test]
+fn win_ansi_s_second_hyphen_is_told() {
+    let mut pdf = Pdf::default();
+    let named = |encoding: Object| {
+        dict! {
+            "Subtype" => Object::name("Type1"),
+            "BaseFont" => Object::name("Helvetica"),
+            "Encoding" => encoding,
+        }
+    };
+    let win_ansi = named(Object::name("WinAnsiEncoding"));
+    let font = font_of(&pdf, win_ansi.clone());
+    assert_eq!(font.code_text(0xAD).as_deref(), Some("\u{AD}"));
+    assert!(font.draws_hyphen(0xAD) && !font.draws_hyphen(u32::from(b'-')));
+    let differing = dict! {
+        "BaseEncoding" => Object::name("WinAnsiEncoding"),
+        "Differences" => vec![Object::from(0xAD), Object::name("uni00AD")],
+    };
+    assert!(!font_of(&pdf, named(Object::from(differing))).draws_hyphen(0xAD));
+    assert!(!font_of(&pdf, named(Object::name("StandardEncoding"))).draws_hyphen(0xAD));
+    let maps = |pdf: &mut Pdf, mapping: &[u8]| {
+        let mut font = win_ansi.clone();
+        font.set(
+            "ToUnicode",
+            pdf.add_object(Stream::new(dict! {}, mapping.to_vec())),
+        );
+        font_of(pdf, font).draws_hyphen(0xAD)
+    };
+    assert!(!maps(&mut pdf, b"1 beginbfchar <AD> <00AD> endbfchar"));
+    assert!(maps(&mut pdf, b"1 beginbfchar <41> <0041> endbfchar"));
+}
+
+/// A ZapfDingbats font's names of glyphs are read whatever its foundry's name puts after
+/// that, as PDFium (chromium/8152) reads them of any font.
+#[test]
+fn a_foundry_s_zapf_dingbats_reads_its_names() {
+    let text = |name: &str| {
+        let font = dict! {
+            "Subtype" => Object::name("Type1"),
+            "BaseFont" => Object::name(name),
+            "Encoding" => dict! {
+                "Differences" => vec![Object::from(65), Object::name("a74")],
+            },
+        };
+        font_of(&Pdf::default(), font)
+            .code_text(65)
+            .map(String::from)
+    };
+    let square = Some(String::from("\u{274F}"));
+    for name in [
+        "ZapfDingbats",
+        "ZapfDingbatsITC",
+        "ABCDEF+ZapfDingbatsITCbyBT-Regular",
+    ] {
+        assert_eq!(text(name), square, "{name}");
+    }
+    assert_eq!(text("Zapf"), None);
 }
 
 /// What `mappings` make of `codes`, as a string each.

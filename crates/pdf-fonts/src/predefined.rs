@@ -86,6 +86,26 @@ impl Collection {
     }
 }
 
+/// The text of CID `cid` by `to_unicode`, its collection's CMap to text
+/// ([`Collection::to_unicode`]): what the CMap says, but the space and the bar of a
+/// collection's halfwidth characters, which it tells from the proportional ones' as
+/// U+2002 and U+FFE8, are the characters they're typed as, as PDFium's own tables have
+/// them; and a variation selector, which only says which glyph of a character is drawn,
+/// is left out, as they have none.
+pub(crate) fn cid_text(to_unicode: &CMap, cid: u32) -> Option<String> {
+    let text = match to_unicode.lookup_bf_string(cid)? {
+        BfString::Char(c) => String::from(c),
+        BfString::String(s) => s,
+    };
+    let typed = text.chars().filter_map(|c| match c {
+        '\u{2002}' => Some(' '),
+        '\u{FFE8}' => Some('|'),
+        '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' => None,
+        c => Some(c),
+    });
+    Some(typed.collect())
+}
+
 /// How a predefined CMap's strings split into codes, as PDFium splits
 /// them (`CPDF_CMap::GetNextChar`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

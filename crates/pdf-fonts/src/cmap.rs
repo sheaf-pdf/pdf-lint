@@ -14,7 +14,7 @@ use pdf_objects::limits::Budget;
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Streams};
 
 use crate::phases::phase;
-use crate::predefined::{self, BfString, Collection};
+use crate::predefined::{self, Collection};
 use crate::reader::Reader;
 use crate::{Error, Fault, glyph_text};
 
@@ -602,10 +602,7 @@ impl CMap {
     pub(crate) fn get(&self, code: u32) -> Option<Cow<'_, str>> {
         let Some((first, at, len)) = self.mapped.get(code) else {
             let cid = code & 0xffff;
-            return match self.base?.to_unicode()?.lookup_bf_string(cid)? {
-                BfString::Char(c) => Some(Cow::Owned(String::from(c))),
-                BfString::String(s) => Some(Cow::Owned(s)),
-            };
+            return predefined::cid_text(self.base?.to_unicode()?, cid).map(Cow::Owned);
         };
         let units = &self.units[at as usize..(at + len) as usize];
         let (&last, before) = units.split_last()?;
