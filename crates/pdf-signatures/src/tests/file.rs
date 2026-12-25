@@ -1,5 +1,7 @@
 //! A signed file's bytes, as a caller gives them.
 
+use std::sync::Arc;
+
 use crate::{Error, FileError, SignedFile};
 
 /// Bytes in memory give any range they have, whole, and an error of any
@@ -23,6 +25,26 @@ fn bytes_in_memory_are_a_file() {
         }
     }
     assert_eq!(&*file.read_at(1..4).unwrap(), b"PDF");
+}
+
+/// What holds bytes, and what points to a file, are files as they are, of the
+/// same bytes: a caller can add none of these itself.
+#[test]
+fn what_holds_or_points_to_a_file_is_one() {
+    fn read<F: SignedFile + ?Sized>(file: &F) {
+        assert_eq!((file.len(), file.is_empty()), (8, false));
+        assert_eq!(&*file.read_at(1..4).unwrap(), b"PDF");
+        assert!(file.read_at(4..9).is_err());
+    }
+    let bytes: &[u8] = b"%PDF-1.7";
+    read(bytes);
+    read(&bytes);
+    read(&bytes.to_vec());
+    read(&Arc::<[u8]>::from(bytes));
+    read(&Box::<[u8]>::from(bytes));
+    read(&Arc::new(Whole(bytes)));
+    let boxed: Box<dyn SignedFile> = Box::new(Whole(bytes));
+    read(&boxed);
 }
 
 /// A file of its own type over bytes, as a caller's is.

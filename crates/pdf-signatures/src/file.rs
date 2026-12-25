@@ -4,13 +4,14 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// A file's bytes, for what a signature says of them: a length, and any range
 /// of them.
 ///
-/// The crate opens no file. Bytes in memory are one (`[u8]`), and a caller
-/// that reads a large file by position gives a type of its own, so the file is
-/// never held whole. They're to be the bytes the signatures were read from:
+/// The crate opens no file. Bytes in memory are one (`[u8]`, `Vec<u8>`), and
+/// so is one behind a pointer; a caller that reads a large file by position
+/// gives a type of its own, so the file is never held whole. They're to be the bytes the signatures were read from:
 /// every place the crate looks at is one its objects say
 /// ([`pdf_objects::Object::at`]).
 pub trait SignedFile {
@@ -49,6 +50,37 @@ impl SignedFile for [u8] {
             })
     }
 }
+
+impl SignedFile for Vec<u8> {
+    fn len(&self) -> u64 {
+        SignedFile::len(&self[..])
+    }
+
+    fn read_at(&self, range: Range<u64>) -> Result<Cow<'_, [u8]>, FileError> {
+        self[..].read_at(range)
+    }
+}
+
+/// A file behind a pointer, `$t<F>`, reads as `F` does.
+macro_rules! forward {
+    ($($t:ty),*) => {$(
+        impl<F: SignedFile + ?Sized> SignedFile for $t {
+            fn len(&self) -> u64 {
+                (**self).len()
+            }
+
+            fn is_empty(&self) -> bool {
+                (**self).is_empty()
+            }
+
+            fn read_at(&self, range: Range<u64>) -> Result<Cow<'_, [u8]>, FileError> {
+                (**self).read_at(range)
+            }
+        }
+    )*};
+}
+
+forward!(&F, Box<F>, Arc<F>);
 
 /// The bytes of `file` in `range`, held to being as many as were asked for: a
 /// caller's file that gives others, saying nothing, isn't read as if it had.
