@@ -34,9 +34,9 @@
 # - `test`/`doctest` on rows whose features match the workspace unified build
 #   (`pdf-objects --features filters`, `pdf-color --features icc`, `pdf-raster`,
 #   `pdfs`, whose `signatures` no crate of the workspace turns on, so its row is
-#   where its signature tests run) or intermediate single-feature compile-gating combinations already
-#   verified by `clippy`/`doc`/`msrv`; `doctest` on rows without feature-gated
-#   doctests (`tracing`, `simd`, `predefined-cmaps`, etc.); and non-tracing
+#   where its signature tests run) or intermediate single-feature
+#   compile-gating combinations already verified by `clippy`/`doc`/`msrv`;
+#   `doctest` on rows without feature-gated doctests (`tracing`, `simd`, `predefined-cmaps`, etc.); and non-tracing
 #   tests on `tracing`-only rows (filtered via `test-tracing`).
 
 crates	features	modes

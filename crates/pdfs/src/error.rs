@@ -285,8 +285,8 @@ impl Error {
     /// - an arm that is the `Unreadable`, this crate's own
     ///   ([`Error::Unreadable`]) or that of a crate below, its error kept as
     ///   that crate gives it: pdf-gfx's, pdf-annots', pdf-forms',
-    ///   pdf-signatures', pdf-images' and pdf-raster's `Unreadable` arms, and through
-    ///   pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
+    ///   pdf-signatures', pdf-images' and pdf-raster's `Unreadable` arms, and
+    ///   through pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
     ///   pdf-forms'; pdf-semantics' page tree's, outline's, destinations',
     ///   actions' and scripts', and its writes into a store's
     ///   ([`Error::Semantics`]), and its metadata packet's reason where that's

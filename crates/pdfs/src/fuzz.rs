@@ -439,9 +439,9 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// verdict, which holds and is judged whole only where it's linearized, its
 /// own scripts and their text, and its form's fields, counted, each of its
 /// widgets' places on a page it has; and with `signatures`, its signatures,
-/// each held to its bytes and permitting nothing it doesn't prove. With faults kept, every answer the same
-/// as with none looked for, which finds none; and under small bounds, the same
-/// promises. Its file edited, a page added to its page tree's root and a
+/// each held to its bytes and permitting nothing it doesn't prove. With faults
+/// kept, every answer the same as with none looked for, which finds none; and
+/// under small bounds, the same promises. Its file edited, a page added to its page tree's root and a
 /// `/FreeText` to a page whose font the form's default resources are to hold,
 /// and saved whole: the annotation added or refused, and where it's added, the
 /// font in the form's fonts under the name its `/DA` gives, every other font

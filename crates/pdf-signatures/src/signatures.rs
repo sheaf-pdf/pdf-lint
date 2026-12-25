@@ -175,10 +175,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Finder<'_, '_, 'o, R, S> {
         Ok(())
     }
 
-    /// What field `index` holds as its `/V`: its own, or the nearest
-    /// ancestor's. By ISO's rules `null` is no entry (7.3.9), and by PDFium's
-    /// it's one with no value, which stops the inheritance.
-    /// With the field that has it.
+    /// What field `index` holds as its `/V`, its own or the nearest
+    /// ancestor's, with the field that has it. By ISO's rules `null` is no
+    /// entry (7.3.9), and by PDFium's it's one with no value, which stops the
+    /// inheritance.
     fn held(&mut self, form: &Form<'o>, index: usize) -> Result<(Held<'o>, Option<usize>), Error> {
         let mut path = Vec::new();
         let mut at = Some(index);

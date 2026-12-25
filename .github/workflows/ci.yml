@@ -353,8 +353,8 @@ jobs:
   # (`package_alone`, today pdf-tokenizer) are verified alone so dependents
   # resolve against crates.io, and the remaining published crates
   # (`package_together`) are verified in one shared fresh target directory
-  # and CARGO_HOME so each crate and dependency builds once rather than up
-  # to eighteen times. Every crate is checked for its allowed files and no
+  # and CARGO_HOME so each crate and dependency builds once rather than
+  # once a crate. Every crate is checked for its allowed files and no
   # benchmarks in its packaged manifest.
   package:
     name: Published packages

@@ -49,8 +49,9 @@ exclude = ["fuzz"]
 # pdf-content-streams', pdf-semantics', pdf-fonts', pdf-gfx's, pdf-annots',
 # pdf-forms', pdf-signatures', pdf-raster's, pdf-linearize's and
 # pdf-arlington's exactly, as an alpha promises nothing of the next, and a
-# requirement matches a pre-release only where it names one. `ccitt` and `cff-font` are published
-# from their own repositories (https://github.com/sheaf-pdf/ccitt and
+# requirement matches a pre-release only where it names one. `ccitt` and
+# `cff-font` are published from their own repositories
+# (https://github.com/sheaf-pdf/ccitt and
 # https://github.com/sheaf-pdf/cff-font) and taken from crates.io. A crate
 # some member takes without its default features has them off here, as an
 # older cargo (1.85's) refused a member's `default-features = false` over an

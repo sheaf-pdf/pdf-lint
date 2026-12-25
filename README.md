@@ -84,7 +84,7 @@ Operate over `pdf-objects`' `Resolve` and `Streams` traits without performing fi
 
 | Crate | Role |
 |---|---|
-| **[pdf-fixtures](crates/pdf-fixtures)** | Test PDF, TrueType and CFF-outline OpenType program builders and `qpdf` oracle runner shared across workspace test suites. |
+| **[pdf-fixtures](crates/pdf-fixtures)** | Test PDF, TrueType and CFF-outline OpenType program builders, a builder of signed files, and `qpdf` oracle runner shared across workspace test suites. |
 | **[pdf-raster-oracle](crates/pdf-raster-oracle)** | `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium (`chromium/8152`) test discovery and differential suites. |
 | **[pdf-linearize-lopdf](crates/pdf-linearize-lopdf)** | Reference adapter demonstrating `pdf-linearize` on `lopdf` documents. |
 

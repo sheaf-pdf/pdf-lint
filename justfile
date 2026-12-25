@@ -45,7 +45,7 @@ zero_io := "pdf-tokenizer pdf-filters pdf-crypt pdf-objects pdf-semantics pdf-co
 # themselves so dependents still resolve against crates.io; and
 # `package_together`, the remaining published crates, verified in one
 # shared fresh target directory and local overlay so each crate and
-# dependency builds once rather than up to nineteen times. Held to every
+# dependency builds once rather than once a crate. Held to every
 # published crate in the workspace by crates/pdf-fixtures/tests/layers.rs.
 package_alone := "pdf-tokenizer"
 package_together := "pdf-objects pdf-filters pdf-crypt pdf-color pdf-images pdf-structure pdf-content-streams pdf-semantics pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-signatures pdf-raster pdf-linearize pdfs pdf-arlington pdf-lint"
