@@ -2528,6 +2528,139 @@ fn build_wide_truetype_a() -> Vec<u8> {
     out
 }
 
+/// `content`'s text, `/F1` Helvetica and `/F2` a Type 0 font of codes of two bytes,
+/// its space, code 3, 200 wide and every other glyph 1000.
+#[cfg(feature = "text-layout")]
+fn text_shown(content: &str) -> crate::TextPage {
+    let mut store = Store::default();
+    let to_unicode = store.put_stream(
+        dict! {},
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+          2 beginbfchar <0003> <0020> <0004> <0061> endbfchar"
+            .to_vec(),
+    );
+    let descendant = store.put(Object::from(dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("CIDFontType2"),
+        "BaseFont" => Object::name("Wide"),
+        "CIDSystemInfo" => dict! {
+            "Registry" => Object::text("Adobe"),
+            "Ordering" => Object::text("Identity"),
+            "Supplement" => 0,
+        },
+        "DW" => 1000,
+        "W" => vec![Object::from(3), Object::from(vec![Object::from(200)])],
+    }));
+    let wide = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("Type0"),
+        "BaseFont" => Object::name("Wide"),
+        "Encoding" => Object::name("Identity-H"),
+        "DescendantFonts" => vec![Object::from(descendant)],
+        "ToUnicode" => to_unicode,
+    };
+    let fonts = dict! { "F1" => Std14::Helvetica.dict(), "F2" => wide };
+    let resources = Object::from(dict! { "Font" => fonts });
+    crate::TextPage::extract(
+        store.as_streams(),
+        &Concat::new(&[content.as_bytes()]),
+        Some(&resources),
+        &Fonts::default(),
+        crate::TextPageOpts::DEFAULT,
+        &mut Budget::default(),
+    )
+    .expect("within the budget")
+}
+
+/// Where spaces and line ends go, and the order what's drawn is read in: each as
+/// PDFium (chromium/8152) reads the page, but that it ends a line with two characters.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_puts_spaces_and_line_ends_where_pdfium_does() {
+    for (content, expected) in [
+        // A TJ is judged whole: its Tc, taken back by every number, is no gap, and a
+        // string of a space alone is a space of it.
+        ("3 Tc [(a) 250 (b) 250 ( ) 250 (c) 250 (d)] TJ", "ab cd"),
+        ("[(half) -139 ( ) -140 (space)] TJ", "half space"),
+        // Letters set apart are one word; a wider gap among them is a space.
+        ("6 Tc (spaced) Tj", "spaced"),
+        ("6 Tc [(sp) -500 (aced)] TJ", "sp aced"),
+        // Within a TJ a gap of half the font's space is a space.
+        ("[(two) -300 (words)] TJ", "two words"),
+        ("[(half) -139 (a) -138 (space)] TJ", "half aspace"),
+        ("/F2 12 Tf [<0004> -100 <0004> -99 <0004>] TJ", "a aa"),
+        // Between operators the widths of the glyphs beside the gap say.
+        ("(one) Tj 40 0 Td (two) Tj", "one two"),
+        ("(one) Tj 20.5 0 Td (word) Tj", "oneword"),
+        // A space shown alone is read where the gap is one, but where its strokes
+        // give it a size.
+        ("(one) Tj ( ) Tj (two) Tj", "one two"),
+        ("(one) Tj ( ) Tj 20.02 0 Td (two) Tj", "onetwo"),
+        ("2 Tr (one) Tj ( ) Tj 20.02 0 Td (two) Tj", "one two"),
+        ("(one) Tj ( ) Tj 0 -14 Td (two) Tj", "one\ntwo"),
+        // Text drawn again is read once.
+        ("(bold) Tj 0.3 0 Td (bold) Tj", "bold"),
+        // What's level is read across the page, however it's turned.
+        ("40 0 Td (world) Tj -40 0 Td (hello) Tj", "hello world"),
+        (
+            "/F1 6 Tf .85 0 0 1 300 78.75 Tm (by 3) Tj 1.13 0 0 1 78 80.25 Tm (it is) Tj",
+            "it is by 3",
+        ),
+        (
+            "/F1 6.5 Tf (RULES) Tj /F1 5 Tf 0 1 -1 0 42 698 Tm (up) Tj",
+            "up\nRULES",
+        ),
+        ("/F1 -18 Tf 250 0 Td (back) Tj", "back"),
+        // What of an /ActualText doesn't print is a space, or nothing.
+        (
+            "(D.) Tj /Span << /ActualText <FEFF00090007> >> BDC \
+             [( ) -500 ( )] TJ EMC (Over) Tj",
+            "D. Over",
+        ),
+        (
+            "(4.) Tj /Span << /ActualText <FEFF20030007> >> BDC \
+             [( ) -500 ( )] TJ EMC (Over) Tj",
+            "4.\u{2003} Over",
+        ),
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), expected, "{content}");
+    }
+}
+
+/// A space drawn is itself, where it's drawn, and one put in a gap is generated.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_tells_a_drawn_space_from_a_generated_one() {
+    for (content, generated, x) in [
+        ("(one) Tj ( ) Tj 23 0 Td (two) Tj", false, 70.016),
+        ("[(one) 0 ( ) 0 (two)] TJ", false, 70.016),
+        ("(one) Tj 23 0 Td (two) Tj", true, 70.016),
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text(), "one two", "{content}");
+        let space = &page.chars()[3];
+        assert_eq!(space.generated, generated, "{content}");
+        assert!((space.origin.x - x).abs() < 0.01, "{content}: {space:?}");
+    }
+}
+
+/// A soft hyphen at a line's end shows, with a space drawn after it or without.
+#[cfg(feature = "text-layout")]
+#[test]
+fn text_page_shows_a_soft_hyphen_at_a_line_s_end() {
+    for content in [
+        "(par\\255) Tj 0 -14 Td (ty) Tj",
+        "(par\\255 ) Tj 0 -14 Td (ty) Tj",
+    ] {
+        let page = text_shown(&format!("BT /F1 12 Tf 50 700 Td {content} ET"));
+        assert_eq!(page.text().replace(' ', ""), "par-\nty", "{content}");
+        // PDFium reads the word whole.
+        assert_eq!(page.text_dehyphenated(), "party", "{content}");
+        assert_eq!(page.search("party", crate::SearchOpts::DEFAULT).len(), 1);
+    }
+}
+
 #[cfg(feature = "text-layout")]
 #[test]
 fn text_page_dehyphenation_hit_testing_bounded_text_and_options() {

@@ -1243,7 +1243,8 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             // own, charged beside the outline.
             let noted = (self.outlines.len() - seen).saturating_mul(size_of::<(FontId, u32)>());
             self.budget.charge_memory(noted)?;
-            let show = TextShow::new(string, &local.state, Some(font), run);
+            let mut show = TextShow::new(string, &local.state, Some(font), run);
+            show.adjust = i.checked_sub(1).map_or(0.0, |before| strings[before].1);
             if !show.bounded(font, glyphs, end) {
                 return Err(not_finite());
             }
