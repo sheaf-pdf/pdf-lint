@@ -21,6 +21,8 @@ fn has(xfa: &Xfa<'_>, index: usize) -> String {
         XfaValue::None(why) => format!("{why:?}"),
     };
     let unsure = if xfa.values[index].unsure { "?" } else { "" };
+    let is_known = !matches!(xfa.value(index), Some(XfaValue::None(_)));
+    assert_eq!(xfa.value_is_certain(index), is_known && unsure.is_empty());
     format!("{value}{unsure}")
 }
 
@@ -32,6 +34,7 @@ fn read(template: &str, data: &str) -> Vec<String> {
     ];
     let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
         assert_eq!(xfa.value(xfa.fields().len()), None);
+        assert!(!xfa.value_is_certain(xfa.fields().len()));
         (0..xfa.fields().len())
             .map(|index| has(xfa, index))
             .collect()

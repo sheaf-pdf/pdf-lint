@@ -144,6 +144,7 @@ fn valued(xfa: &Xfa<'_>) -> Vec<String> {
     let is_whole = *xfa.template() == whole && *xfa.datasets() == whole;
     let is_read = matches!(xfa.datasets(), Part::Read { .. });
     assert_eq!(xfa.value(xfa.fields().len()), None);
+    assert!(!xfa.value_is_certain(xfa.fields().len()));
     let each = (0..xfa.fields().len()).map(|index| {
         let value = xfa.value(index).expect("each field has a value or none");
         match &value {
@@ -191,6 +192,7 @@ fn compared(xfa: &Xfa<'_>, form: &Form<'_>, bounds: &Bounds) {
         let value = xfa.value(found.index());
         match told {
             Agreement::Same | Agreement::Differs => {
+                assert!(xfa.value_is_certain(found.index()));
                 assert!(matches!(found, Found::Exact(_)));
                 assert!(matches!(value, Some(XfaValue::Text(_))));
             }

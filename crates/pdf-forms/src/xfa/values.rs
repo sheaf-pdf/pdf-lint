@@ -188,8 +188,9 @@ impl Xfa<'_> {
     /// to as many groups as it may, and its fields' values here are its
     /// first's. PDFium has it there again for as long as anything in it finds
     /// data around it, which isn't followed: whose a value is that's left for a
-    /// later field of such a name can't be told, and
-    /// [`compare`](Self::compare) says so. The pages' own fields are bound after
+    /// later field of such a name can't be told, so what's given here may be
+    /// another's, and only [`value_is_certain`](Self::value_is_certain), and
+    /// [`compare`](Self::compare), say so. The pages' own fields are bound after
     /// all others. Neither scripts nor the order a set of subforms may take from
     /// the data (`relation`) are heeded.
     ///
@@ -227,6 +228,26 @@ impl Xfa<'_> {
             group: node.index(),
             next: node.index() + 1,
         }))
+    }
+
+    /// Whether the field at `index` in [`fields`](Self::fields) has a value
+    /// ([`value`](Self::value)) that's known to be its own, and that of the one
+    /// AcroForm's field of its [full name](Self::full_name).
+    ///
+    /// It isn't where something before the field in the template, or that it's
+    /// in, may be in the form more than once, or not at all, or binds in a way
+    /// that isn't wholly known. The value may then be one that the form gives
+    /// to another field, or the AcroForm's field of the name be another; it's
+    /// [`Untold::AfterRepeat`](super::Untold::AfterRepeat) to
+    /// [`compare`](Self::compare). A caller that goes by `value` alone, as for
+    /// a form with no field in its AcroForm to compare, asks this too.
+    ///
+    /// Nor is it where the field has no value that's known, or there's no such
+    /// field.
+    #[must_use]
+    pub fn value_is_certain(&self, index: usize) -> bool {
+        let value = self.value(index);
+        matches!(value, Some(XfaValue::Text(_) | XfaValue::List(_))) && !self.values[index].unsure
     }
 }
 
