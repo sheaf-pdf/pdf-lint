@@ -5,7 +5,9 @@ use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, WithStreams, dict, resolve_fn};
 
-use super::{Agreement, DataKind, Datasets, Found, NoValue, Packets, Part, Untold, Xfa, XfaValue};
+use super::{
+    Agreement, DataKind, Datasets, Found, NoValue, Packets, Part, Untold, Xfa, XfaField, XfaValue,
+};
 use crate::limits::Caps;
 use crate::{Error, Fault, Form, FormKind};
 
@@ -104,6 +106,9 @@ pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
             let nodes: Vec<_> = (xfa.data().nodes())
                 .map(|node| (format!("{node:?}"), node.text().map(str::to_owned)))
                 .collect();
+            let offsets = |offsets: Vec<usize>| assert!(offsets.is_sorted());
+            offsets(xfa.fields().iter().map(XfaField::offset).collect());
+            offsets(xfa.data().nodes().map(|node| node.offset()).collect());
             for field in xfa.fields() {
                 assert!(field.effective_presence() >= field.presence());
                 for text in [field.tooltip(), field.speak()].into_iter().flatten() {

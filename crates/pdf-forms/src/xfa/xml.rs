@@ -163,6 +163,11 @@ impl<'x> Xml<'x> {
         self.levels.len()
     }
 
+    /// Where the last item begins in the packet, which is under 4 GiB.
+    pub(super) const fn offset(&self) -> u32 {
+        self.at.start as u32
+    }
+
     /// The next item, comments, processing instructions and the DOCTYPE passed
     /// over. An element, an attribute and a reference are each a unit of work.
     pub(super) fn next<S: Sink<Fault> + ?Sized>(

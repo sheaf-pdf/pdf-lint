@@ -600,6 +600,45 @@ fn a_field_binds_as_its_bind_says() {
     assert_eq!(read, (vec![Bind::Once], vec![Fault::XfaAttribute]));
 }
 
+/// Each field, and each node of the data, says where its element begins in its
+/// packet's data, whatever is before the element there.
+#[test]
+fn a_field_and_a_node_say_where_they_are() {
+    let form = "<!-- <field/> -->\n<subform name=\"f\"> <field name=\"a\"/>\u{e9}<exclGroup name=\"b\">\
+                <field/></exclGroup></subform>";
+    let data = "<f>\u{e9}<a>1</a> <b/></f>";
+    let xdp = format!(
+        "\u{feff}<xdp xmlns=\"http://ns.adobe.com/xdp/\">{}{}</xdp>",
+        template(form),
+        datasets(data)
+    );
+    let apart = [
+        (Some("template"), template(form)),
+        (Some("datasets"), format!("\r\n{}", datasets(data))),
+    ];
+    for packets in [apart.to_vec(), vec![(None, xdp)]] {
+        let each: Vec<_> = (packets.iter())
+            .map(|(name, packet)| (*name, packet.as_bytes()))
+            .collect();
+        let read = read_in(&each, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+            let of = |at: usize| packets[at.min(packets.len() - 1)].1.clone();
+            let (template, datasets) = (of(0), of(1));
+            for (field, tag) in xfa
+                .fields()
+                .iter()
+                .zip(["<field name=\"a\"/>", "<exclGroup"])
+            {
+                assert!(template[field.offset()..].starts_with(tag), "{tag}");
+            }
+            for (node, tag) in xfa.data().nodes().zip(["<f>", "<a>1", "<b/>"]) {
+                assert!(datasets[node.offset()..].starts_with(tag), "{tag}");
+            }
+            (xfa.fields().len(), xfa.data().len())
+        });
+        assert_eq!(read.unwrap(), (2, 3));
+    }
+}
+
 /// A field's tooltip and spoken text are its own `assist`'s, the first of
 /// each, white space in them made one space.
 #[test]

@@ -161,6 +161,8 @@ pub struct XfaField {
     items: Vec<Box<str>>,
     /// The step its full name ends in.
     step: u32,
+    /// Where its element begins.
+    offset: u32,
 }
 
 impl XfaField {
@@ -176,6 +178,14 @@ impl XfaField {
     #[must_use]
     pub const fn kind(&self) -> XfaFieldKind {
         self.kind
+    }
+
+    /// Where its element begins: the offset in the decoded data
+    /// ([`Packet::data`](super::Packet::data)) of the packet the template is
+    /// read from, the first named `template` or the one that holds the whole.
+    #[must_use]
+    pub const fn offset(&self) -> usize {
+        self.offset as usize
     }
 
     /// How it takes its value from the data.
@@ -277,6 +287,7 @@ impl fmt::Debug for XfaField {
         f.debug_struct("XfaField")
             .field("name", &name)
             .field("kind", &self.kind)
+            .field("offset", &self.offset)
             .field("bind", &self.bind)
             .field("tooltip", &self.tooltip().map(str::len))
             .field("speak", &self.speak().map(str::len))
@@ -1213,6 +1224,7 @@ impl Builder {
             pictured: false,
             items: Vec::new(),
             step: at.step,
+            offset: xml.offset(),
         };
         outlined.field = self.fields.list.len() as u32;
         // The buttons of a set with no name are counted beside it.

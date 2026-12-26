@@ -56,6 +56,8 @@ pub(super) struct Node {
     pub(super) name: u32,
     /// How many of its name are before it in its parent.
     nth: u32,
+    /// Where its element begins in the packet.
+    offset: u32,
     /// Its text, once it's closed.
     start: u32,
     end: u32,
@@ -297,6 +299,14 @@ impl<'d> DataNode<'d> {
         self.node.nth as usize
     }
 
+    /// Where its element begins: the offset in the decoded data
+    /// ([`Packet::data`](super::Packet::data)) of the packet the datasets are
+    /// read from, the first named `datasets` or the one that holds the whole.
+    #[must_use]
+    pub const fn offset(&self) -> usize {
+        self.node.offset as usize
+    }
+
     /// The index of the node it's in; none for one of the data's own.
     #[must_use]
     pub const fn parent(&self) -> Option<usize> {
@@ -346,6 +356,7 @@ impl fmt::Debug for DataNode<'_> {
             .field("index", &self.index)
             .field("name", &quote_max(self.name().as_bytes(), SHOWN))
             .field("nth", &self.nth())
+            .field("offset", &self.offset())
             .field("parent", &self.parent())
             .field("kind", &self.kind())
             .field("text", &self.text().map(str::len))
@@ -478,6 +489,7 @@ impl Builder {
             parent: parent.unwrap_or(TOP),
             name,
             nth: 0,
+            offset: xml.offset(),
             start,
             end: start,
             kind,
