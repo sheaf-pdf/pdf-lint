@@ -61,8 +61,8 @@ predefined-cmaps = [
     "pdf-gfx/predefined-cmaps",
     "pdf-fonts/predefined-cmaps",
 ]
-# Adds the `xfa` module, which reads a form's XFA copy: its packets and the data
-# they hold.
+# Adds the `xfa` module, which reads a form's XFA copy: its packets, its
+# template's fields, and the data they're bound to. It writes nothing.
 xfa = ["dep:quick-xml"]
 # Emits `debug`-level `tracing` spans with numeric counts (never file
 # plaintext, field names, or field values).
