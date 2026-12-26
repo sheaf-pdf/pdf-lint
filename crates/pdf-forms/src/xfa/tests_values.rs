@@ -1396,6 +1396,11 @@ fn an_attribute_that_doesnt_read_isnt_none() {
     ] {
         binds(&subform(own, inside), data, &["AttributeUnread", "1?"]);
     }
+    // It may take a group of any name, and what's in that.
+    let other = "<subform name=\"f\"><subform name=\"q\"><bind match=\"&no;\"/></subform>\
+                 <subform name=\"s\"><field name=\"a\"/></subform><field name=\"b\"/></subform>";
+    binds(other, data, &["2?", "3?"]);
+    binds(&other.replace("&no;", "none"), data, &["2", "3"]);
     // How often it's there: the second may be another's.
     for occur in [
         "<occur max=\"&no;\"/>",

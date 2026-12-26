@@ -520,7 +520,6 @@ impl Builder {
         let node = &mut self.data.nodes[at as usize];
         node.kind = Kind::Group;
         node.lost = false;
-        node.rich = false;
         let start = node.start as usize;
         budget.release_memory(self.data.text.len() - start);
         self.data.text.truncate(start);
