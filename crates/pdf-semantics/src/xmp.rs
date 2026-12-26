@@ -33,7 +33,7 @@ use std::fmt::Write as _;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, quote, quote_max};
-use pdf_objects::limits::{self, Budget, Refused};
+use pdf_objects::limits::{self, Budget, BudgetExhausted, Refused};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::ObjectStore;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Why, dict};
@@ -342,10 +342,14 @@ pub enum XmpWhy {
     /// It's longer than the budget's
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes): the rest
     /// isn't read, or, read through a file's streams ([`read_from`]), none of
-    /// it, as where it's longer than the budget's memory left, and where what
-    /// a decode of it that failed wrote is past the budget's work left.
+    /// it.
     #[error("it's longer than is read")]
     TooLong,
+    /// The call's budget ran out ([`read_from`]): the packet is longer than
+    /// the memory left, or what a decode of it that failed wrote is past the
+    /// work left. Nothing is read.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// An element below [`XMP_DEPTH`](crate::XMP_DEPTH) levels.
     #[error("it nests deeper than is read")]
     TooDeep,
@@ -407,6 +411,7 @@ impl fmt::Debug for XmpWhy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             XmpWhy::TooLong => f.write_str("TooLong"),
+            XmpWhy::Budget(spent) => f.debug_tuple("Budget").field(spent).finish(),
             XmpWhy::TooDeep => f.write_str("TooDeep"),
             XmpWhy::TooManyBindings => f.write_str("TooManyBindings"),
             XmpWhy::Xml(words) => f.debug_tuple("Xml").field(&Len(words.len())).finish(),
@@ -894,10 +899,10 @@ pub(crate) fn read_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Si
 /// The data of the packet in stream `id`, asked of `objects` under
 /// `budget`'s [`stream_limit`](Budget::stream_limit) and charged to its
 /// memory ([`limits::decoded_charged`]), which the caller gives back once
-/// it's read; or why it isn't given: [`XmpWhy::TooLong`] past the limit,
-/// the budget's `stream_bytes` or what's left of its memory, as that arm
-/// says, or where a decode that failed ran its work out, which it's charged
-/// to ([`Budget::charge_failed`]); [`XmpWhy::Unreadable`] where it doesn't
+/// it's read; or why it isn't given: [`XmpWhy::TooLong`] past the budget's
+/// `stream_bytes`; [`XmpWhy::Budget`] past what's left of its memory, or
+/// where a decode that failed ran its work out, which it's charged to
+/// ([`Budget::charge_failed`]); [`XmpWhy::Unreadable`] where it doesn't
 /// read.
 pub(crate) fn packet<'a, 'o, O: Resolve<'o> + Streams>(
     objects: &'a O,
@@ -906,7 +911,7 @@ pub(crate) fn packet<'a, 'o, O: Resolve<'o> + Streams>(
 ) -> Result<Cow<'a, [u8]>, XmpWhy> {
     match limits::decoded_charged(objects, id, budget) {
         Ok(data) => Ok(data),
-        Err(Refused::Budget(_)) => Err(XmpWhy::TooLong),
+        Err(Refused::Budget(spent)) => Err(XmpWhy::Budget(spent)),
         Err(Refused::Unreadable(unreadable)) if unreadable.why == Why::Limit => {
             Err(XmpWhy::TooLong)
         }

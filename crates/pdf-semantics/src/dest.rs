@@ -319,7 +319,9 @@ impl DestTable {
     ///
     /// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures,
     /// [`Error::Budget`] if `/Names/Dests` is read past what's left of
-    /// `budget`'s work, a unit a node, or [`Error::TooManyDests`] if it's
+    /// `budget`'s work, a unit a node, or its memory, by the size of each
+    /// destination kept and its name's (for the caller to give back once it
+    /// lets the table go, [`Budget::release_memory`]), or [`Error::TooManyDests`] if it's
     /// nested past [`TREE_DEPTH`](crate::TREE_DEPTH).
     pub fn read<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
         objects: R,
@@ -374,7 +376,7 @@ impl DestTable {
                 // sink marks which.
                 let read = walk.try_for_each(|item| {
                     let (key, val) = item?;
-                    pairs.push((key.to_vec(), val));
+                    pairs.push((key, val));
                     Ok::<_, Unreadable>(())
                 });
                 *budget = walk.into_budget();
@@ -393,7 +395,11 @@ impl DestTable {
             }
             for (key, val) in pairs {
                 if let Some(exp) = parse_dest_target(&mut walk_read, val, names_id, true)? {
-                    tree_dests.insert(key, exp);
+                    // The last of one name is the one kept.
+                    if !tree_dests.contains_key(key) {
+                        budget.charge_memory(size_of::<(Vec<u8>, ExplicitDest)>() + key.len())?;
+                    }
+                    tree_dests.insert(key.to_vec(), exp);
                 }
             }
         }
@@ -403,7 +409,11 @@ impl DestTable {
             for entry in dests_dict.entries() {
                 if let Some(exp) = parse_dest_target(&mut walk_read, entry.value(), dests_id, true)?
                 {
-                    dict_dests.insert(entry.key().to_vec(), exp);
+                    let key = entry.key();
+                    if !dict_dests.contains_key(key) {
+                        budget.charge_memory(size_of::<(Vec<u8>, ExplicitDest)>() + key.len())?;
+                    }
+                    dict_dests.insert(key.to_vec(), exp);
                 }
             }
         }
@@ -522,7 +532,10 @@ pub fn resolve_dest<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
     budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<ResolvedDest>, Error> {
+    let used = budget.memory_used();
     let table = DestTable::read(objects, catalog, pages, rules, budget, sink)?;
+    // The table is let go here.
+    budget.release_memory(budget.memory_used() - used);
     Ok(table.resolve(dest, rules, sink))
 }
 
@@ -835,6 +848,7 @@ mod tests {
     };
     use crate::Fault;
     use crate::pages::pages;
+    use crate::tests::spends;
 
     #[test]
     fn dest_types_are_send_sync_and_debug_hygienic() {
@@ -1092,5 +1106,51 @@ mod tests {
         };
         assert_eq!(with(1), (spent(1), 1));
         assert_eq!(with(0), (spent(0), 0));
+    }
+
+    /// Each name kept is charged, and a table let go is given back.
+    #[test]
+    fn a_table_is_charged_for_its_names() {
+        let id = |number| ObjectId::new(number, 0);
+        let long = 5000;
+        let page = dict! { "Type" => Object::name("Page"), "Parent" => id(2) };
+        let root = dict! {
+            "Type" => Object::name("Pages"),
+            "Kids" => vec![Object::from(id(1))],
+            "Count" => 1,
+        };
+        let mut objects =
+            BTreeMap::from([(id(1), Object::from(page)), (id(2), Object::from(root))]);
+        let mut names = Vec::new();
+        for n in 0..20 {
+            objects.insert(id(10 + n), Object::text(&"a".repeat(long + n as usize)));
+            names.push(Object::from(id(10 + n)));
+            names.push(Object::from(vec![Object::from(id(1)), Object::name("Fit")]));
+        }
+        let catalog = dict! {
+            "Pages" => id(2),
+            "Names" => dict! { "Dests" => dict! { "Names" => names } },
+        };
+        let table = pages(&objects, &catalog, Rules::Iso, &mut ()).unwrap();
+        for rules in [Rules::Pdfium, Rules::Iso] {
+            spends(20 * long, |budget| {
+                DestTable::read(&objects, Some(&catalog), &table, rules, budget, &mut ())
+            });
+            let mut budget = Budget::default();
+            let dest = Dest::Named {
+                name: vec![b'a'; long],
+                kind: DestNameKind::ByteString,
+            };
+            let _ = resolve_dest(
+                &objects,
+                Some(&catalog),
+                &table,
+                &dest,
+                rules,
+                &mut budget,
+                &mut (),
+            );
+            assert_eq!(budget.memory_used(), 0);
+        }
     }
 }

@@ -12,7 +12,7 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::{self, ObjectStore, Stored};
 use pdf_objects::{
@@ -20,6 +20,7 @@ use pdf_objects::{
 };
 
 use crate::date::Date;
+use crate::dest::TreeSink;
 use crate::info::{Dated, Len, len};
 use crate::phases::phase;
 use crate::tree::{self, names, write_names};
@@ -200,6 +201,32 @@ impl fmt::Debug for FileSpec {
             .field("relationship", &self.relationship)
             .field("embedded", &self.embedded)
             .finish()
+    }
+}
+
+impl FileSpec {
+    /// The bytes it keeps, its strings' among them.
+    fn held(&self) -> usize {
+        let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+        let date = |date: &Option<Dated>| match date {
+            Some(Dated::Text(text)) => text.len(),
+            Some(Dated::Date(_)) | None => 0,
+        };
+        let relationship = match &self.relationship {
+            Some(AfRelationship::Other(name)) => name.len(),
+            _ => 0,
+        };
+        let embedded = self.embedded.as_ref().map_or(0, |file| {
+            text(&file.subtype) + date(&file.created) + date(&file.modified)
+        });
+        size_of::<Self>()
+            + self.name.len()
+            + text(&self.tree_key)
+            + text(&self.unicode_file)
+            + text(&self.file)
+            + text(&self.description)
+            + relationship
+            + embedded
     }
 }
 
@@ -411,22 +438,41 @@ fn read_ef_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     }))
 }
 
+/// Why the embedded or associated files didn't read ([`embedded_files`],
+/// [`associated_files`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The call's budget ran out: its work, by the nodes and items read, or its
+    /// memory, by what's kept of each file.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
+    /// An object doesn't read for the reader's own reason: a cap, a password,
+    /// or its source. Its words and its `source()` are the resolver's.
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
+}
+
 /// Walks `catalog`'s `/Names /EmbeddedFiles` name tree (ISO 32000-2 §7.7.4),
-/// spending `budget`, a unit of its work a node ([`names`]).
+/// spending `budget`, a unit of its work a node ([`names`]), and each file's
+/// size and its strings' in memory, for the caller to give back once it lets
+/// them go ([`Budget::release_memory`]): a file can name one long string from
+/// many places.
 ///
 /// Returns an empty `Vec` when `/Names` or `/EmbeddedFiles` is absent.
 ///
 /// # Errors
 ///
-/// Returns [`Unreadable`] on reader caps, locked objects/strings, or reference
-/// loops.
+/// Returns [`Error::Budget`] past what's left of `budget`, so a list cut
+/// short is never given as a whole one, or [`Error::Unreadable`] on reader
+/// caps, locked objects/strings, or reference loops.
 pub fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
-) -> Result<Vec<FileSpec>, Unreadable> {
+) -> Result<Vec<FileSpec>, Error> {
     let wrong = Fault::FileSpecWrongType { key: "Names" };
     let names_read = entries(&objects, rules, sink).dict(catalog, None, "Names", wrong)?;
     let Some((names_dict, names_id)) = names_read else {
@@ -436,35 +482,36 @@ pub fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         return Ok(Vec::new());
     };
 
-    let mut out = Vec::new();
-    let mut tree_faults = Vec::new();
-    let wants = sink.wants();
+    // Listed whole first, as the walk holds the budget its files are charged
+    // to. Each entry is one the file wrote, so the list is no longer than it.
+    let mut listed = Vec::new();
+    let (mut deep, mut spent) = (false, false);
     {
-        let mut walk = names(
-            ByRef(&objects),
-            ef_root,
-            budget.take(),
-            TreeCollector {
-                wants,
-                out: &mut tree_faults,
-            },
-        );
-        let read = walk.try_for_each(|item| {
-            let (key_bytes, val) = item?;
-            let key_str = text::decode_str(key_bytes, rules);
-            if let Some(spec) =
-                read_spec_with_key(&objects, val, names_id, Some(key_str), rules, sink)?
-            {
-                out.push(spec);
-            }
+        let sink = TreeSink {
+            inner: &mut *sink,
+            deep: &mut deep,
+            spent: &mut spent,
+        };
+        let mut walk = names(ByRef(&objects), ef_root, budget.take(), sink);
+        let read = walk.try_for_each(|entry| {
+            listed.push(entry?);
             Ok::<_, Unreadable>(())
         });
         *budget = walk.into_budget();
         read?;
     }
-    if wants {
-        for (place, fault) in tree_faults {
-            sink.fault(place, fault);
+    if spent {
+        // The walk stopped where no work was left, so a unit more is
+        // refused, saying what was spent.
+        budget.charge_work(1)?;
+    }
+    let mut out = Vec::new();
+    for (key, value) in listed {
+        let key = text::decode_str(key, rules);
+        let spec = read_spec_with_key(&objects, value, names_id, Some(key), rules, sink)?;
+        if let Some(spec) = spec {
+            budget.charge_memory(spec.held())?;
+            out.push(spec);
         }
     }
     phase!(DEBUG, "files::embedded_files", count = out.len());
@@ -472,19 +519,20 @@ pub fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 }
 
 /// Reads the `/AF` Associated Files array on `dict` (a catalog, page, stream,
-/// or annotation dictionary, ISO 32000-2 §14.13).
+/// or annotation dictionary, ISO 32000-2 §14.13), spending `budget`: a unit of
+/// its work an element, and in memory what [`embedded_files`] has a file cost.
 ///
 /// # Errors
 ///
-/// Returns [`Unreadable`] on reader caps, locked objects/strings, or reference
-/// loops.
+/// As [`embedded_files`] fails.
 pub fn associated_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     dict: &'o Dict,
     within: Option<ObjectId>,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<Vec<FileSpec>, Unreadable> {
+) -> Result<Vec<FileSpec>, Error> {
     let Some(found) = entries(&objects, rules, sink).entry(dict, within, "AF")? else {
         return Ok(Vec::new());
     };
@@ -493,9 +541,11 @@ pub fn associated_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     // under `Rules::Pdfium` tolerate a single direct/indirect dictionary too.
     match af_obj.value() {
         Value::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
+            let mut out = Vec::new();
             for item in items {
+                budget.charge_work(1)?;
                 if let Some(spec) = read_spec_with_key(&objects, item, af_id, None, rules, sink)? {
+                    budget.charge_memory(spec.held())?;
                     out.push(spec);
                 }
             }
@@ -509,6 +559,7 @@ pub fn associated_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 Fault::FileSpecWrongType { key: "AF" },
             );
             let spec = read_spec_dict(&objects, single, af_id, None, rules, sink)?;
+            budget.charge_memory(spec.held())?;
             Ok(vec![spec])
         }
         _ => {
@@ -520,21 +571,6 @@ pub fn associated_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             );
             Ok(Vec::new())
         }
-    }
-}
-
-struct TreeCollector<'a> {
-    wants: bool,
-    out: &'a mut Vec<(Place, Fault)>,
-}
-
-impl Sink<Fault> for TreeCollector<'_> {
-    fn wants(&self) -> bool {
-        self.wants
-    }
-
-    fn fault(&mut self, place: Place, fault: Fault) {
-        self.out.push((place, fault));
     }
 }
 
@@ -976,6 +1012,7 @@ mod tests {
     use pdf_objects::limits::Budget;
 
     use crate::date::Date;
+    use crate::tests::spends;
 
     #[test]
     fn round_trip_embedded_and_associated_files_with_debug_hygiene() {
@@ -1029,7 +1066,15 @@ mod tests {
         });
         assert_eq!(emb.bytes(&streams, 1024).unwrap(), payload);
 
-        let af = associated_files(&objects, &catalog, None, Rules::Iso, &mut faults).unwrap();
+        let af = associated_files(
+            &objects,
+            &catalog,
+            None,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut faults,
+        )
+        .unwrap();
         assert_eq!(af.len(), 1);
         assert_eq!(af[0].id, Some(spec_id));
 
@@ -1267,5 +1312,34 @@ mod tests {
             .unwrap();
         let tree = write_embedded_tree([("new", filespec)]).unwrap();
         assert_eq!(names, &dict! { "EmbeddedFiles" => tree });
+    }
+
+    /// One long string that many files name is charged for each of them: the
+    /// files' names here, and their descriptions by ISO's rules.
+    #[test]
+    fn a_name_many_files_share_is_charged_for_each() {
+        let id = |number| ObjectId::new(number, 0);
+        let (files, long) = (20, 5000);
+        let spec = dict! { "Type" => Object::name("Filespec"), "F" => id(4), "Desc" => id(4) };
+        let objects = BTreeMap::from([
+            (id(4), Object::text(&"a".repeat(long))),
+            (id(5), Object::from(spec)),
+        ]);
+        let names =
+            (0..files).flat_map(|n| [Object::text(&format!("{n:03}")), Object::from(id(5))]);
+        let kid = dict! { "Names" => names.collect::<Vec<_>>() };
+        let catalog = dict! {
+            "Names" => dict! { "EmbeddedFiles" => kid },
+            "AF" => vec![Object::from(id(5)); files],
+        };
+        for (rules, strings) in [(Rules::Pdfium, 2), (Rules::Iso, 3)] {
+            let least = files * strings * long;
+            spends(least, |budget| {
+                embedded_files(&objects, &catalog, rules, budget, &mut ())
+            });
+            spends(least, |budget| {
+                associated_files(&objects, &catalog, None, rules, budget, &mut ())
+            });
+        }
     }
 }

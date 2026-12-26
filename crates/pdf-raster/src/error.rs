@@ -65,6 +65,10 @@ pub enum Error {
     /// Page-tree inspection failed (pdf-semantics').
     #[error(transparent)]
     Pages(#[from] pdf_semantics::pages::Error),
+    /// The document's layers didn't read, or whether something is on one that's
+    /// shown couldn't be told (pdf-semantics').
+    #[error(transparent)]
+    OptionalContent(#[from] pdf_semantics::ocg::Error),
     /// Content-stream or Form XObject interpretation failed (pdf-gfx's).
     #[error(transparent)]
     Gfx(#[from] pdf_gfx::Error),

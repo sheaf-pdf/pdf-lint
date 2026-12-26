@@ -81,6 +81,13 @@ pub enum Error {
     /// - `Script`, the document's scripts, or a script's text, didn't read:
     ///   the call's budget, or an object that doesn't read for the reader's
     ///   own reason ([`Pdf::document_scripts`](crate::Pdf::document_scripts));
+    /// - `Files`, `Labels` and `OptionalContent`, the embedded or associated
+    ///   files, the page labels or the layers didn't read: the call's budget,
+    ///   or an object that doesn't read for the reader's own reason
+    ///   ([`Pdf::embedded_files`](crate::Pdf::embedded_files),
+    ///   [`Pdf::associated_files`](crate::Pdf::associated_files),
+    ///   [`Pdf::page_labels`](crate::Pdf::page_labels),
+    ///   [`Pdf::optional_content`](crate::Pdf::optional_content));
     /// - `Xmp`, the metadata stream's packet wasn't read: where the packet
     ///   stopped, and why as its `source()`. Its `Debug` gives the claims
     ///   read and the XML reader's words by their length, not the packet's
@@ -220,8 +227,8 @@ impl Error {
     /// The call's budget running out, where that's why the call failed:
     /// this crate's own ([`Error::Budget`]) or that of a crate below it that
     /// the call reached, its error kept as that crate gives it (pdf-gfx's,
-    /// pdf-annots', pdf-semantics' destinations', actions', outline's and
-    /// scripts', pdf-forms', pdf-signatures', pdf-images', pdf-raster's, and
+    /// pdf-annots', pdf-semantics' destinations', actions', outline's,
+    /// scripts', files', page labels', layers' and metadata's, pdf-forms', pdf-signatures', pdf-images', pdf-raster's, and
     /// pdf-linearize's plan's). So a caller can tell the budget it gave running out, which a
     /// larger one may not, from a constant the file was past, whichever crate
     /// ran it out. An object past the reading's own bounds
@@ -254,12 +261,19 @@ impl Error {
                 | pdf_semantics::Error::Action(pdf_semantics::action::Error::Budget(spent))
                 | pdf_semantics::Error::Outlines(outlines::Error::Budget(spent))
                 | pdf_semantics::Error::Script(pdf_semantics::script::Error::Budget(spent))
+                | pdf_semantics::Error::Files(pdf_semantics::files::Error::Budget(spent))
+                | pdf_semantics::Error::Labels(pdf_semantics::labels::Error::Budget(spent))
+                | pdf_semantics::Error::OptionalContent(pdf_semantics::ocg::Error::Budget(spent))
                 | pdf_semantics::Error::Budget(spent),
             )
             | Error::Forms(pdf_forms::Error::Budget(spent))
             | Error::Linearize(pdf_linearize::family::Error::Plan(
                 pdf_linearize::plan::Error::Budget(spent),
             )) => Some(spent),
+            Error::Semantics(pdf_semantics::Error::Xmp(stopped)) => match &stopped.why {
+                xmp::XmpWhy::Budget(spent) => Some(spent),
+                _ => None,
+            },
             #[cfg(feature = "signatures")]
             Error::Signatures(pdf_signatures::Error::Budget(spent)) => Some(spent),
             #[cfg(feature = "images")]
@@ -267,6 +281,7 @@ impl Error {
             #[cfg(feature = "raster")]
             Error::Raster(
                 pdf_raster::Error::Budget(spent)
+                | pdf_raster::Error::OptionalContent(pdf_semantics::ocg::Error::Budget(spent))
                 | pdf_raster::Error::Gfx(pdf_gfx::Error::Budget(spent))
                 | pdf_raster::Error::Annot(pdf_annots::Error::Budget(spent))
                 | pdf_raster::Error::Form(pdf_forms::Error::Budget(spent)),
@@ -286,9 +301,10 @@ impl Error {
     ///   ([`Error::Unreadable`]) or that of a crate below, its error kept as
     ///   that crate gives it: pdf-gfx's, pdf-annots', pdf-forms',
     ///   pdf-signatures', pdf-images' and pdf-raster's `Unreadable` arms, and
-    ///   through pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
+    ///   through pdf-raster's the page tree's, the layers', pdf-gfx's, pdf-annots' and
     ///   pdf-forms'; pdf-semantics' page tree's, outline's, destinations',
-    ///   actions' and scripts', and its writes into a store's
+    ///   actions', scripts', files', page labels' and layers', and its writes
+    ///   into a store's
     ///   ([`Error::Semantics`]), and its metadata packet's reason where that's
     ///   one; a page's stream that wasn't joined ([`Error::Content`]); and the
     ///   page tree's under [`Error::Linearize`]. Each such arm is the
@@ -330,6 +346,11 @@ impl Error {
                 | pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Unreadable(unreadable))
                 | pdf_semantics::Error::Action(pdf_semantics::action::Error::Unreadable(unreadable))
                 | pdf_semantics::Error::Script(pdf_semantics::script::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::Files(pdf_semantics::files::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::Labels(pdf_semantics::labels::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::OptionalContent(pdf_semantics::ocg::Error::Unreadable(
+                    unreadable,
+                ))
                 | pdf_semantics::Error::Unreadable(unreadable),
             )
             | Error::Forms(pdf_forms::Error::Unreadable(unreadable))
@@ -348,6 +369,9 @@ impl Error {
             Error::Raster(
                 pdf_raster::Error::Unreadable(unreadable)
                 | pdf_raster::Error::Pages(pages::Error::Unreadable(unreadable))
+                | pdf_raster::Error::OptionalContent(pdf_semantics::ocg::Error::Unreadable(
+                    unreadable,
+                ))
                 | pdf_raster::Error::Gfx(pdf_gfx::Error::Unreadable(unreadable))
                 | pdf_raster::Error::Annot(pdf_annots::Error::Unreadable(unreadable))
                 | pdf_raster::Error::Form(pdf_forms::Error::Unreadable(unreadable)),
@@ -452,6 +476,24 @@ impl From<pdf_semantics::action::Error> for Error {
 
 impl From<pdf_semantics::script::Error> for Error {
     fn from(error: pdf_semantics::script::Error) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<pdf_semantics::files::Error> for Error {
+    fn from(error: pdf_semantics::files::Error) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<pdf_semantics::labels::Error> for Error {
+    fn from(error: pdf_semantics::labels::Error) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<pdf_semantics::ocg::Error> for Error {
+    fn from(error: pdf_semantics::ocg::Error) -> Error {
         Error::Semantics(error.into())
     }
 }
@@ -644,6 +686,13 @@ mod tests {
         let catalog = dict! { "Metadata" => Object::reference(7) };
         let packet = xmp::read_from(file, &catalog, &mut Budget::default(), &mut ()).unwrap_err();
         assert_eq!(packet.why, xmp::XmpWhy::Unreadable(u()));
+        // And one longer than the call's memory.
+        let file = WithStreams::new(objects, |_: ObjectId, _: usize| Ok(vec![b' '; 8]));
+        let mut small = pdf_objects::limits::Bounds::DEFAULT.with_memory(4).budget();
+        let cut = xmp::read_from(file, &catalog, &mut small, &mut ()).unwrap_err();
+        let xmp::XmpWhy::Budget(past) = cut.why else {
+            panic!("{cut:?}");
+        };
 
         let form_stream = || pdf_gfx::Error::FormStream {
             form: id,
@@ -678,6 +727,18 @@ mod tests {
                 "scripts",
                 Error::from(pdf_semantics::script::Error::Unreadable(u())),
             ),
+            (
+                "files",
+                Error::from(pdf_semantics::files::Error::Unreadable(u())),
+            ),
+            (
+                "labels",
+                Error::from(pdf_semantics::labels::Error::Unreadable(u())),
+            ),
+            (
+                "layers",
+                Error::from(pdf_semantics::ocg::Error::Unreadable(u())),
+            ),
             ("xmp", Error::from(packet)),
             (
                 "semantics' writes",
@@ -703,6 +764,12 @@ mod tests {
             (
                 "raster, pages",
                 Error::from(pdf_raster::Error::Pages(pages::Error::Unreadable(u()))),
+            ),
+            (
+                "raster, layers",
+                Error::from(pdf_raster::Error::OptionalContent(
+                    pdf_semantics::ocg::Error::Unreadable(u()),
+                )),
             ),
             (
                 "raster, gfx",
@@ -752,6 +819,19 @@ mod tests {
                 Error::from(pdf_semantics::script::Error::Budget(spent)),
             ),
             (
+                "files",
+                Error::from(pdf_semantics::files::Error::Budget(spent)),
+            ),
+            (
+                "labels",
+                Error::from(pdf_semantics::labels::Error::Budget(spent)),
+            ),
+            (
+                "layers",
+                Error::from(pdf_semantics::ocg::Error::Budget(spent)),
+            ),
+            ("metadata", Error::from(pdf_semantics::Error::from(cut))),
+            (
                 "semantics' writes",
                 Error::from(pdf_semantics::Error::Budget(spent)),
             ),
@@ -774,6 +854,12 @@ mod tests {
         out.extend([
             ("raster", Error::from(pdf_raster::Error::Budget(spent))),
             (
+                "raster, layers",
+                Error::from(pdf_raster::Error::OptionalContent(
+                    pdf_semantics::ocg::Error::Budget(spent),
+                )),
+            ),
+            (
                 "raster, gfx",
                 Error::from(pdf_raster::Error::Gfx(pdf_gfx::Error::Budget(spent))),
             ),
@@ -787,6 +873,7 @@ mod tests {
             ),
         ]);
         for (name, error) in &out {
+            let spent = if *name == "metadata" { past } else { spent };
             assert_eq!(error.budget(), Some(&spent), "{name}: {error:?}");
             assert_eq!(error.unreadable(), None, "{name}: {error:?}");
         }

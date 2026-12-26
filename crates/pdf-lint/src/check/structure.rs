@@ -718,7 +718,6 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
         | K::OutlineCount
         | K::OutlineCycle
         | K::OutlineTooDeep
-        | K::OutlineTooManyItems
         | K::PageLabelsInvalid
         | K::PageLabelNegativeKey
         | K::PageLabelInvalidStart
@@ -1352,7 +1351,7 @@ impl<'a> Walk<'a> {
                     let value = format!("XMP metadata isn't XML: {why}");
                     told.push((at, Code::of(Rule::Xmp), value));
                 }
-                xmp::XmpWhy::TooLong => unread = Some(XMP_LONG),
+                xmp::XmpWhy::TooLong | xmp::XmpWhy::Budget(_) => unread = Some(XMP_LONG),
                 xmp::XmpWhy::TooDeep => unread = Some(XMP_DEEP),
                 xmp::XmpWhy::TooManyBindings => unread = Some(XMP_BINDINGS),
                 _ => unread = Some(XMP_UNREAD),

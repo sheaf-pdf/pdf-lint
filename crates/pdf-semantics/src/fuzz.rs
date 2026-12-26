@@ -1130,20 +1130,53 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o
             ef
         );
         let mut afkept = Kept::default();
-        let af = files::associated_files(objects, catalog, None, rules, &mut afkept);
+        let af = files::associated_files(
+            objects,
+            catalog,
+            None,
+            rules,
+            &mut Budget::default(),
+            &mut afkept,
+        );
         assert_eq!(
-            files::associated_files(objects, catalog, None, rules, &mut ()),
+            files::associated_files(
+                objects,
+                catalog,
+                None,
+                rules,
+                &mut Budget::default(),
+                &mut ()
+            ),
             af
         );
         assert_eq!(
-            files::associated_files(objects, catalog, None, rules, &mut Unwanted),
+            files::associated_files(
+                objects,
+                catalog,
+                None,
+                rules,
+                &mut Budget::default(),
+                &mut Unwanted
+            ),
             af
         );
 
         let mut ockept = Kept::default();
-        let ocp = ocg::read(objects, catalog, rules, &mut ockept);
-        assert_eq!(ocg::read(objects, catalog, rules, &mut ()), ocp);
-        assert_eq!(ocg::read(objects, catalog, rules, &mut Unwanted), ocp);
+        let ocp = ocg::read(objects, catalog, rules, &mut Budget::default(), &mut ockept);
+        assert_eq!(
+            ocg::read(objects, catalog, rules, &mut Budget::default(), &mut ()),
+            ocp
+        );
+        assert_eq!(
+            ocg::read(
+                objects,
+                catalog,
+                rules,
+                &mut Budget::default(),
+                &mut Unwanted
+            ),
+            ocp
+        );
         if let Ok(Some(props)) = &ocp {
             let state = props.default_state();
             for obj in &props.groups {

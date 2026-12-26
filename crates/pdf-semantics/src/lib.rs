@@ -234,6 +234,16 @@ pub enum Error {
     /// ([`script::Error`]).
     #[error(transparent)]
     Script(#[from] script::Error),
+    /// The embedded or associated files didn't read ([`files::Error`]).
+    #[error(transparent)]
+    Files(#[from] files::Error),
+    /// The page labels didn't read ([`labels::Error`]).
+    #[error(transparent)]
+    Labels(#[from] labels::Error),
+    /// The optional content didn't read, or whether something is visible
+    /// couldn't be told ([`ocg::Error`]).
+    #[error(transparent)]
+    OptionalContent(#[from] ocg::Error),
     /// The object a write into a store was given as the document's catalog
     /// holds no dictionary, or none that reads: none at that number, another
     /// kind of object (a reference to the catalog among them, as the target
@@ -651,10 +661,43 @@ pub(crate) fn set_in(object: &mut Object, key: &str, value: impl Into<Object>) {
 mod tests {
     use std::collections::BTreeMap;
 
+    use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
     use pdf_objects::store::{ObjectStore, Overlay};
     use pdf_objects::{Object, ObjectId, Resolve, Unreadable, Why, chain, dict};
 
-    use super::{Error, Fault, action, dest, outlines, pages, xmp};
+    use super::{Error, Fault, action, dest, files, labels, ocg, outlines, pages, xmp};
+
+    /// Holds `read` to its budget: given as much memory and work as it spends,
+    /// at least `least` bytes of the one, it reads; and a byte or a unit less,
+    /// it fails by that running out, never giving a part of what it reads as
+    /// the whole.
+    #[track_caller]
+    pub(crate) fn spends<T, E: Into<Error> + std::fmt::Debug>(
+        least: usize,
+        read: impl Fn(&mut Budget) -> Result<T, E>,
+    ) {
+        let mut budget = Budget::default();
+        read(&mut budget).unwrap();
+        let (memory, work) = (budget.memory_used(), budget.work_used());
+        assert!(memory >= least, "{memory} bytes");
+        let with = |memory, work| Bounds::DEFAULT.with_memory(memory).with_work(work).budget();
+        read(&mut with(memory, work)).unwrap();
+        let spent = |mut budget: Budget| match read(&mut budget).map_err(Into::into) {
+            Err(
+                Error::Files(files::Error::Budget(spent))
+                | Error::Labels(labels::Error::Budget(spent))
+                | Error::OptionalContent(ocg::Error::Budget(spent))
+                | Error::Outlines(outlines::Error::Budget(spent))
+                | Error::Dest(dest::Error::Budget(spent)),
+            ) => spent,
+            Err(error) => panic!("{error:?}"),
+            Ok(_) => panic!("read within less than it spends"),
+        };
+        let short = spent(with(memory - 1, work));
+        assert!(matches!(short, BudgetExhausted::Memory { .. }), "{short:?}");
+        let short = spent(with(memory, work - 1));
+        assert!(matches!(short, BudgetExhausted::Work { .. }), "{short:?}");
+    }
 
     /// A resolver that holds what a map does, and says why for each object
     /// it lists that doesn't read.
@@ -688,7 +731,6 @@ mod tests {
         use super::files::NewEmbeddedFile;
         use super::labels::{self, LabelRange};
         use super::viewer::{self, CatalogView};
-        use pdf_objects::limits::Budget;
 
         type Write = fn(&mut dyn ObjectStore, ObjectId) -> Result<(), Error>;
         let writes: [(&str, Write); 7] = [
@@ -859,7 +901,7 @@ mod tests {
             .charge_work(1)
             .unwrap_err();
         let said = |error: &dyn std::error::Error| chain(error).to_string();
-        let each: [(Error, String, &str); 12] = [
+        let each: [(Error, String, &str); 15] = [
             (
                 pages::Error::NoPages.into(),
                 said(&pages::Error::NoPages),
@@ -901,6 +943,17 @@ mod tests {
                 action::Error::TooLong.into(),
                 said(&action::Error::TooLong),
                 "Action",
+            ),
+            (files::Error::Budget(spent).into(), said(&spent), "Files"),
+            (
+                labels::Error::Unreadable(unread.clone()).into(),
+                said(&unread),
+                "Labels",
+            ),
+            (
+                ocg::Error::Budget(spent).into(),
+                said(&spent),
+                "OptionalContent",
             ),
             (unread.clone().into(), said(&unread), "Unreadable"),
             (spent.into(), said(&spent), "Budget"),

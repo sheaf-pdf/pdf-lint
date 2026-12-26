@@ -543,7 +543,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Vec<pdf_semantics::files::FileSpec>, Error> {
-        file::associated_files(&self.reading, self.rules, sink)
+        file::associated_files(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads optional content configuration (`/OCProperties`, [`file::optional_content`]).
@@ -564,7 +564,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::ocg::OcProperties>, Error> {
-        file::optional_content(&self.reading, self.rules, sink)
+        file::optional_content(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads catalog display settings (`/PageLayout`, `/PageMode`, `/Lang`, and

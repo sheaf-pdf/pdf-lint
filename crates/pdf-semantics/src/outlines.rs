@@ -143,9 +143,9 @@ pub enum Error {
     /// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
     #[error("an outline item's /A chain exceeds the configured action_chain limit")]
     ActionTooLong,
-    /// An item's action chain is past what's left of the call's budget
-    /// ([`action::read_chain`]). Items past it aren't an error, but left out
-    /// and told ([`Fault::OutlineTooManyItems`]).
+    /// The call's budget ran out: its work, by the items read, or its
+    /// memory, by the items kept, their titles and their action chains
+    /// ([`action::read_chain`]).
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),
 }
@@ -166,10 +166,18 @@ impl From<action::Error> for Error {
 /// Returns `Ok(None)` when `/Outlines` is absent, `null`, a dangling reference,
 /// or not a dictionary (emitting [`Fault::OutlineInvalid`] in the last case).
 ///
+/// Each item costs a unit of `budget`'s work, and its size, its title's and its
+/// named destination's in memory, beside what its action chain costs
+/// ([`action::read_chain`]), for the caller to give back once it lets them go
+/// ([`Budget::release_memory`]): a file can name one long string from many
+/// items.
+///
 /// # Errors
 ///
-/// Returns [`Error`] on reader caps, locked objects/strings, or action chains
-/// exceeding [`ACTION_CHAIN`](crate::ACTION_CHAIN) or what's left of `budget`.
+/// Returns [`Error::Budget`] past what's left of `budget`, so an outline cut
+/// short is never given as a whole one, [`Error::ActionTooLong`] for an action
+/// chain exceeding [`ACTION_CHAIN`](crate::ACTION_CHAIN), or
+/// [`Error::Unreadable`] on reader caps and locked objects/strings.
 pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
@@ -284,11 +292,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         let mut visible_total = 0usize;
 
         loop {
-            if self.budget.work_remaining() == 0 {
-                self.capped = true;
-                self.say(parent_id, cursor.at(), Fault::OutlineTooManyItems);
-                break;
-            }
+            self.budget.charge_work(1)?;
             // An item's dictionary, as `GetDictFor` reads `/First` and
             // `/Next` by PDFium's rules: through two references.
             let item = self
@@ -304,8 +308,6 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
                 break;
             }
 
-            // A unit is left, checked above.
-            let _ = self.budget.charge_work(1);
             self.items_read += 1;
             let (item, item_visible_under) = self.read_item(dict, item_id, depth)?;
             visible_total += 1 + if item.open { item_visible_under } else { 0 };
@@ -374,6 +376,12 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
             Some(raw) => dest::read(ByRef(self.objects), raw, id, true, self.rules, self.sink)?,
             None => None,
         };
+        let named = match &dest {
+            Some(Dest::Named { name, .. }) => name.len(),
+            Some(Dest::Explicit(_)) | None => 0,
+        };
+        self.budget
+            .charge_memory(size_of::<OutlineItem>() + title.len() + named)?;
         // `/A` through its chain by ISO's rules, and by PDFium's as
         // `GetDictFor` reads it, which the chain's reader does.
         let actions = match dict.get(b"A") {
@@ -924,12 +932,13 @@ mod tests {
     use pdf_objects::pdf_tokenizer::Rules;
     use pdf_objects::{Object, ObjectId, dict};
 
-    use pdf_objects::limits::{Bounds, Budget};
+    use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
     use pdf_objects::parse::Parser;
 
-    use super::{OutlineFlags, OutlineItem, OutlineNode, WriteError, read, write};
+    use super::{Error, OutlineFlags, OutlineItem, OutlineNode, WriteError, read, write};
     use crate::Fault;
     use crate::dest::{Dest, DestFit, ExplicitDest, PageTarget};
+    use crate::tests::spends;
 
     #[test]
     fn round_trip_outlines_and_debug_hygiene() {
@@ -1103,25 +1112,57 @@ mod tests {
                 titles
             };
             let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
-            (titles(&items.unwrap().unwrap()), faults, budget.work_used())
+            (
+                items.map(|items| titles(&items.unwrap())),
+                faults,
+                budget.work_used(),
+            )
         };
         let (all, faults, used) = with(4);
-        assert_eq!((all, used), (vec!["A".into(), "C".into(), "B".into()], 3));
+        assert_eq!(
+            (all.unwrap(), used),
+            (vec!["A".into(), "C".into(), "B".into()], 3)
+        );
         assert!(
             faults
                 .iter()
                 .any(|f| matches!(f, Fault::OutlineCount { .. }))
         );
-        assert!(!faults.contains(&Fault::OutlineTooManyItems));
-        assert_eq!(with(3).1, faults, "exactly enough");
-        let (cut, faults, used) = with(2);
-        assert_eq!((cut, used), (vec!["A".into(), "C".into()], 2));
-        assert_eq!(faults, [Fault::OutlineTooManyItems]);
-        let (none, faults, used) = with(0);
-        assert_eq!(
-            (none, faults, used),
-            (vec![], vec![Fault::OutlineTooManyItems], 0)
-        );
+        let (all, exactly, _) = with(3);
+        assert_eq!((all.unwrap().len(), exactly), (3, faults), "exactly enough");
+        // Fewer than its items is the call's error, not a part of it.
+        for work in [0, 1, 2] {
+            let (cut, _, used) = with(work);
+            let Err(Error::Budget(BudgetExhausted::Work { limit, .. })) = cut else {
+                panic!("{work}: {cut:?}");
+            };
+            assert_eq!((limit, used), (work, work));
+        }
+    }
+
+    /// One long title that many items share is charged for each of them, and
+    /// so is a named destination's name.
+    #[test]
+    fn a_title_many_items_share_is_charged_for_each() {
+        let id = |number| ObjectId::new(number, 0);
+        let (items, long) = (20u32, 5000);
+        let mut objects = BTreeMap::from([
+            (id(4), Object::text(&"a".repeat(long))),
+            (id(5), Object::from(dict! { "First" => id(10) })),
+        ]);
+        for n in 0..items {
+            let mut item = dict! { "Title" => id(4), "Dest" => id(4) };
+            if n + 1 < items {
+                item.set("Next", id(11 + n));
+            }
+            objects.insert(id(10 + n), Object::from(item));
+        }
+        let catalog = dict! { "Outlines" => id(5) };
+        for rules in [Rules::Pdfium, Rules::Iso] {
+            spends(items as usize * 2 * long, |budget| {
+                read(&objects, &catalog, rules, budget, &mut ())
+            });
+        }
     }
 
     /// An outline is read [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH) levels

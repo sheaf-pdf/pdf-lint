@@ -7,7 +7,7 @@
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
 
 use crate::Fault;
 use crate::dest::{self, DestTable};
@@ -181,7 +181,7 @@ pub(crate) fn read_labels<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
     lim: &Lim,
     sink: &mut S,
-) -> Result<Option<PageLabels>, Unreadable> {
+) -> Result<Option<PageLabels>, crate::labels::Error> {
     crate::labels::read(objects, catalog, rules, &mut lim.trees(), sink)
 }
 
@@ -192,7 +192,7 @@ pub(crate) fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     rules: Rules,
     lim: &Lim,
     sink: &mut S,
-) -> Result<Vec<FileSpec>, Unreadable> {
+) -> Result<Vec<FileSpec>, crate::files::Error> {
     crate::files::embedded_files(objects, catalog, rules, &mut lim.trees(), sink)
 }
 
@@ -227,7 +227,13 @@ pub(crate) fn read_xmp_from<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Size
     lim: &Lim,
     sink: &mut S,
 ) -> Result<Option<Claims>, xmp::Error> {
-    xmp::read_from_under(objects, catalog, &lim.caps(), &mut lim.budget(0), sink)
+    xmp::read_from_under(
+        objects,
+        catalog,
+        &lim.caps(),
+        &mut lim.budget(Bounds::DEFAULT.work),
+        sink,
+    )
 }
 
 /// [`xmp::read_metadata`] under `lim`.
