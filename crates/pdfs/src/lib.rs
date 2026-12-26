@@ -33,8 +33,8 @@
 //!   [`Pdf::associated_files`]), optional content ([`Pdf::optional_content`]),
 //!   viewer preferences ([`Pdf::catalog_view`]), the document's own scripts,
 //!   found and never run ([`Pdf::document_scripts`]), the interactive form's
-//!   field tree ([`Pdf::form`]), and linearization validity
-//!   ([`Pdf::linearized`]).
+//!   field tree ([`Pdf::form`]) and its XFA copy (`Pdf::xfa`, `xfa` feature),
+//!   and linearization validity ([`Pdf::linearized`]).
 //! - **Create, edit, encrypt, and linearize** documents via [`Document::new`]
 //!   or [`Pdf::edit`]: draw pages with [`standard_font`] and [`pdf_gfx::Canvas`]
 //!   (including multiline `Canvas::text_box` under `text-layout`), draw Unicode
@@ -111,6 +111,9 @@
 //!   CMaps, enable runtime CPU SIMD in `pdf-content-streams`, `pdf-images`, and
 //!   `pdf-raster`, and enable the `pdfium` module's `PdfiumBackend` (a thin
 //!   `RenderBackend` adapter over `pdfium-render` `=0.9.6`).
+//! - **`xfa`** *(off by default)*: read an interactive form's XFA copy, its
+//!   packets, its template's fields and their data, and whether its values are
+//!   the form's own (`Pdf::xfa`, `pdfs::forms::xfa`). It only reads.
 //! - **`tracing`**: emit `debug`-level `tracing` spans (numeric counts and
 //!   lengths only, never file content).
 //! - **`insecure-test-writer`**: deterministic seeded encryption keys and IVs
@@ -447,6 +450,8 @@ mod tests {
             shared::<pdf_forms::appearance::PushWithFallback>();
             shared::<pdf_gfx::WithFallback<'static, pdf_fonts::Std14, crate::EmbeddedFont>>();
         }
+        #[cfg(feature = "xfa")]
+        shared::<pdf_forms::xfa::Xfa<'static>>();
         shared::<crate::Options<'_>>();
         shared::<crate::Error>();
         #[cfg(feature = "images")]

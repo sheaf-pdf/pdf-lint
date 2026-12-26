@@ -13,3 +13,5 @@ mod invisible_text;
 mod read;
 mod text;
 mod write;
+#[cfg(feature = "xfa")]
+mod xfa;

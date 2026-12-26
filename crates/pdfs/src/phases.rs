@@ -239,6 +239,11 @@ mod tests {
             ("linearized", DEBUG, vec!["bytes"]),
         ];
         assert_eq!(named(&made), read);
+        #[cfg(feature = "xfa")]
+        {
+            let made = spans(|| assert!(pdf.xfa().unwrap().is_none()));
+            assert_eq!(named(&made), [("xfa", DEBUG, vec![])]);
+        }
         let made = spans(|| {
             pdf.catalog().unwrap();
             pdf.version().unwrap();

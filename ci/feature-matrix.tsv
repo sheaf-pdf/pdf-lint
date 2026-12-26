@@ -84,7 +84,8 @@ pdfs	--no-default-features --features raster	clippy,doc,msrv
 pdfs	--no-default-features --features embed	clippy,doc
 pdfs	--no-default-features --features text-layout	clippy
 pdfs	--no-default-features --features pdfium	clippy,doc
-pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing	test-tracing,msrv
-pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing,insecure-test-writer	clippy
+pdfs	--features xfa	clippy,test,doctest,doc,msrv
+pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing,xfa	test-tracing,msrv
+pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing,xfa,insecure-test-writer	clippy
 pdf-lint	-	msrv
 pdf-lint	--no-default-features	clippy,doc,msrv
