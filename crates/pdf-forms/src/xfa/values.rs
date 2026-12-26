@@ -120,6 +120,10 @@ pub enum NoValue {
     /// It, or the subform it's in, is based on a prototype, which isn't
     /// followed and may say how it binds.
     Prototype,
+    /// How it, or the subform it's in, binds isn't known, as an attribute that
+    /// says so, or may, doesn't read
+    /// ([`Fault::XfaAttribute`](crate::Fault::XfaAttribute)).
+    AttributeUnread,
     /// Its value holds a reference that stands for nothing known
     /// ([`Fault::XfaValue`](crate::Fault::XfaValue)).
     Lost,
@@ -139,6 +143,7 @@ impl fmt::Display for NoValue {
             Self::NotFollowed => "the field's value is by a reference that isn't followed",
             Self::Several => "several values of the data may be the field's",
             Self::Prototype => "the field's value is by a prototype, which isn't read",
+            Self::AttributeUnread => "how the field binds is by an attribute that doesn't read",
             Self::Lost => "the field's value holds a reference to nothing known",
             Self::NoDatasets => "the XFA has no datasets that were read",
             Self::Stopped => "the read of the XFA stopped before the field's value",
@@ -464,7 +469,6 @@ impl<'x> Binder<'x> {
             any: NEVER,
             is_cut: false,
             is_subform_cut: false,
-
             late: 0,
             charged,
         })
@@ -695,21 +699,26 @@ impl<'x> Binder<'x> {
         let next = self.time(at + 1);
         let bound = match field.binds() {
             _ if within.none == Some(NoValue::Unbound) => none(NoValue::Unbound),
-            None if field.is_cut() => none(NoValue::Stopped),
-            None => {
+            Err(_) if field.is_cut() => none(NoValue::Stopped),
+            Err(NoValue::Prototype) => {
                 // It may take one by its name, or may not.
                 self.once(at, within, kind, 0, budget)?;
                 self.may_take(at, &Bind::Once, kind, next, within.is_far, budget)?;
                 none(NoValue::Prototype)
             }
-            Some(Bind::None) => none(NoValue::Unbound),
-            Some(Bind::Once) => self.once(at, within, kind, 0, budget)?,
-            Some(Bind::Global) => self.global(at, within, kind, budget)?,
-            Some(Bind::DataRef(path)) => self.follow(at, path, within, kind, None, budget)?,
+            Err(why) => {
+                // It may take any.
+                self.any = self.any.min(next);
+                none(why)
+            }
+            Ok(Bind::None) => none(NoValue::Unbound),
+            Ok(Bind::Once) => self.once(at, within, kind, 0, budget)?,
+            Ok(Bind::Global) => self.global(at, within, kind, budget)?,
+            Ok(Bind::DataRef(path)) => self.follow(at, path, within, kind, None, budget)?,
         };
         match field.binds() {
             // It's shared, however often it's asked for.
-            Some(Bind::Global) => {}
+            Ok(Bind::Global) => {}
             bind => self.reach(at, bind.unwrap_or(&Bind::Once), kind, within, budget)?,
         }
         for button in at + 1..object.end {
@@ -759,27 +768,37 @@ impl<'x> Binder<'x> {
             unsure: within.unsure,
         };
         let bound = match object.binds() {
-            None => {
+            Err(NoValue::Prototype) => {
                 self.once(at, within, true, again, budget)?;
                 none(NoValue::Prototype)
             }
-            Some(Bind::None) => none(NoValue::NoData),
-            Some(Bind::Once | Bind::Global) => self.once(at, within, true, again, budget)?,
-            Some(Bind::DataRef(path)) => {
-                self.follow(at, path, within, true, Some(again), budget)?
+            Err(why) => {
+                self.any = self.any.min(self.time(at + 1));
+                none(why)
             }
+            Ok(Bind::None) => none(NoValue::NoData),
+            Ok(Bind::Once | Bind::Global) => self.once(at, within, true, again, budget)?,
+            Ok(Bind::DataRef(path)) => self.follow(at, path, within, true, Some(again), budget)?,
         };
         let bind = object.binds().unwrap_or(&Bind::Once);
         // How many groups it takes isn't known, or whether it takes one: PDFium
         // takes no more than a `max` that's less than the `min`.
-        if object.binds().is_none() || occurs.is_none_or(|occurs| occurs.least > 1) {
+        if object.binds().is_err() || occurs.is_none_or(|occurs| occurs.least > 1) {
             self.may_take(at, bind, true, self.time(at + 1), within.is_far, budget)?;
         }
         self.reach(at, bind, true, within, budget)?;
         // Whether it may be bound to a group that's in one nothing is bound to
         // yet, where what's in it looks for data too.
         let is_far = match (bound.node, bind) {
-            (Err(NoValue::NotFollowed | NoValue::Several | NoValue::Prototype), _) => true,
+            (
+                Err(
+                    NoValue::NotFollowed
+                    | NoValue::Several
+                    | NoValue::Prototype
+                    | NoValue::AttributeUnread,
+                ),
+                _,
+            ) => true,
             (Ok(node), Bind::DataRef(_)) if self.is_apart(node, budget)? => true,
             (_, Bind::DataRef(path)) => {
                 (within.varies() || within.until != NEVER) && !is_near(path)
@@ -990,7 +1009,8 @@ impl<'x> Binder<'x> {
         self.any.min(loose.any) <= time || ended > since
     }
 
-    /// Whether what the read of either packet stopped before would say which nodes of the name are taken.
+    /// Whether what the read of either packet stopped before would say which
+    /// nodes of the name are taken.
     fn is_stopped(&self, name: u32, group: bool) -> bool {
         group && self.is_subform_cut
             || (self.loose.get(&(name, group))).is_some_and(|loose| loose.stopped)

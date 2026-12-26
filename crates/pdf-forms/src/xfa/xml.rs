@@ -65,6 +65,11 @@ pub(super) enum Item<'x> {
     Done,
 }
 
+/// An attribute that isn't known: its value doesn't read, or it isn't there and
+/// another that's there doesn't read, so it may be that one.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Unknown;
+
 /// An element's name: the local one, and the namespace it's in, if any.
 pub(super) struct Element<'a> {
     pub(super) local: &'a [u8],
@@ -254,17 +259,23 @@ impl<'x> Xml<'x> {
     }
 
     /// The values of `tag`'s attributes `names`, each with no prefix, as
-    /// [`attribute`](Self::attribute) gives one.
+    /// [`attribute`](Self::attribute) gives one, but for one that isn't known,
+    /// which isn't none.
     pub(super) fn attributes<'t, const N: usize, S: Sink<Fault> + ?Sized>(
         &self,
         tag: &'t BytesStart<'x>,
         names: [&[u8]; N],
         sink: &mut S,
-    ) -> [Option<Cow<'t, str>>; N] {
+    ) -> [Result<Option<Cow<'t, str>>, Unknown>; N] {
         let mut first: [Option<Attribute<'t>>; N] = [const { None }; N];
         let mut attributes = tag.attributes();
         attributes.with_checks(false);
-        for attribute in attributes.filter_map(Result::ok) {
+        let mut is_whole = true;
+        for attribute in attributes {
+            let Ok(attribute) = attribute else {
+                is_whole = false;
+                continue;
+            };
             let named = names
                 .iter()
                 .position(|name| *name == attribute.key.as_ref());
@@ -274,7 +285,11 @@ impl<'x> Xml<'x> {
                 *slot = Some(attribute);
             }
         }
-        first.map(|found| self.value(&found?, sink))
+        first.map(|found| match found {
+            Some(found) => self.value(&found, sink).map(Some).ok_or(Unknown),
+            None if is_whole => Ok(None),
+            None => Err(Unknown),
+        })
     }
 
     /// An attribute's value, or none and told where it doesn't read.

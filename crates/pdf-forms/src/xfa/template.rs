@@ -14,7 +14,8 @@ use quick_xml::events::BytesStart;
 
 use super::SHOWN;
 use super::names::Names;
-use super::xml::{Element, Halt, Item, Xml, versioned};
+use super::values::NoValue;
+use super::xml::{Element, Halt, Item, Unknown, Xml, versioned};
 use crate::fault::Fault;
 
 /// What the namespaces of a template begin with, the version after it.
@@ -73,7 +74,8 @@ pub enum XfaFieldKind {
 pub enum Bind {
     /// By its name, in turn with the fields of that name: `once`, which is
     /// also what a field with no `bind`, and one whose `match` is none of
-    /// these, does.
+    /// these, does. One whose `match` doesn't read is given as this too, and
+    /// has no value ([`NoValue::AttributeUnread`](super::NoValue::AttributeUnread)).
     #[default]
     Once,
     /// Not at all (`none`).
@@ -81,7 +83,7 @@ pub enum Bind {
     /// By its name, one value shared by every field of that name (`global`).
     Global,
     /// By a path to the data (`dataRef`), as it's written: empty where the
-    /// `bind` has no `ref`.
+    /// `bind` has no `ref`, or one that doesn't read.
     DataRef(Box<str>),
 }
 
@@ -143,9 +145,12 @@ pub struct XfaField {
     effective: Presence,
     prototype: bool,
     cut: bool,
-    /// Whether how it binds is known: it, or its `bind`, isn't based on a
-    /// prototype that may say, nor did the read stop before one.
-    binds: bool,
+    /// Whether an attribute that would say more of it isn't known.
+    unread: bool,
+    /// Why how it binds isn't known, where it isn't: it, or its `bind`, is
+    /// based on a prototype that may say, or has an attribute that isn't
+    /// known, or the read stopped before one.
+    unbound: Option<NoValue>,
     /// Whether it's a list of which more than one item may be chosen.
     multiple: bool,
     /// Whether it has a picture that its value may be shown, or be in the
@@ -238,9 +243,14 @@ impl XfaField {
         self.cut
     }
 
-    /// How it binds, where that's known.
-    pub(super) fn binds(&self) -> Option<&Bind> {
-        self.binds.then_some(&self.bind)
+    /// Whether there may be more to it than was read.
+    pub(super) const fn is_partly_read(&self) -> bool {
+        self.prototype || self.cut || self.unread
+    }
+
+    /// How it binds, or why that isn't known.
+    pub(super) fn binds(&self) -> Result<&Bind, NoValue> {
+        self.unbound.map_or(Ok(&self.bind), Err)
     }
 
     /// Whether more than one item of it may be chosen, its value a list.
@@ -327,10 +337,12 @@ pub(super) struct Outlined {
     /// A subform's first `bind`, and an object's first `occur`.
     bind: Option<Bind>,
     occur: Option<Occur>,
-    /// Whether it's based on a prototype itself, and whether its `bind` and its
-    /// `occur` are, or how often it occurs isn't told by that alone.
-    based: bool,
-    bind_based: bool,
+    /// Why it may be based on something that says more of it, and why its `bind`
+    /// may: a prototype, or an attribute that isn't known.
+    based: Option<NoValue>,
+    bind_based: Option<NoValue>,
+    /// Whether its `occur` may be too, or how often it occurs isn't told by that
+    /// alone.
     occur_based: bool,
     /// Whether the read stopped inside it.
     pub(super) cut: bool,
@@ -376,17 +388,16 @@ impl Occur {
 }
 
 impl Outlined {
-    /// How it binds, once where it says nothing, and none where a prototype
-    /// may say.
-    pub(super) fn binds(&self) -> Option<&Bind> {
+    /// How it binds, once where it says nothing, or why that isn't known.
+    pub(super) fn binds(&self) -> Result<&Bind, NoValue> {
         match &self.bind {
-            Some(bind) => (!self.bind_based).then_some(bind),
-            None => (!self.based).then_some(&Bind::Once),
+            Some(bind) => self.bind_based.map_or(Ok(bind), Err),
+            None => self.based.map_or(Ok(&Bind::Once), Err),
         }
     }
 
-    /// How often it may occur, and none where that isn't known: a prototype, or
-    /// what the read stopped before, may say. A page, and a set of them, occurs
+    /// How often it may occur, and none where that isn't known: a prototype, an
+    /// attribute that doesn't read, or what the read stopped before, may say. A page, and a set of them, occurs
     /// as often as the form's length has it, and what isn't a subform, or a set
     /// of them, once.
     pub(super) fn occurs(&self) -> Option<Occur> {
@@ -397,7 +408,10 @@ impl Outlined {
         };
         match self.occur {
             Some(occur) => (!self.occur_based).then_some(occur),
-            None => (!self.based && !self.occur_based && !self.cut).then_some(unsaid),
+            None => {
+                let is_known = self.based.is_none() && !self.occur_based && !self.cut;
+                is_known.then_some(unsaid)
+            }
         }
     }
 }
@@ -683,9 +697,11 @@ enum Said {
 /// What's been met of the field being read: the first of each is its own.
 #[derive(Default)]
 struct Met {
-    /// Whether the field itself is based on a prototype.
-    based: bool,
+    /// Why the field itself may be based on something that says more of it.
+    based: Option<NoValue>,
     bind: bool,
+    /// Whether whether it's a list isn't known.
+    choice_unread: bool,
     tooltip: bool,
     speak: bool,
     /// Its `items`, or those of the button of it that's open, and how many of
@@ -776,8 +792,8 @@ impl Builder {
                         Open::Field { object, .. } => {
                             self.closed(object);
                             // One with no `bind` binds once.
-                            if let Some(field) = self.fields.list.last_mut() {
-                                field.binds |= !self.met.bind && !self.met.based;
+                            if !self.met.bind {
+                                self.binds(self.met.based);
                             }
                         }
                         Open::Text(said) => self.said(said, budget)?,
@@ -905,8 +921,19 @@ impl Builder {
                 if element.local == b"choiceList" {
                     self.based(xml, tag, sink);
                     let [open] = xml.attributes(tag, [b"open"], sink);
-                    if let Some(field) = self.fields.list.last_mut() {
-                        field.multiple |= open.as_deref() == Some("multiSelect");
+                    match open {
+                        Ok(open) => {
+                            if let Some(field) = self.fields.list.last_mut() {
+                                field.multiple |= open.as_deref() == Some("multiSelect");
+                            }
+                        }
+                        // What it binds to, a group or a value, isn't known.
+                        Err(Unknown) => {
+                            self.met.choice_unread = true;
+                            if self.met.bind {
+                                self.binds(self.fields.list.last().and_then(|field| field.unbound));
+                            }
+                        }
                     }
                 }
                 Ok(false)
@@ -917,7 +944,7 @@ impl Builder {
                     b"speak" if !std::mem::replace(&mut self.met.speak, true) => {
                         let [disable] = xml.attributes(tag, [b"disable"], sink);
                         if let Some(field) = self.fields.list.last_mut() {
-                            field.speak_disabled = disable.as_deref() == Some("1");
+                            field.speak_disabled = known(disable).as_deref() == Some("1");
                         }
                         Said::Speak
                     }
@@ -963,12 +990,20 @@ impl Builder {
         sink: &mut S,
     ) -> Result<(), BudgetExhausted> {
         let based = self.based(xml, tag, sink);
-        let bind = bind_of(xml, tag, budget, sink)?;
+        let (bind, unread) = bind_of(xml, tag, budget, sink)?;
         if let Some(field) = self.fields.list.last_mut() {
             field.bind = bind;
-            field.binds = !based;
         }
+        self.binds(based.or(unread));
         Ok(())
+    }
+
+    /// Has how the last field binds known, but for why it isn't.
+    fn binds(&mut self, unbound: Option<NoValue>) {
+        let is_unread = self.met.choice_unread;
+        if let Some(field) = self.fields.list.last_mut() {
+            field.unbound = unbound.or(is_unread.then_some(NoValue::AttributeUnread));
+        }
     }
 
     /// Reads the first `bind` of the outline's `object`, a subform.
@@ -982,8 +1017,10 @@ impl Builder {
     ) -> Result<(), BudgetExhausted> {
         let of = self.outline.get_mut(object as usize);
         if let Some(of) = of.filter(|of| of.object == Object::Subform && of.bind.is_none()) {
-            of.bind_based = has_prototype(xml, tag, sink);
-            of.bind = Some(bind_of(xml, tag, budget, sink)?);
+            let based = based_on(xml, tag, sink);
+            let (bind, unread) = bind_of(xml, tag, budget, sink)?;
+            of.bind_based = based.or(unread);
+            of.bind = Some(bind);
         }
         Ok(())
     }
@@ -999,8 +1036,10 @@ impl Builder {
         let of = self.outline.get_mut(object as usize);
         // An area has none.
         if let Some(of) = of.filter(|of| of.object != Object::Area && of.occur.is_none()) {
-            of.occur_based |= has_prototype(xml, tag, sink);
+            of.occur_based |= based_on(xml, tag, sink).is_some();
             let [min, max] = xml.attributes(tag, [b"min", b"max"], sink);
+            of.occur_based |= min.is_err() || max.is_err();
+            let (min, max) = (known(min), known(max));
             of.occur = Some(Occur::named(min.as_deref(), max.as_deref()));
         }
     }
@@ -1014,16 +1053,17 @@ impl Builder {
     }
 
     /// Marks the last field, and tells, where `tag`, a piece of it, is based
-    /// on a prototype: whether it is.
+    /// on a prototype, or may be: why it may have more than it says.
     fn based<S: Sink<Fault> + ?Sized>(
         &mut self,
         xml: &Xml<'_>,
         tag: &BytesStart<'_>,
         sink: &mut S,
-    ) -> bool {
-        let based = has_prototype(xml, tag, sink);
+    ) -> Option<NoValue> {
+        let based = based_on(xml, tag, sink);
         if let Some(field) = self.fields.list.last_mut() {
-            field.prototype |= based;
+            field.prototype |= based == Some(NoValue::Prototype);
+            field.unread |= based == Some(NoValue::AttributeUnread);
         }
         based
     }
@@ -1117,13 +1157,13 @@ impl Builder {
             return Ok(false);
         }
         let at = self.fields.at(parent, number, nth, budget)?;
-        let prototype = has_prototype(xml, tag, sink);
+        let based = based_on(xml, tag, sink);
         let index = self.outline.len() as u32 - 1;
         let outlined = &mut self.outline[index as usize];
-        outlined.based = prototype;
+        outlined.based = based;
         let own = |sink: &mut S| {
             let [presence] = xml.attributes(tag, [b"presence"], sink);
-            Presence::named(presence.as_deref())
+            Presence::named(known(presence).as_deref())
         };
         let kind = match object {
             Object::Field => XfaFieldKind::Field,
@@ -1145,7 +1185,10 @@ impl Builder {
                 if object == Object::SubformSet {
                     // Which of what's in it occur is then the data's to say.
                     let [relation] = xml.attributes(tag, [b"relation"], sink);
-                    outlined.occur_based = relation.is_some_and(|relation| relation != "ordered");
+                    outlined.occur_based = match relation {
+                        Ok(relation) => relation.is_some_and(|relation| relation != "ordered"),
+                        Err(Unknown) => true,
+                    };
                 }
                 self.hold(at, counts, around, index);
                 return Ok(true);
@@ -1162,9 +1205,10 @@ impl Builder {
             speak_disabled: false,
             presence,
             effective: around.max(presence),
-            prototype,
+            prototype: based == Some(NoValue::Prototype),
             cut: false,
-            binds: false,
+            unread: based == Some(NoValue::AttributeUnread),
+            unbound: Some(NoValue::Stopped),
             multiple: false,
             pictured: false,
             items: Vec::new(),
@@ -1176,7 +1220,7 @@ impl Builder {
         outlined.lends = lends;
         self.fields.add(field, at);
         self.met = Met {
-            based: prototype,
+            based,
             ..Met::default()
         };
         self.open.push(Open::Field {
@@ -1262,8 +1306,8 @@ impl Builder {
             field: TOP,
             bind: None,
             occur: None,
-            based: false,
-            bind_based: false,
+            based: None,
+            bind_based: None,
             occur_based: false,
             cut: false,
         });
@@ -1302,24 +1346,34 @@ pub(super) fn outlined(outline: &[Outlined]) -> usize {
     size_of_val(outline) + outline.iter().map(path).sum::<usize>()
 }
 
-/// What `tag`, a `bind`, says.
+/// What `tag`, a `bind`, says, and why that isn't known, where it isn't.
 fn bind_of<S: Sink<Fault> + ?Sized>(
     xml: &Xml<'_>,
     tag: &BytesStart<'_>,
     budget: &mut Budget,
     sink: &mut S,
-) -> Result<Bind, BudgetExhausted> {
+) -> Result<(Bind, Option<NoValue>), BudgetExhausted> {
     let [by, path] = xml.attributes(tag, [b"match", b"ref"], sink);
-    Ok(match by.as_deref() {
+    let Ok(by) = by else {
+        return Ok((Bind::Once, Some(NoValue::AttributeUnread)));
+    };
+    let bind = match by.as_deref() {
         Some("none") => Bind::None,
         Some("global") => Bind::Global,
         Some("dataRef") => {
-            let path = path.unwrap_or_default();
+            let unread = path.is_err().then_some(NoValue::AttributeUnread);
+            let path = known(path).unwrap_or_default();
             budget.charge_memory(path.len())?;
-            Bind::DataRef(path.into())
+            return Ok((Bind::DataRef(path.into()), unread));
         }
         _ => Bind::Once,
-    })
+    };
+    Ok((bind, None))
+}
+
+/// An attribute's value, or none where it has none that's known.
+fn known(value: Result<Option<Cow<'_, str>>, Unknown>) -> Option<Cow<'_, str>> {
+    value.ok().flatten()
 }
 
 /// Whether `element` may be a template's: in a namespace of XFA's templates, or
@@ -1339,21 +1393,23 @@ fn name_of<'t, 'x, S: Sink<Fault> + ?Sized>(
     sink: &mut S,
 ) -> Option<Cow<'t, str>> {
     let [name] = xml.attributes(tag, [b"name"], sink);
-    name.filter(|name| !name.is_empty())
+    known(name).filter(|name| !name.is_empty())
 }
 
-/// Whether `tag` is based on a prototype, which is told, as none is followed.
-fn has_prototype<S: Sink<Fault> + ?Sized>(
+/// Why `tag` may have more than it says: it's based on a prototype, which is
+/// told, as none is followed, or may be, by an attribute that isn't known.
+fn based_on<S: Sink<Fault> + ?Sized>(
     xml: &Xml<'_>,
     tag: &BytesStart<'_>,
     sink: &mut S,
-) -> bool {
+) -> Option<NoValue> {
     let named = xml.attributes(tag, [b"use", b"usehref"], sink);
-    let based = (named.iter().flatten()).any(|named| !named.is_empty());
-    if based {
+    let is_known = named.iter().all(Result::is_ok);
+    if (named.into_iter().filter_map(known)).any(|named| !named.is_empty()) {
         xml.tell(sink, Fault::XfaPrototype);
+        return Some(NoValue::Prototype);
     }
-    based
+    (!is_known).then_some(NoValue::AttributeUnread)
 }
 
 /// The object an element named `local` is, and what it's called unnamed.

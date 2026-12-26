@@ -171,7 +171,9 @@ impl<'o> Xfa<'o> {
     /// [`XFA_BINDINGS`](crate::XFA_BINDINGS) namespaces bound at once, what
     /// came before kept and the [`Stop`] told ([`Fault::XfaStopped`]). An
     /// attribute that doesn't read is told ([`Fault::XfaAttribute`]) and the
-    /// tag's others read, but a namespace bound after it isn't bound.
+    /// tag's others read, but a namespace bound after it isn't bound. How a
+    /// field binds isn't taken for what it is with no such attribute
+    /// ([`NoValue::AttributeUnread`]).
     ///
     /// A packet's bytes are work, and memory while it's read; each element,
     /// attribute and reference is a unit of work, and what's kept of them is

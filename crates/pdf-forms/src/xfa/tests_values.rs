@@ -1333,6 +1333,94 @@ pub(super) fn seeded<T>(index: usize, with: impl Fn(&Xfa<'_>, &Form<'_>) -> T) -
     with(&read.unwrap().unwrap(), &form.unwrap().unwrap())
 }
 
+/// How an object binds, or occurs, isn't taken for what it is with no attribute
+/// where one doesn't read, or none is there and another doesn't: it has no
+/// value, and what's after it may be another's.
+#[test]
+fn an_attribute_that_doesnt_read_isnt_none() {
+    let data = "<f><a>1</a><s><a>2</a></s><b>3</b><a>4</a></f>";
+    let field = |bind: &str| {
+        format!(
+            "<subform name=\"f\"><field name=\"b\"/><field name=\"a\">{bind}</field>\
+             <field name=\"a\"/></subform>"
+        )
+    };
+    let unread = ["3", "AttributeUnread", "1?"];
+    for bind in [
+        "<bind match=\"&no;\"/>",
+        "<bind match=none/>",
+        "<bind match/>",
+        "<bind bad/>",
+        "<bind match=\"dataRef\" ref=\"&no;\"/>",
+        "<bind match=\"dataRef\" ref=$.b/>",
+        "<bind match=\"once\" use=\"&no;\"/>",
+        "<bind match=\"once\" use=#b/>",
+        "<ui><choiceList open=\"&no;\"/></ui>",
+        "<ui><choiceList open=multiSelect/></ui><bind match=\"once\"/>",
+        "<bind match=\"once\"/><ui><choiceList open=multiSelect/></ui>",
+    ] {
+        binds(&field(bind), data, &unread);
+    }
+    // One of the field's own may be its `use`, unless its `bind` says.
+    let own = |bind: &str| field(bind).replacen("name=\"a\"", "name=\"a\" use=#p", 1);
+    binds(&own(""), data, &unread);
+    binds(
+        &own("<bind match=\"once\" ref=\"$\"/>"),
+        data,
+        &["3", "1", "4"],
+    );
+    // What says nothing of how it binds isn't asked after.
+    for bind in [
+        "<bind match=\"once\" ref=\"&no;\"/>",
+        "<bind match=\"once\" other=\"&no;\"/>",
+        "<bind other=\"&no;\"/>",
+    ] {
+        binds(&field(bind), data, &["3", "1", "4"]);
+    }
+
+    // A subform's, whose fields bind in it.
+    let subform = |own: &str, inside: &str| {
+        format!(
+            "<subform name=\"f\"><subform name=\"s\"{own}>{inside}<field name=\"a\"/></subform>\
+             <field name=\"a\"/></subform>"
+        )
+    };
+    for (own, inside) in [
+        ("", "<bind match=\"&no;\"/>"),
+        ("", "<bind match=none/>"),
+        ("", "<bind match=\"dataRef\" ref=\"&no;\"/>"),
+        (" use=#p", ""),
+    ] {
+        binds(&subform(own, inside), data, &["AttributeUnread", "1?"]);
+    }
+    // How often it's there: the second may be another's.
+    for occur in [
+        "<occur max=\"&no;\"/>",
+        "<occur max=2/>",
+        "<occur min=\"&no;\" max=\"1\"/>",
+        "<occur max=\"1\" min=0/>",
+        "<occur min=\"1\" max=\"1\" use=#o/>",
+    ] {
+        binds(&subform("", occur), data, &["2", "1?"]);
+    }
+    binds(
+        &subform("", "<occur min=\"1\" max=\"1\"/>"),
+        data,
+        &["2", "1"],
+    );
+    // And which of a set of subforms are.
+    let set = |relation: &str| {
+        format!(
+            "<subform name=\"f\"><subformSet {relation}><subform name=\"s\"><field name=\"a\"/>\
+             </subform></subformSet></subform>"
+        )
+    };
+    binds(&set("relation=\"ordered\""), data, &["2"]);
+    for relation in ["relation=\"&no;\"", "relation=choice"] {
+        binds(&set(relation), data, &["2?"]);
+    }
+}
+
 /// A list's items are the values of its group alone, in order and however far
 /// apart, each found as it's asked for, and it's none where one is lost.
 #[test]
@@ -1434,6 +1522,7 @@ fn debug_is_bounded() {
         NoValue::NotFollowed,
         NoValue::Several,
         NoValue::Prototype,
+        NoValue::AttributeUnread,
         NoValue::Lost,
         NoValue::NoDatasets,
         NoValue::Stopped,

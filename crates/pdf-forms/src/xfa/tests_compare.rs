@@ -132,6 +132,7 @@ fn no_value_is_said_why() {
         (bind("match=\"dataRef\" ref=\"$.#a\""), NoValue::NotFollowed),
         (bind("match=\"global\""), NoValue::Several),
         (bind("use=\"#b\""), NoValue::Prototype),
+        (bind("match=\"&no;\""), NoValue::AttributeUnread),
     ] {
         let x = field(A, "Tx", dict! { "V" => text("x") });
         let expected = untold(Untold::NoValue(why));
@@ -347,6 +348,10 @@ fn a_formatted_value_is_untold() {
         ("<format><picture> </picture></format>", DIFFERS),
         ("<format><other/></format>", DIFFERS),
         ("<bind/><bind><picture>9</picture></bind>", DIFFERS),
+        // As may a prototype that an attribute may name.
+        ("<format use=\"&no;\"/>", untold(Untold::PartlyRead)),
+        ("<format use=#p/>", untold(Untold::PartlyRead)),
+        ("<ui bad/>", untold(Untold::PartlyRead)),
         // A prototype may have one, and a picture is known whatever it has.
         ("<format use=\"#p\"/>", untold(Untold::PartlyRead)),
         (
@@ -449,6 +454,9 @@ fn check_boxes_are_compared_by_state() {
         untold(Untold::PartlyRead),
     );
     compares(based, "<a>1</a>", check(A, "1"), SAME);
+    let unread = "<field name=\"a\"><items use=#p><text>1</text></items></field>";
+    let partly = untold(Untold::PartlyRead);
+    compares(unread, "<a>1</a>", check(A, "Off"), partly);
 }
 
 /// With an `/Opt`, a button's `/V` is a place in it, so its characters say

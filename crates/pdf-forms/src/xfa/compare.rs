@@ -50,8 +50,8 @@ pub enum Untold {
     /// and the white space between them the AcroForm's has otherwise.
     RichText,
     /// They differ as written, and there may be more to the field than was
-    /// read: it's based on a prototype, or the read of the template stopped in
-    /// it.
+    /// read: it's based on a prototype, or may be by an attribute that doesn't
+    /// read, or the read of the template stopped in it.
     PartlyRead,
     /// They're a button's, and which state one of them is of isn't known: no
     /// item of the template's has its name, or the AcroForm's is a place in the
@@ -214,7 +214,7 @@ fn agree(
                 true => Ok(true),
                 false if of.is_pictured() => Err(Untold::Formatted),
                 false if is_rich => Err(Untold::RichText),
-                false if of.has_prototype() || of.is_cut() => Err(Untold::PartlyRead),
+                false if of.is_partly_read() => Err(Untold::PartlyRead),
                 false => Ok(false),
             });
         }
@@ -249,7 +249,7 @@ fn agree(
         (Some(value), Some(data)) if value == data => Ok(true),
         (Some(_), Some(_)) if is_rich => Err(Untold::RichText),
         // A button read in part may have a state of either's name.
-        (Some(_), Some(_)) if of.has_prototype() || of.is_cut() => Err(Untold::PartlyRead),
+        (Some(_), Some(_)) if of.is_partly_read() => Err(Untold::PartlyRead),
         (Some(_), Some(_)) => Ok(false),
         _ if value == data => Ok(true),
         _ => Err(Untold::State),
