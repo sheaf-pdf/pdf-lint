@@ -4,8 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use pdf_objects::fault::{Sink, quote_max};
-use pdf_objects::limits::Budget;
-use pdf_objects::limits::BudgetExhausted;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 
 use super::SHOWN;
 use super::names::Names;
@@ -64,6 +63,8 @@ pub(super) struct Node {
     nil: bool,
     /// Whether its text didn't read.
     lost: bool,
+    /// Whether it's a group and a value of its own is so lost.
+    pub(super) lacks: bool,
     /// Whether the read stopped inside it, so it may have more, and be a group
     /// where it's a value.
     pub(super) cut: bool,
@@ -480,6 +481,7 @@ impl Builder {
             kind,
             nil,
             lost: false,
+            lacks: false,
             cut: false,
         });
         Ok(Open::Node(at))
@@ -569,6 +571,10 @@ impl Builder {
             nth = if last == Some(key) { nth + 1 } else { 0 };
             node.nth = nth;
             last = Some(key);
+            let (lost, parent) = (node.lost, node.parent);
+            if let Some(parent) = nodes.get_mut(parent as usize) {
+                parent.lacks |= lost;
+            }
         }
         Ok(data)
     }

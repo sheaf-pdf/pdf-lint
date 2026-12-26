@@ -17,7 +17,7 @@ use crate::{Error, Form};
 fn has(xfa: &Xfa<'_>, index: usize) -> String {
     let value = match xfa.value(index).unwrap() {
         XfaValue::Text(text) => text.to_owned(),
-        XfaValue::List(items) => format!("{items:?}"),
+        XfaValue::List(items) => format!("{:?}", items.collect::<Vec<_>>()),
         XfaValue::None(why) => format!("{why:?}"),
     };
     let unsure = if xfa.values[index].unsure { "?" } else { "" };
@@ -1333,6 +1333,56 @@ pub(super) fn seeded<T>(index: usize, with: impl Fn(&Xfa<'_>, &Form<'_>) -> T) -
     with(&read.unwrap().unwrap(), &form.unwrap().unwrap())
 }
 
+/// A list's items are the values of its group alone, in order and however far
+/// apart, each found as it's asked for, and it's none where one is lost.
+#[test]
+fn a_lists_items_are_found_as_theyre_asked_for() {
+    let form = template(
+        "<subform name=\"f\"><field name=\"l\"><ui><choiceList open=\"multiSelect\"/></ui></field>\
+         <field name=\"l\"><ui><choiceList open=\"multiSelect\"/></ui></field></subform>",
+    );
+    let nested = "<n><v>x</v><l/></n><v xfa:dataNode=\"dataValue\">b<w>c</w></v>";
+    let lists = |lost: &str| {
+        datasets(&format!(
+            "<f><l><v>a</v>{nested}<v/></l><l><n><v>{lost}</v></n><v>d</v></l><v>e</v></f>"
+        ))
+    };
+    let read = |data: &str, asked: &dyn Fn(&Xfa<'_>)| {
+        let packets = [
+            (Some("template"), form.as_bytes()),
+            (Some("datasets"), data.as_bytes()),
+        ];
+        let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+            asked(xfa);
+        });
+        read.unwrap();
+    };
+    read(&lists("x"), &|xfa| {
+        let (Some(XfaValue::List(mut first)), Some(XfaValue::List(second))) =
+            (xfa.value(0), xfa.value(1))
+        else {
+            panic!("a list has items");
+        };
+        assert_ne!(first, second);
+        assert_eq!(first.next(), Some("a"));
+        assert_eq!(first.clone().collect::<Vec<_>>(), ["bc", ""]);
+        assert_eq!(format!("{first:?}"), "2 items");
+        assert_eq!(
+            (first.nth(1), first.next(), first.next()),
+            (Some(""), None, None)
+        );
+        assert_eq!(second.collect::<Vec<_>>(), ["d"]);
+    });
+    // One in a group of its group's is no item of it.
+    read(&lists("&no;"), &|xfa| {
+        assert!(matches!(xfa.value(1), Some(XfaValue::List(_))));
+    });
+    read(&lists("x").replace("<v>a</v>", "<v>&no;</v>"), &|xfa| {
+        assert_eq!(xfa.value(0), Some(XfaValue::None(NoValue::Lost)));
+        assert!(matches!(xfa.value(1), Some(XfaValue::List(_))));
+    });
+}
+
 /// The seed whose fields bind each way gives the fuzzer values to begin from.
 #[test]
 fn the_fuzz_seed_binds_each_way() {
@@ -1363,10 +1413,20 @@ fn the_fuzz_seed_binds_each_way() {
 fn debug_is_bounded() {
     let value = long();
     bounded("XfaValue", &format!("{:?}", XfaValue::Text(&value)));
-    bounded(
-        "XfaValue",
-        &format!("{:?}", XfaValue::List(vec![&value; 100])),
-    );
+    let data = datasets(&format!(
+        "<f><g>{}</g></f>",
+        format!("<v>{value}</v>").repeat(100)
+    ));
+    let list = "<field name=\"g\"><ui><choiceList open=\"multiSelect\"/></ui></field>";
+    let form = template(&format!("<subform name=\"f\">{list}</subform>"));
+    let packets = [
+        (Some("template"), form.as_bytes()),
+        (Some("datasets"), data.as_bytes()),
+    ];
+    let shown = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+        format!("{:?}", xfa.value(0).unwrap())
+    });
+    assert_eq!(shown.unwrap(), "List(100 items)");
     assert!(!format!("{:?}", XfaValue::Text("typed")).contains("typed"));
     for why in [
         NoValue::Unbound,

@@ -8,7 +8,7 @@ use pdf_objects::{Dict, Object, Value, dict};
 use super::tests::{datasets, objects, text, to};
 use super::tests_template::{read_in, template};
 use super::tests_values::seeded;
-use super::{Agreement, NoValue, Untold};
+use super::{Agreement, NoValue, Untold, XfaValue};
 use crate::hygiene::one_line;
 use crate::limits::Caps;
 use crate::{Error, Fault, FieldFlags, Form};
@@ -546,6 +546,37 @@ fn comparing_is_charged() {
     let room = |bytes| named(Bounds::DEFAULT.with_memory(bytes)).1;
     assert!(room(long.len() + 64).is_ok());
     assert!(matches!(room(long.len()), Err(Error::Budget(_))));
+}
+
+/// Many lists may be bound to one group, and a comparison goes through none of
+/// it: were it to, this would take minutes.
+#[test]
+fn lists_of_one_group_cost_what_the_fields_do() {
+    const COUNT: usize = 40_000;
+    let list = "<field name=\"a\"><bind match=\"dataRef\" ref=\"$.g\"/>\
+                <ui><choiceList open=\"multiSelect\"/></ui></field>";
+    let form = template(&format!(
+        "<subform name=\"f\">{}</subform>",
+        list.repeat(COUNT)
+    ));
+    let data = datasets(&format!("<f><g>{}</g></f>", "<v/>".repeat(COUNT)));
+    let store = objects(vec![(3, field(A, "Ch", dict! { "V" => text("1") }))]);
+    let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![to(3)] } };
+    let read = Form::read(&store, &catalog, Rules::Iso, &mut Budget::default());
+    let acro = read.unwrap().unwrap();
+    let packets = [
+        (Some("template"), form.as_bytes()),
+        (Some("datasets"), data.as_bytes()),
+    ];
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+        let budget = &mut Bounds::DEFAULT.with_work(8 * COUNT as u64).budget();
+        for index in 0..COUNT {
+            assert!(matches!(xfa.value(index), Some(XfaValue::List(_))));
+            let told = xfa.compare(&acro, 0, budget).unwrap();
+            assert_eq!(told, Some(untold(Untold::Kind)));
+        }
+    });
+    read.unwrap();
 }
 
 /// What's read of a template's pictures and items is charged, and told where

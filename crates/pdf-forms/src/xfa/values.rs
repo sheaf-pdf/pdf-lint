@@ -39,7 +39,7 @@ pub enum XfaValue<'x> {
     /// is in it.
     Text(&'x str),
     /// The items chosen in a list that takes more than one.
-    List(Vec<&'x str>),
+    List(XfaItems<'x>),
     /// None that's known, and why.
     None(NoValue),
 }
@@ -48,9 +48,58 @@ impl fmt::Debug for XfaValue<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(text) => write!(f, "Text({} bytes)", text.len()),
-            Self::List(items) => write!(f, "List({})", items.len()),
+            Self::List(items) => f.debug_tuple("List").field(items).finish(),
             Self::None(why) => f.debug_tuple("None").field(why).finish(),
         }
+    }
+}
+
+/// The items chosen in a list that takes more than one ([`XfaValue::List`]), in
+/// the data's order, each found as it's asked for.
+///
+/// They're the values of the group the list is bound to, which is gone through
+/// with what's in it: many fields may name one group, however large, so going
+/// through each one's costs their count times its size.
+///
+/// `Debug` prints how many are left, never one.
+#[derive(Clone)]
+pub struct XfaItems<'x> {
+    data: &'x Datasets,
+    group: usize,
+    /// The next node to look at.
+    next: usize,
+}
+
+impl<'x> Iterator for XfaItems<'x> {
+    type Item = &'x str;
+
+    fn next(&mut self) -> Option<&'x str> {
+        loop {
+            let node = self.data.node(self.next)?;
+            let parent = node.parent().filter(|parent| *parent >= self.group)?;
+            self.next += 1;
+            if parent == self.group && node.kind() == DataKind::Value {
+                // None is lost, or there'd be no list.
+                return node.text();
+            }
+        }
+    }
+}
+
+impl std::iter::FusedIterator for XfaItems<'_> {}
+
+impl PartialEq for XfaItems<'_> {
+    /// Whether what's left of both is the same.
+    fn eq(&self, other: &Self) -> bool {
+        self.clone().eq(other.clone())
+    }
+}
+
+impl Eq for XfaItems<'_> {}
+
+impl fmt::Debug for XfaItems<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} items", self.clone().count())
     }
 }
 
@@ -139,9 +188,9 @@ impl Xfa<'_> {
     /// all others. Neither scripts nor the order a set of subforms may take from
     /// the data (`relation`) are heeded.
     ///
-    /// It's the value of the data, whether or not the field is shown. A text
-    /// is lent, and costs nothing to ask for; a list is made of its group each
-    /// time it's asked for.
+    /// It's the value of the data, whether or not the field is shown. It's
+    /// lent, and costs nothing to ask for, though a list's items cost as many
+    /// steps as its group is large to go through ([`XfaItems`]).
     #[must_use]
     pub fn value(&self, index: usize) -> Option<XfaValue<'_>> {
         let field = self.fields().get(index)?;
@@ -165,19 +214,14 @@ impl Xfa<'_> {
         if self.data.is_cut(node.index() as u32) {
             return Some(XfaValue::None(NoValue::Stopped));
         }
-        let mut items = Vec::new();
-        let inside = (node.index() + 1..)
-            .map_while(|at| self.data.node(at))
-            .take_while(|item| item.parent().is_some_and(|parent| parent >= node.index()));
-        for item in inside {
-            if item.parent() == Some(node.index()) && item.kind() == DataKind::Value {
-                match item.text() {
-                    Some(text) => items.push(text),
-                    None => return Some(XfaValue::None(NoValue::Lost)),
-                }
-            }
+        if self.data.kept()[node.index()].lacks {
+            return Some(XfaValue::None(NoValue::Lost));
         }
-        Some(XfaValue::List(items))
+        Some(XfaValue::List(XfaItems {
+            data: &self.data,
+            group: node.index(),
+            next: node.index() + 1,
+        }))
     }
 }
 

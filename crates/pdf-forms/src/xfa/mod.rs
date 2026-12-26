@@ -118,7 +118,7 @@ pub use compare::{Agreement, Untold};
 pub use datasets::{DataKind, DataNode, Datasets};
 pub use packets::{Packet, Packets};
 pub use template::{Bind, Found, Presence, XfaField, XfaFieldKind};
-pub use values::{NoValue, XfaValue};
+pub use values::{NoValue, XfaItems, XfaValue};
 
 use packets::gone_without;
 use template::Fields;

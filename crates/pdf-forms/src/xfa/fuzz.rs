@@ -148,7 +148,7 @@ fn valued(xfa: &Xfa<'_>) -> Vec<String> {
         let value = xfa.value(index).expect("each field has a value or none");
         match &value {
             XfaValue::Text(text) => assert!(texts.contains(text)),
-            XfaValue::List(items) => assert!(items.iter().all(|item| texts.contains(item))),
+            XfaValue::List(items) => assert!(items.clone().all(|item| texts.contains(&item))),
             XfaValue::None(why) => {
                 assert_eq!(*why == NoValue::NoDatasets, !is_read);
                 assert!(*why != NoValue::Stopped || !is_whole);
