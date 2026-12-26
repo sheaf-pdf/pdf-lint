@@ -1,5 +1,5 @@
 //! Non-fatal ISO 32000-2 departures reported while reading a form, a field's
-//! font, or its default appearance string.
+//! font, its default appearance string, or the form's XFA.
 
 use std::fmt;
 
@@ -18,7 +18,7 @@ pub enum Fault {
     DamagedObject(ObjectId),
     /// A stream's data is through a filter the reader doesn't take
     /// (`Why::Filter`): a text field's value given as a text stream so,
-    /// which is read as no text, as a damaged one is.
+    /// which is read as no text, as a damaged one is; or an XFA packet.
     Undecoded(ObjectId),
     /// A dictionary entry did not have the type required by ISO 32000-2.
     WrongType {
@@ -89,6 +89,45 @@ pub enum Fault {
     /// Underlying departure reported by `pdf-fonts` while a field's font was
     /// read from the default resources.
     Font(pdf_fonts::Fault),
+    /// A pair of `/XFA`'s array, at this place among them, isn't a string and
+    /// a stream, or is a last item with no pair; it's passed over
+    /// ([`Packets::read`](crate::xfa::Packets::read)).
+    #[cfg(feature = "xfa")]
+    XfaPairSkipped(usize),
+    /// The XFA has a second packet of this name; the first is read.
+    #[cfg(feature = "xfa")]
+    XfaPacketTwice(&'static str),
+    /// Nothing of an XFA packet was read, for a reason of its own. (One with no
+    /// stream is [`XfaPairSkipped`](Self::XfaPairSkipped), one whose stream
+    /// doesn't decode [`DamagedObject`](Self::DamagedObject) or
+    /// [`Undecoded`](Self::Undecoded), and one that stopped before the part
+    /// began [`XfaStopped`](Self::XfaStopped).)
+    #[cfg(feature = "xfa")]
+    XfaUnread {
+        /// The packet's name; none for the one stream that holds the whole.
+        packet: Option<&'static str>,
+        /// Why it wasn't read.
+        why: crate::xfa::Unread,
+    },
+    /// The read of an XFA packet stopped; what came before is kept.
+    #[cfg(feature = "xfa")]
+    XfaStopped(crate::xfa::Stop),
+    /// An attribute in an XFA packet doesn't read: it has no quotes or no
+    /// value, or an entity that isn't known in one that's read. The element's
+    /// others are read.
+    #[cfg(feature = "xfa")]
+    XfaAttribute,
+    /// A value of the XFA's data, or a text its template gives for a field,
+    /// holds a reference that stands for nothing known, or an `&` that starts
+    /// none, so it isn't given.
+    #[cfg(feature = "xfa")]
+    XfaValue,
+    /// An object of the XFA's template that's read, or a piece of one that is
+    /// (its `bind` or its `items`, say), is based on a prototype (`use` or
+    /// `usehref`), which isn't followed: what it has from there, fields among
+    /// it, isn't read.
+    #[cfg(feature = "xfa")]
+    XfaPrototype,
 }
 
 impl From<pdf_annots::Fault> for Fault {
@@ -138,6 +177,29 @@ impl fmt::Display for Fault {
                 f.write_str("the default resources have no font by the name /DA gives")
             }
             Self::Font(inner) => write!(f, "{inner}"),
+            #[cfg(feature = "xfa")]
+            Self::XfaPairSkipped(index) => {
+                write!(f, "pair {index} of /XFA is not a name and a stream")
+            }
+            #[cfg(feature = "xfa")]
+            Self::XfaPacketTwice(packet) => write!(f, "/XFA has more than one {packet} packet"),
+            #[cfg(feature = "xfa")]
+            Self::XfaUnread {
+                packet: Some(packet),
+                why,
+            } => write!(f, "/XFA's {packet} packet isn't read: {why}"),
+            #[cfg(feature = "xfa")]
+            Self::XfaUnread { packet: None, why } => write!(f, "/XFA isn't read: {why}"),
+            #[cfg(feature = "xfa")]
+            Self::XfaStopped(stop) => write!(f, "{stop}"),
+            #[cfg(feature = "xfa")]
+            Self::XfaAttribute => f.write_str("an attribute in an XFA packet doesn't read"),
+            #[cfg(feature = "xfa")]
+            Self::XfaValue => f.write_str("a text of the XFA holds a reference to nothing known"),
+            #[cfg(feature = "xfa")]
+            Self::XfaPrototype => {
+                f.write_str("an object of the XFA's template is based on a prototype, not read")
+            }
         }
     }
 }

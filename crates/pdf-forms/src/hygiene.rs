@@ -29,6 +29,45 @@ pub(crate) fn one_line(words: &str) {
 /// 40th.
 const WORD: &str = "\u{1b}[2J\r\n\"\\\u{202e}nnnnnnnnnnnnnnnnnnnnnnnnnnnné and on";
 
+/// Each fault of the form's XFA, for each reason it has.
+#[cfg(feature = "xfa")]
+fn xfa_faults(stream: ObjectId) -> Vec<Fault> {
+    use crate::xfa::{Encoding, Stop, StopWhy, Unread};
+
+    let stops = [
+        StopWhy::Syntax,
+        StopWhy::EndsEarly,
+        StopWhy::NotUtf8,
+        StopWhy::TooDeep,
+        StopWhy::TooManyBindings,
+    ]
+    .map(|why| Stop { stream, at: 7, why });
+    let mut unread = vec![
+        Unread::NoStream,
+        Unread::Undecoded,
+        Unread::TooLong,
+        Unread::Encoding(Encoding::Utf16),
+        Unread::Encoding(Encoding::Utf32),
+        Unread::Encoding(Encoding::Declared("windows-1252".into())),
+        Unread::Encoding(Encoding::Unknown),
+        Unread::Root,
+    ];
+    unread.extend(stops.map(Unread::Stopped));
+    let mut faults = vec![
+        Fault::XfaPairSkipped(3),
+        Fault::XfaPacketTwice("datasets"),
+        Fault::XfaAttribute,
+        Fault::XfaValue,
+        Fault::XfaPrototype,
+    ];
+    faults.extend(stops.map(Fault::XfaStopped));
+    faults.extend([None, Some("template")].into_iter().flat_map(|packet| {
+        let each = unread.iter().cloned();
+        each.map(move |why| Fault::XfaUnread { packet, why })
+    }));
+    faults
+}
+
 /// Each fault's and error's message is one line, its own words quoting
 /// none of a file: a key's name, an object's number, a lower crate's words.
 /// So are those reading a form whose fields' names, values and default
@@ -68,6 +107,8 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Fault::Font(pdf_fonts::Fault::NoWidths),
     ];
     let mut said: Vec<String> = faults.iter().map(ToString::to_string).collect();
+    #[cfg(feature = "xfa")]
+    said.extend(xfa_faults(id).iter().map(ToString::to_string));
     let unreadable = Unreadable::new(id, Why::Locked, "4 0 R doesn't read");
     let exhausted = Bounds::DEFAULT
         .budget()

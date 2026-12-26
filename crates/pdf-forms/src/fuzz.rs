@@ -124,6 +124,16 @@
 //!    `Form::alternate_name`, none of the text past the budget's memory,
 //!    `Form::additional_actions`, and `Form::scripts` of a few triggers, a
 //!    script only of an event that has a JavaScript action.
+//! 10. The form's XFA (`xfa`), and the input as its one packet: its packets,
+//!     some exactly where `FormKind::has_xfa` says so, each one's data, the
+//!     template's fields, and what the datasets hold, alike under `&mut ()`
+//!     and a `Vec` sink, within the budget or refused for it; each field
+//!     found by its full name, with a value of the data's or a reason for
+//!     none that how the packets were read bears out; the data a tree, each
+//!     node found by its path; each field of the AcroForm's compared with the
+//!     XFA's, `Same` or `Differs` said only of one found by its places with a
+//!     value that's certain, and none only of a template read whole or not
+//!     there; no fault's message past a line.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 
@@ -275,6 +285,8 @@ pub fn check(data: &[u8]) {
         .collect();
     read(parsed.objects(), &parsed.catalog, &pages);
     check_group(data);
+    #[cfg(feature = "xfa")]
+    crate::xfa::fuzz::check(data);
     #[cfg(feature = "text-layout")]
     check_buttons(data);
     #[cfg(feature = "text-layout")]
@@ -377,6 +389,10 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(
         caps: Caps {
             depth: 4,
             comb_cells: 1 << 6,
+            #[cfg(feature = "xfa")]
+            xfa_depth: 8,
+            #[cfg(feature = "xfa")]
+            xfa_bindings: 4,
         },
     };
     // Each page once, then the first again.
@@ -387,6 +403,8 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(
     let listed = if pages.is_empty() { 0 } else { pages.len() + 1 };
 
     for rules in [Rules::Iso, Rules::Pdfium] {
+        #[cfg(feature = "xfa")]
+        crate::xfa::fuzz::read(objects, catalog, rules, &within.caps);
         let caps = &within.caps;
         let alone = both(|sink| {
             Form::read_under(objects, catalog, rules, caps, &mut within.budget(), sink)
@@ -2944,7 +2962,8 @@ mod tests {
 
     /// `PDF_FORMS_FUZZ_SEEDS` names a folder: writes the seed inputs there for
     /// `just fuzz forms` to begin from, with `embed` those that carry a
-    /// fallback's program too ([`fallback_seeds`]).
+    /// fallback's program too ([`fallback_seeds`]), and with `xfa` those whose
+    /// forms have XFA.
     #[test]
     #[ignore = "needs PDF_FORMS_FUZZ_SEEDS, a folder to write the seeds to"]
     fn the_seeds_are_written() {
@@ -2954,6 +2973,10 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         for (i, seed) in SEEDS.iter().enumerate() {
             std::fs::write(dir.join(format!("seed-{i}")), seed).unwrap();
+        }
+        #[cfg(feature = "xfa")]
+        for (i, seed) in crate::xfa::fuzz::SEEDS.iter().enumerate() {
+            std::fs::write(dir.join(format!("seed-xfa-{i}")), seed).unwrap();
         }
         #[cfg(all(feature = "text-layout", feature = "embed"))]
         for (i, seed) in fallback_seeds().iter().enumerate() {

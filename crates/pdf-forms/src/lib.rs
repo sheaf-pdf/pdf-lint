@@ -66,6 +66,17 @@
 //!   object store, renaming it in its `/DA`. A made appearance is written as
 //!   an annotation's is, made a `pdf_annots::SynthesizedAp` (`From`, with
 //!   `text-layout`) and applied into a store.
+//! - With `xfa`, the `xfa` module reads a form's XFA copy and changes nothing:
+//!   `xfa::Packets::read` finds the packets of `/XFA` by name, decoding none,
+//!   and `xfa::Xfa::read` reads its template's fields, each by the full name
+//!   the AcroForm has it under (`xfa::Xfa::full_name`), with its tooltip,
+//!   its presence and how it binds (`xfa::XfaField`), each found by an
+//!   AcroForm field's name (`xfa::Xfa::find`), and the data its datasets
+//!   hold, each value at its path (`xfa::Datasets::get`) and each field's by
+//!   how it binds (`xfa::Xfa::value`), which is compared with the
+//!   AcroForm's where that can be told (`xfa::Xfa::compare`). What's absent,
+//!   what doesn't read and what was read in part are told apart
+//!   (`xfa::Part`).
 //!
 //! # Example
 //!
@@ -188,6 +199,8 @@ mod tests_group;
 mod tests_pages;
 #[cfg(test)]
 mod tests_register;
+#[cfg(feature = "xfa")]
+pub mod xfa;
 
 pub use error::Error;
 pub use fault::Fault;
@@ -198,5 +211,7 @@ pub use field::{
 pub use form::Form;
 pub use kind::FormKind;
 pub use limits::{COMB_CELLS, Cap, FIELD_DEPTH};
+#[cfg(feature = "xfa")]
+pub use limits::{XFA_BINDINGS, XFA_DEPTH};
 pub use pages::{FormPage, Placed};
 pub use pdf_annots::Quadding;

@@ -105,6 +105,9 @@ icc = ["pdf-color/icc", "pdf-images?/icc", "pdf-raster?/icc"]
 # it where the field's font can't, with `text-layout`. None turns
 # `text-layout` on.
 embed = ["pdf-fonts/embed", "pdf-gfx/embed", "pdf-forms/embed"]
+# pdf-forms' `xfa`: a form's XFA copy read, and never written (`Pdf::xfa`),
+# through quick-xml, which pdf-semantics takes anyway. Off by default.
+xfa = ["pdf-forms/xfa"]
 # pdf-content-streams' `image-ends`: an inline image's DCT and CCITTFax
 # data ended by decoding it, as PDFium's decoders end it (zune-jpeg, and
 # ccitt's reading as PDFium's), for a reading that asks for that.
@@ -152,9 +155,10 @@ tracing = [
 # the crate's API depends on it.
 insecure-test-writer = ["pdf-structure/insecure-test-writer", "pdf-linearize/insecure-test-writer"]
 
-# docs.rs documents the default, the PDFium adapter, signatures, and the spans.
+# docs.rs documents the default, the PDFium adapter, signatures, the spans, and
+# a form's XFA.
 [package.metadata.docs.rs]
-features = ["pdfium", "signatures", "tracing"]
+features = ["pdfium", "signatures", "tracing", "xfa"]
 
 # `cargo bench` runs the benchmarks alone, not the unit tests' harness in
 # bench mode too, so criterion's options reach them as given.

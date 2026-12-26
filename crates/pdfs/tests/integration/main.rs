@@ -15,3 +15,5 @@ mod read;
 mod signatures;
 mod text;
 mod write;
+#[cfg(feature = "xfa")]
+mod xfa;

@@ -24,7 +24,8 @@ pub enum Error {
     /// of a value, of its options or of its selected indexes, each element of
     /// the form's `/CO` and of a page's `/Annots`, and each action gone
     /// through; and of memory what's kept of them and what a field's font
-    /// decompresses to.
+    /// decompresses to. The XFA's packets spend it too (`xfa`), as their
+    /// readers say.
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),
     /// An object or stream could not be read for a caller-level reason (locked

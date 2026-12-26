@@ -671,6 +671,104 @@ impl<S: ByteSource> Pdf<S> {
         )
     }
 
+    /// The XFA copy of its interactive form (ISO 32000-2, 12.7.3, Table 224,
+    /// and Annex K, which deprecates it), read and never written: the packets
+    /// of the form's `/XFA`, its template's fields by the full names
+    /// [`Pdf::form`]'s have, and the data they're bound to, by the file's
+    /// rules (pdf-forms' [`Xfa::read`](pdf_forms::xfa::Xfa::read)) within a
+    /// budget of the file's [`Options::bounds`](crate::Options::bounds). None
+    /// where the catalog names no form, or one with no XFA.
+    ///
+    /// A packet that isn't there, one that doesn't read, and one read in part
+    /// are told apart ([`Xfa::template`](pdf_forms::xfa::Xfa::template),
+    /// [`Xfa::datasets`](pdf_forms::xfa::Xfa::datasets)). For the packets
+    /// alone, none decoded until it's asked for, call
+    /// [`Packets::read`](pdf_forms::xfa::Packets::read) with [`Pdf::reading`]
+    /// and [`Pdf::catalog`]. Nothing is laid out, no script is run and nothing
+    /// is fetched. A [`Document`] edited from the file keeps the XFA as it
+    /// was, so a change to the form's fields leaves the two copies apart.
+    ///
+    /// ```
+    /// use pdfs::forms::xfa::{Agreement, XfaValue};
+    /// use pdfs::pdf_objects::{Stream, dict};
+    /// use pdfs::prelude::*;
+    ///
+    /// // A file whose form holds the field "form1[0].name[0]" twice: in the
+    /// // AcroForm, of "Grace", and in its XFA, of "Ada".
+    /// let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+    ///   <subform name="form1">
+    ///     <field name="name"><assist><toolTip>Your name</toolTip></assist></field>
+    ///   </subform>
+    /// </template>"#;
+    /// let datasets = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+    ///   <xfa:data><form1><name>Ada</name></form1></xfa:data>
+    /// </xfa:datasets>"#;
+    /// let mut doc = Document::new();
+    /// doc.add_page(Rect::LETTER);
+    /// let objects = doc.structure_mut();
+    /// let template = objects.add(Stream::new(dict! {}, template.into()));
+    /// let datasets = objects.add(Stream::new(dict! {}, datasets.into()));
+    /// let subform = objects.new_id();
+    /// let field = objects.add(dict! {
+    ///     "FT" => Object::name("Tx"), "T" => Object::text("name[0]"), "Parent" => subform,
+    ///     "V" => Object::text("Grace"),
+    /// });
+    /// objects.set(subform, dict! {
+    ///     "T" => Object::text("form1[0]"), "Kids" => vec![Object::from(field)],
+    /// });
+    /// let xfa = vec![
+    ///     Object::text("template"), template.into(), Object::text("datasets"), datasets.into(),
+    /// ];
+    /// let form = objects.add(dict! { "Fields" => vec![Object::from(subform)], "XFA" => xfa });
+    /// objects.catalog_mut().unwrap().set("AcroForm", form);
+    /// let pdf = pdfs::from_bytes(doc.to_bytes().unwrap()).unwrap();
+    ///
+    /// let xfa = pdf.xfa().unwrap().unwrap();
+    /// assert_eq!(xfa.full_name(0).as_deref(), Some("form1[0].name[0]"));
+    /// assert_eq!(xfa.fields()[0].tooltip(), Some("Your name"));
+    /// assert_eq!(xfa.value(0), Some(XfaValue::Text("Ada")));
+    ///
+    /// // Whether the form's own field has the same value: its second, after
+    /// // the one the field is in.
+    /// let form = pdf.form().unwrap().unwrap();
+    /// assert_eq!(form.full_name(1).as_deref(), Some("form1[0].name[0]"));
+    /// let mut budget = Budget::from_bounds(pdf.bounds());
+    /// let agreement = xfa.compare(&form, 1, &mut budget).unwrap();
+    /// assert_eq!(agreement, Some(Agreement::Differs));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
+    /// fails; and [`Error::Forms`] where what's read or kept of the XFA is past
+    /// the budget, or an object or a packet of it doesn't read for the
+    /// reader's own reason, behind a password among them. A packet that's
+    /// damaged, or longer than the bounds' `stream_bytes`, is no error: that
+    /// part of the XFA is unread, and says why.
+    #[cfg(feature = "xfa")]
+    pub fn xfa(&self) -> Result<Option<pdf_forms::xfa::Xfa<'_>>, Error> {
+        self.xfa_with(&mut ())
+    }
+
+    /// [`Pdf::xfa`], what departs in the packets and their XML told to `sink`
+    /// (pdf-forms' [`Fault`](pdf_forms::Fault)s, as [`Pdf::form_with`] tells
+    /// the form's).
+    ///
+    /// # Errors
+    ///
+    /// As [`Pdf::xfa`] fails.
+    #[cfg(feature = "xfa")]
+    pub fn xfa_with<K: Sink<pdf_forms::Fault> + ?Sized>(
+        &self,
+        sink: &mut K,
+    ) -> Result<Option<pdf_forms::xfa::Xfa<'_>>, Error> {
+        phase!(DEBUG, "xfa");
+        let catalog = self.catalog()?;
+        let budget = &mut self.budget();
+        let read = pdf_forms::xfa::Xfa::read(&self.reading, catalog, self.rules, budget, sink);
+        Ok(read?)
+    }
+
     pub(crate) fn cached_page_table(&self) -> Result<&pages::PageTable, Error> {
         if let Some(tbl) = self.pages_cache.get() {
             return Ok(tbl);

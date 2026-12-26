@@ -71,6 +71,8 @@ pdf-gfx,pdf-forms	--no-default-features --features embed,text-layout	clippy,doc
 pdf-fonts	--features predefined-cmaps,tracing,embed	clippy,test,msrv
 pdf-gfx,pdf-annots,pdf-forms	--features predefined-cmaps,tracing	clippy,test-tracing,msrv
 pdf-gfx,pdf-forms	--features embed	msrv
+pdf-forms	--features xfa	clippy,test,doctest,doc,msrv
+pdf-forms	--no-default-features --features xfa	clippy,msrv
 pdf-signatures	-	clippy,test,doctest,doc,msrv
 pdf-raster	-	clippy,doc,msrv
 pdf-raster	--no-default-features	clippy,test,doc,msrv
@@ -86,7 +88,8 @@ pdfs	--no-default-features --features text-layout	clippy
 pdfs	--no-default-features --features pdfium	clippy,doc
 pdfs	--no-default-features --features signatures	clippy,doc,msrv
 pdfs	--features signatures	clippy,test,doctest,doc,msrv
-pdfs	--features pdfium,image-ends,predefined-cmaps,signatures,simd,tracing	test-tracing,msrv
-pdfs	--features pdfium,image-ends,predefined-cmaps,signatures,simd,tracing,insecure-test-writer	clippy
+pdfs	--features xfa	clippy,test,doctest,doc,msrv
+pdfs	--features pdfium,image-ends,predefined-cmaps,signatures,simd,tracing,xfa	test-tracing,msrv
+pdfs	--features pdfium,image-ends,predefined-cmaps,signatures,simd,tracing,xfa,insecure-test-writer	clippy
 pdf-lint	-	msrv
 pdf-lint	--no-default-features	clippy,doc,msrv

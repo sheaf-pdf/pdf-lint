@@ -33,8 +33,8 @@
 //!   [`Pdf::associated_files`]), optional content ([`Pdf::optional_content`]),
 //!   viewer preferences ([`Pdf::catalog_view`]), the document's own scripts,
 //!   found and never run ([`Pdf::document_scripts`]), the interactive form's
-//!   field tree ([`Pdf::form`]), and linearization validity
-//!   ([`Pdf::linearized`]).
+//!   field tree ([`Pdf::form`]) and its XFA copy (`Pdf::xfa`, `xfa` feature),
+//!   and linearization validity ([`Pdf::linearized`]).
 //! - **Find a file's signatures** with `Pdf::signatures`, and with
 //!   `Pdf::check_signatures` what each covers, whether the bytes it covers are
 //!   as they were signed, and what it permits, read from the revision it signed
@@ -117,6 +117,9 @@
 //!   CMaps, enable runtime CPU SIMD in `pdf-content-streams`, `pdf-images`, and
 //!   `pdf-raster`, and enable the `pdfium` module's `PdfiumBackend` (a thin
 //!   `RenderBackend` adapter over `pdfium-render` `=0.9.6`).
+//! - **`xfa`** *(off by default)*: read an interactive form's XFA copy, its
+//!   packets, its template's fields and their data, and whether its values are
+//!   the form's own (`Pdf::xfa`, `pdfs::forms::xfa`). It only reads.
 //! - **`signatures`** *(off by default)*: find a file's signatures and check
 //!   what each covers against the file's bytes (`Pdf::signatures`,
 //!   `Pdf::check_signatures`, `Pdf::signature_permits`, `Pdf::usage_rights`,
@@ -482,6 +485,8 @@ mod tests {
             shared::<pdf_forms::appearance::PushWithFallback>();
             shared::<pdf_gfx::WithFallback<'static, pdf_fonts::Std14, crate::EmbeddedFont>>();
         }
+        #[cfg(feature = "xfa")]
+        shared::<pdf_forms::xfa::Xfa<'static>>();
         shared::<crate::Options<'_>>();
         shared::<crate::Error>();
         #[cfg(feature = "images")]

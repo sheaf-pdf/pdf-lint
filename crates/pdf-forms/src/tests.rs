@@ -95,6 +95,15 @@ fn public_types_are_send_and_sync() {
     check::<Widget<'static>>();
     check::<Form<'static>>();
     check::<crate::FormKind>();
+    #[cfg(feature = "xfa")]
+    {
+        check::<crate::xfa::Xfa<'static>>();
+        check::<crate::xfa::DataNode<'static>>();
+        check::<crate::xfa::XfaField>();
+        check::<crate::xfa::Part>();
+        check::<crate::xfa::XfaValue<'static>>();
+        check::<crate::xfa::Agreement>();
+    }
 }
 
 #[test]

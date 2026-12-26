@@ -12,8 +12,10 @@
 //! rotation, and `/DA`, its appearance made in each standard 14 font, and,
 //! where the bytes carry a TrueType or CFF-outline OpenType program that
 //! opens, in each font and the program as a fallback
-//! (`pdf_forms::fuzz::check_appearance`, which `check` calls); and the form
-//! read from a PDF file's catalog (`pdf_forms::fuzz::over`).
+//! (`pdf_forms::fuzz::check_appearance`, which `check` calls); the packets,
+//! fields and data of its XFA, and of the same bytes as an XFA packet, each
+//! field's value among them, compared with the form's own; and the form read
+//! from a PDF file's catalog (`pdf_forms::fuzz::over`).
 
 #![no_main]
 
