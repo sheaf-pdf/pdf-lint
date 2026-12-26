@@ -822,7 +822,7 @@ pub(crate) fn add_invisible_text_in(
         let (_, page_dict) = dict_at(doc, page_id)?.ok_or(Error::NoPageTree)?;
         let page_dict = &page_dict;
         let geom = page_geom_of(doc, page_dict, rules)?;
-        pdf_gfx::group_words_into_lines(words, &geom, opts.space)
+        pdf_gfx::group_words_into_lines(words, &geom, opts)
     };
     add_invisible_text_lines_in(
         doc, streams, written, page_id, &lines, opts, deflate, budget,

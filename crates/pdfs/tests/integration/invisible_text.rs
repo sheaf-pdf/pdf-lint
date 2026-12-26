@@ -286,3 +286,68 @@ fn matrix_pdf_round_trips_in_pdfs() {
         assert_eq!(non_white, 0, "invisible text painted {non_white} pixels!");
     }
 }
+
+/// Words that run sideways or upside down on the page as shown, on a page at
+/// every `/Rotate`, come back in reading order as lines of the page.
+#[test]
+fn turned_words_round_trip_at_every_page_rotation() {
+    const TURNS: [Rotation; 4] = [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270];
+    let crop = Rect::new(36.0, 36.0, 576.0, 756.0);
+    let mut doc = Document::new();
+    for _ in 0..16 {
+        doc.add_page(Rect::LETTER);
+    }
+    let ids = doc.page_ids().unwrap();
+    let cases = TURNS.iter().flat_map(|&r| TURNS.map(|t| (r, t)));
+    for (id, (rotate, turn)) in ids.iter().zip(cases.clone()) {
+        let id = id.unwrap();
+        let page = doc.structure_mut().get_dict_mut(id).unwrap();
+        page.set("Rotate", i64::from(rotate.degrees()));
+        page.set("CropBox", crop.to_pdf_array());
+
+        // Boxes as the text reads, taken to where they lie on the page.
+        let reads = PageGeom::new(Rect::LETTER, Some(crop), rotate.plus(turn)).from_view();
+        let shown = PageGeom::new(Rect::LETTER, Some(crop), rotate).to_view();
+        let word = |text: &str, x0, y0, x1, y1| {
+            let rect = shown.apply_rect(reads.apply_rect(Rect::new(x0, y0, x1, y1)));
+            PlacedWord::new(text, rect)
+        };
+        let words = [
+            word("row", 130.0, 140.0, 160.0, 156.0),
+            word("First", 50.0, 100.0, 110.0, 118.0),
+            word("Second", 50.0, 140.0, 115.0, 156.0),
+            word("line", 122.0, 100.0, 160.0, 118.0),
+        ];
+        let opts = InvisibleTextOpts::new()
+            .with_space(CoordSpace::View)
+            .with_turn(turn);
+        let added = doc.add_invisible_text(id, &words, &opts).unwrap();
+        assert_eq!((added.placed_words, added.placed_lines), (4, 2));
+    }
+
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let pdf = pdfs::from_bytes(&bytes[..]).unwrap();
+    let pages = pdf.pages().unwrap();
+    for (i, (rotate, turn)) in cases.enumerate() {
+        let page = pages.get(i).unwrap();
+        let report = page.detect_invisible_text().unwrap();
+        assert_eq!(
+            report.invisible_chars, 18,
+            "rotate={rotate:?} turn={turn:?}"
+        );
+        #[cfg(feature = "text-layout")]
+        {
+            // PDFium takes a line's words left to right across the page as
+            // shown, so it has an upside-down line's backwards, visible text's
+            // too, and `TextPage` reads as it does.
+            let expected = match turn {
+                Rotation::R180 => ["line First", "row Second"],
+                _ => ["First line", "Second row"],
+            };
+            let text_page = page.text_page(TextPageOpts::default()).unwrap();
+            let lines: Vec<&str> = text_page.text().lines().map(str::trim_end).collect();
+            assert_eq!(lines, expected, "rotate={rotate:?} turn={turn:?}");
+        }
+    }
+}
