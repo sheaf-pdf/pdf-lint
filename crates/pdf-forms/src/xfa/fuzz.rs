@@ -160,7 +160,8 @@ fn valued(xfa: &Xfa<'_>) -> Vec<String> {
 }
 
 /// Compares each of `form`'s fields with `xfa`'s, held to say nothing of one
-/// with no value that's known, and to have one with a value for any it does.
+/// with no value that's known, to have one with a value for any it does, and
+/// to say that the template has none only where all of it was read.
 fn compared(xfa: &Xfa<'_>, form: &Form<'_>, bounds: &Bounds) {
     let budget = &mut bounds.budget();
     for index in 0..form.fields().len() {
@@ -169,8 +170,22 @@ fn compared(xfa: &Xfa<'_>, form: &Form<'_>, bounds: &Bounds) {
             return;
         };
         let found = xfa.find(&name);
-        assert_eq!(told.is_some(), found.is_some());
-        let (Some(told), Some(found)) = (told, found) else {
+        let Some(told) = told else {
+            assert_eq!(found, None);
+            continue;
+        };
+        let Some(found) = found else {
+            match told {
+                Agreement::Untold(Untold::OtherInstance) => {}
+                Agreement::Untold(Untold::NoTemplate) => {
+                    assert!(matches!(xfa.template(), Part::Unread(_)));
+                }
+                told => {
+                    assert_eq!(told, Agreement::Untold(Untold::NoValue(NoValue::Stopped)));
+                    let stopped = matches!(xfa.template(), Part::Read { stopped: Some(_) });
+                    assert!(stopped);
+                }
+            }
             continue;
         };
         let value = xfa.value(found.index());

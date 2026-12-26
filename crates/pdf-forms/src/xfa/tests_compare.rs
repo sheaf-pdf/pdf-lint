@@ -174,12 +174,70 @@ fn a_field_after_a_stop_is_untold() {
     }
 }
 
+/// A field that a template read in part doesn't have, or that one that wasn't
+/// read may have, isn't said to be none of the template's; one that's none of
+/// a whole template's is, and so is an object known to be no field.
+#[test]
+fn a_field_the_template_may_have_is_untold() {
+    let form = template(
+        "<subform name=\"f\"><field name=\"a\"/><subform name=\"s\"><field name=\"b\"/></subform>\
+         <field name=\"c\"/></subform>",
+    );
+    let data = datasets("<f><a>1</a><s><b>1</b></s><c>1</c></f>");
+    let names = [
+        "f[0]",
+        "f[0].a[0]",
+        "f[0].s[0]",
+        "f[0].s[0].b[0]",
+        "f[0].c[0]",
+    ];
+    let fields = || {
+        let each = names.map(|name| field(name, "Tx", dict! { "V" => text("1") }));
+        each.to_vec()
+    };
+    let same = Some(SAME);
+    let whole = [None, same, None, same, same];
+    assert_eq!(compared_with(&form, &data, fields(), vec![]), whole);
+    let stopped = Some(untold(Untold::NoValue(NoValue::Stopped)));
+    for (at, expected) in [
+        ("<field name=\"c", [None, same, None, same, stopped]),
+        ("<field name=\"b", [None, same, None, stopped, stopped]),
+        ("<subform name=\"s", [None, same, stopped, stopped, stopped]),
+        (
+            "<field name=\"a",
+            [None, stopped, stopped, stopped, stopped],
+        ),
+        ("<subform name=\"f", [stopped; 5]),
+    ] {
+        let cut = &form[..form.find(at).unwrap()];
+        assert_eq!(
+            compared_with(cut, &data, fields(), vec![]),
+            expected,
+            "{at}"
+        );
+    }
+    let unread = compared_with("<other/>", &data, fields(), vec![]);
+    assert_eq!(unread, [Some(untold(Untold::NoTemplate)); 5]);
+
+    // An XFA with no template has none of its fields.
+    let store = objects(vec![(3, field(A, "Tx", dict! {}))]);
+    let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![to(3)] } };
+    let acro = Form::read(&store, &catalog, Rules::Iso, &mut Budget::default());
+    let acro = acro.unwrap().unwrap();
+    let packets = [(Some("datasets"), data.as_bytes())];
+    let read = read_in(&packets, &Caps::DEFAULT, &Bounds::DEFAULT, |xfa, _| {
+        xfa.compare(&acro, 0, &mut Budget::default()).unwrap()
+    });
+    assert_eq!(read.unwrap(), None);
+}
+
 /// A field that's another of the template's times, or may be, isn't compared.
 #[test]
 fn a_field_of_a_repeat_is_untold() {
     let form = template(
-        "<subform name=\"f\"><subform name=\"r\"><occur max=\"-1\"/><field name=\"a\"/></subform>\
-         <subform name=\"r\"><field name=\"b\"/></subform></subform>",
+        "<subform name=\"f\"><subform name=\"r\"><occur max=\"-1\"/><field name=\"a\"/>\
+         <field name=\"c\"/></subform><subform name=\"r\"><field name=\"b\"/><field name=\"c\"/>\
+         </subform></subform>",
     );
     let data = datasets("<f><r><a>1</a></r><r><a>2</a></r><b>3</b></f>");
     let names = [
@@ -188,6 +246,9 @@ fn a_field_of_a_repeat_is_untold() {
         "f.r.a",
         "f[0].r[1].b[0]",
         "f[0].x[0]",
+        // Of either of two of the template's.
+        "f[0].r[2].c[0]",
+        "f.r.c",
     ];
     let fields = names.map(|name| field(name, "Tx", dict! { "V" => text("1") }));
     assert_eq!(
@@ -198,6 +259,8 @@ fn a_field_of_a_repeat_is_untold() {
             Some(untold(Untold::OtherInstance)),
             Some(untold(Untold::AfterRepeat)),
             None,
+            Some(untold(Untold::OtherInstance)),
+            Some(untold(Untold::OtherInstance)),
         ]
     );
 }
@@ -218,6 +281,50 @@ fn a_field_under_others_is_compared() {
         let compared = compared_with(&form, &data, vec![parent.into()], vec![kid.into()]);
         assert_eq!(compared, [None, Some(expected)]);
     }
+}
+
+/// Rich text's paragraphs and white space are the AcroForm's otherwise, so
+/// only what's the same is told.
+#[test]
+fn rich_text_that_differs_is_untold() {
+    let one = "<field name=\"a\"/>";
+    let body =
+        |inside: &str| format!("<body xmlns=\"http://www.w3.org/1999/xhtml\">{inside}</body>");
+    let rich = untold(Untold::RichText);
+    for (value, data, expected) in [
+        ("one", body("<p>one</p>"), SAME),
+        ("one\rtwo", body("<p>one<br/>two</p>"), SAME),
+        ("one\rtwo", body("<p>one</p><p>two</p>"), rich),
+        ("one", format!("\n{}\n", body("\n<p>one</p>\n")), rich),
+        ("two", body("<p>one</p>"), rich),
+        ("one", body(""), rich),
+        // What it's in has its text.
+        ("one", format!("<b>{}</b>", body("one ")), rich),
+    ] {
+        let data = format!("<a xfa:dataNode=\"dataValue\">{data}</a>");
+        compares(
+            one,
+            &data,
+            field(A, "Tx", dict! { "V" => text(value) }),
+            expected,
+        );
+    }
+    // None is a nil value's.
+    let nil = format!("<a xsi:nil=\"true\">{}</a>", body("one"));
+    compares(
+        one,
+        &nil,
+        field(A, "Tx", dict! { "V" => text("one") }),
+        DIFFERS,
+    );
+    // A picture is told first, and a button's state is by its item.
+    let pictured = "<field name=\"a\"><format><picture>9</picture></format></field>";
+    let data = format!("<a>{}</a>", body("1"));
+    let typed = field(A, "Tx", dict! { "V" => text("2") });
+    compares(pictured, &data, typed, untold(Untold::Formatted));
+    let items = "<field name=\"a\"><items><text>1</text><text>0</text></items></field>";
+    compares(items, &data, check(A, "1"), SAME);
+    compares(items, &data, check(A, "Off"), rich);
 }
 
 /// A field with a picture whose values differ may have one of them by it.
@@ -456,6 +563,10 @@ fn other_kinds_are_untold() {
     let list = "<field name=\"a\"><ui><choiceList open=\"multiSelect\"/></ui></field>";
     let chosen = field(A, "Ch", dict! { "V" => text("1") });
     compares(list, "<a><value>1</value></a>", chosen, kind);
+    // A reference to no object comes to none, but isn't taken for none.
+    for data in ["<a/>", "<a>1</a>"] {
+        compares(one, data, field(A, "Tx", dict! { "V" => to(99) }), kind);
+    }
     // `null` is no value.
     let null = field(A, "Tx", dict! { "V" => Object::from(Value::Null) });
     compares(one, "<a/>", null, SAME);
@@ -647,10 +758,12 @@ fn the_fuzz_seed_is_compared() {
 #[test]
 fn each_reason_is_one_line() {
     for why in [
+        Untold::NoTemplate,
         Untold::OtherInstance,
         Untold::AfterRepeat,
         Untold::NoValue(NoValue::NoData),
         Untold::Formatted,
+        Untold::RichText,
         Untold::PartlyRead,
         Untold::State,
         Untold::Kind,

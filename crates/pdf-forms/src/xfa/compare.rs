@@ -5,7 +5,7 @@ use std::fmt;
 use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
 
 use super::template::{XfaField, XfaFieldKind};
-use super::{Found, NoValue, Xfa, XfaValue};
+use super::{Found, NoValue, Part, Xfa, XfaValue};
 use crate::error::Error;
 use crate::field::{Field, FieldKind, FieldValue};
 use crate::form::Form;
@@ -27,9 +27,14 @@ pub enum Agreement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Untold {
+    /// None of the template was read
+    /// ([`Part::Unread`](super::Part::Unread)), so whether it has the field
+    /// isn't known.
+    NoTemplate,
     /// The AcroForm's field has no place in the template: it's of a row, say,
     /// that the form has more of than the template
-    /// ([`Found::OtherInstance`](super::Found::OtherInstance)).
+    /// ([`Found::OtherInstance`](super::Found::OtherInstance)), or that the
+    /// template has several of.
     OtherInstance,
     /// Something before the field in the template, or that it's in, may be in
     /// the form more than once, or not at all, or binds in a way that isn't
@@ -41,6 +46,9 @@ pub enum Untold {
     /// They differ as written, and the field has a picture, which may have one
     /// of them written another way.
     Formatted,
+    /// They differ as written, and the data's is rich text, whose paragraphs
+    /// and the white space between them the AcroForm's has otherwise.
+    RichText,
     /// They differ as written, and there may be more to the field than was
     /// read: it's based on a prototype, or the read of the template stopped in
     /// it.
@@ -50,18 +58,21 @@ pub enum Untold {
     /// button's `/Opt`.
     State,
     /// They aren't of kinds that are compared: a signature, a push button, a
-    /// list of items, a value in a stream or one that doesn't read, or a
-    /// button where the other has a text.
+    /// list of items, a value in a stream, a `/V` that comes to no value,
+    /// though it be by a reference to no object, or a button where the other
+    /// has a text.
     Kind,
 }
 
 impl fmt::Display for Untold {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::NoTemplate => "the XFA's template wasn't read",
             Self::OtherInstance => "the template doesn't have the field at its own place",
             Self::AfterRepeat => "what comes before the field may repeat, or bind otherwise",
             Self::NoValue(why) => return why.fmt(f),
             Self::Formatted => "the values differ and the field has a picture",
+            Self::RichText => "the values differ and the data's is rich text",
             Self::PartlyRead => "the values differ and the field wasn't wholly read",
             Self::State => "the button's state isn't known",
             Self::Kind => "the values aren't of kinds that are compared",
@@ -73,11 +84,14 @@ impl Xfa<'_> {
     /// Whether the field at `index` in `form`'s fields
     /// ([`Form::fields`](crate::Form::fields)), the AcroForm's, has the value
     /// the XFA's data has for it ([`value`](Self::value)); none where `form`
-    /// has no such field, or the template none of its name
-    /// ([`find`](Self::find)).
+    /// has no such field, or the template, read whole or not there, has none
+    /// of its name ([`find`](Self::find)). Of a template that wasn't read, or
+    /// not to its end, that's [`Untold::NoTemplate`] or
+    /// [`NoValue::Stopped`], and of one with several of the name without its
+    /// places [`Untold::OtherInstance`].
     ///
     /// A text, or a choice, is compared as written, but for how its lines end;
-    /// no value is an empty one. A check box, whose AcroForm may call its on
+    /// no `/V` is an empty value. A check box, whose AcroForm may call its on
     /// state otherwise than the data does, is compared by whether it's on, as
     /// far as its template's items say; and a set of radio buttons by which is
     /// on, where both name one of its items. Wherever that doesn't settle it,
@@ -113,14 +127,16 @@ impl Xfa<'_> {
         }
         charge(length, budget)?;
         budget.charge_memory(length)?;
-        let found = (form.full_name(index)).and_then(|name| self.find(&name));
+        let found =
+            (form.full_name(index)).map(|name| self.find(&name).ok_or_else(|| self.lacks(&name)));
         budget.release_memory(length);
         let at = match found {
             None => return Ok(None),
-            Some(Found::OtherInstance(_)) => {
+            Some(Err(why)) => return Ok(why.map(Agreement::Untold)),
+            Some(Ok(Found::OtherInstance(_))) => {
                 return Ok(Some(Agreement::Untold(Untold::OtherInstance)));
             }
-            Some(Found::Exact(at)) => at,
+            Some(Ok(Found::Exact(at))) => at,
         };
         if self.values[at].unsure {
             return Ok(Some(Agreement::Untold(Untold::AfterRepeat)));
@@ -149,7 +165,10 @@ impl Xfa<'_> {
             (Err(why), _) | (_, Err(why)) => return Ok(Some(Agreement::Untold(why))),
         };
         charge(value.len() + data.len(), budget)?;
-        let told = agree(field, &self.fields()[at], value, data, budget)?;
+        let node = self.values[at].node.ok();
+        let is_rich = node.is_some_and(|node| self.data.kept()[node as usize].rich);
+        let of = (&self.fields()[at], is_rich);
+        let told = agree(field, of, value, data, budget)?;
         Ok(Some(told.map_or_else(
             Agreement::Untold,
             |same| match same {
@@ -158,13 +177,29 @@ impl Xfa<'_> {
             },
         )))
     }
+
+    /// Why it isn't known whether the template has a field of the full name
+    /// `name`, which none is found by; none where it has none.
+    fn lacks(&self, name: &str) -> Option<Untold> {
+        if self.fields.is_holders(name) {
+            return None;
+        }
+        if self.fields.is_several(name) {
+            return Some(Untold::OtherInstance);
+        }
+        match self.template {
+            Part::Absent | Part::Read { stopped: None } => None,
+            Part::Unread(_) => Some(Untold::NoTemplate),
+            Part::Read { stopped: Some(_) } => Some(Untold::NoValue(NoValue::Stopped)),
+        }
+    }
 }
 
 /// Whether `value`, the AcroForm's for `field`, and `data`, the XFA's for the
-/// template's field `of`, are the same.
+/// template's field `of`, are the same; and whether the data's is rich text.
 fn agree(
     field: &Field<'_>,
-    of: &XfaField,
+    (of, is_rich): (&XfaField, bool),
     value: &str,
     data: &str,
     budget: &mut Budget,
@@ -178,6 +213,7 @@ fn agree(
             return Ok(match lines(value).eq(lines(data)) {
                 true => Ok(true),
                 false if of.is_pictured() => Err(Untold::Formatted),
+                false if is_rich => Err(Untold::RichText),
                 false if of.has_prototype() || of.is_cut() => Err(Untold::PartlyRead),
                 false => Ok(false),
             });
@@ -211,6 +247,7 @@ fn agree(
     };
     Ok(match (of_value, of_data) {
         (Some(value), Some(data)) if value == data => Ok(true),
+        (Some(_), Some(_)) if is_rich => Err(Untold::RichText),
         // A button read in part may have a state of either's name.
         (Some(_), Some(_)) if of.has_prototype() || of.is_cut() => Err(Untold::PartlyRead),
         (Some(_), Some(_)) => Ok(false),

@@ -65,6 +65,8 @@ pub(super) struct Node {
     lost: bool,
     /// Whether it's a group and a value of its own is so lost.
     pub(super) lacks: bool,
+    /// Whether it's a value and its text, or some of it, was XHTML's.
+    pub(super) rich: bool,
     /// Whether the read stopped inside it, so it may have more, and be a group
     /// where it's a value.
     pub(super) cut: bool,
@@ -482,6 +484,7 @@ impl Builder {
             nil,
             lost: false,
             lacks: false,
+            rich: false,
             cut: false,
         });
         Ok(Open::Node(at))
@@ -491,6 +494,8 @@ impl Builder {
     /// where it's a `br`.
     fn rich(&mut self, at: u32, local: &[u8], budget: &mut Budget) -> Result<Open, Halt> {
         let rich = Open::Rich(at);
+        let node = &mut self.data.nodes[at as usize];
+        node.rich = !node.nil;
         if local.eq_ignore_ascii_case(b"br") && self.takes_text(rich).is_some() {
             self.push(at, "\n", budget)?;
         }
@@ -503,6 +508,7 @@ impl Builder {
         let node = &mut self.data.nodes[at as usize];
         node.kind = Kind::Group;
         node.lost = false;
+        node.rich = false;
         let start = node.start as usize;
         budget.release_memory(self.data.text.len() - start);
         self.data.text.truncate(start);
@@ -534,6 +540,7 @@ impl Builder {
             let parent = &mut self.data.nodes[*parent as usize];
             if parent.kind == Kind::Value {
                 parent.lost |= node.lost;
+                parent.rich |= node.rich;
                 parent.end = self.data.text.len() as u32;
             }
         }

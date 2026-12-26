@@ -489,7 +489,19 @@ impl Fields {
 
     /// The first field of the full name `name`.
     fn exactly(&self, name: &str) -> Option<usize> {
-        let (mut parent, mut field) = (TOP, TOP);
+        let field = self.steps[self.step(name)? as usize].1;
+        (field != TOP).then_some(field as usize)
+    }
+
+    /// Whether `name` is the full name of an object that holds others, and of
+    /// no field.
+    pub(super) fn is_holders(&self, name: &str) -> bool {
+        (self.step(name)).is_some_and(|step| self.steps[step as usize].1 == TOP)
+    }
+
+    /// The step the full name `name` ends in.
+    fn step(&self, name: &str) -> Option<u32> {
+        let mut parent = TOP;
         for written in steps_of(name) {
             let (name, nth) = placed(written);
             let name = self.names.find(&unescaped(name))?;
@@ -497,22 +509,31 @@ impl Fields {
             let digits = nth.filter(|nth| *nth == "0" || !nth.starts_with('0'))?;
             let nth = digits.parse().ok()?;
             parent = *self.exact.get(&Step { parent, name, nth })?;
-            field = self.steps[parent as usize].1;
         }
-        (field != TOP).then_some(field as usize)
+        Some(parent)
     }
 
     /// The one field whose full name is `name` but for their places.
     fn without_places(&self, name: &str) -> Option<usize> {
+        match self.end(name)? {
+            End::One(field) => Some(field as usize),
+            End::None | End::Several => None,
+        }
+    }
+
+    /// Whether several fields' full names are `name` but for their places.
+    pub(super) fn is_several(&self, name: &str) -> bool {
+        matches!(self.end(name), Some(End::Several))
+    }
+
+    /// What ends at `name` without its places.
+    fn end(&self, name: &str) -> Option<End> {
         let mut parent = TOP;
         for written in steps_of(name) {
             let name = self.names.find(&unescaped(placed(written).0))?;
             parent = *self.bare.get(&(parent, name))?;
         }
-        match self.ends.get(parent as usize)? {
-            End::One(field) => Some(*field as usize),
-            End::None | End::Several => None,
-        }
+        self.ends.get(parent as usize).copied()
     }
 
     /// Where an object is, the `nth` of the name `name` in the one at
