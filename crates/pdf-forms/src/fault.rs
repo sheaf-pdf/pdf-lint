@@ -97,8 +97,9 @@ pub enum Fault {
     /// The XFA has a second packet of this name; the first is read.
     #[cfg(feature = "xfa")]
     XfaPacketTwice(&'static str),
-    /// Nothing of an XFA packet was read, for a reason of its own. (One whose stream doesn't decode is
-    /// [`DamagedObject`](Self::DamagedObject) or
+    /// Nothing of an XFA packet was read, for a reason of its own. (One with no
+    /// stream is [`XfaPairSkipped`](Self::XfaPairSkipped), one whose stream
+    /// doesn't decode [`DamagedObject`](Self::DamagedObject) or
     /// [`Undecoded`](Self::Undecoded), and one that stopped before the part
     /// began [`XfaStopped`](Self::XfaStopped).)
     #[cfg(feature = "xfa")]

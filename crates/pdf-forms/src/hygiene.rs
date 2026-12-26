@@ -43,6 +43,7 @@ fn xfa_faults(stream: ObjectId) -> Vec<Fault> {
     ]
     .map(|why| Stop { stream, at: 7, why });
     let mut unread = vec![
+        Unread::NoStream,
         Unread::Undecoded,
         Unread::TooLong,
         Unread::Encoding(Encoding::Utf16),

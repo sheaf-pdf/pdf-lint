@@ -1,12 +1,15 @@
 //! What a form's XFA reads as: its packets by each rules, its data, and each
 //! way it doesn't read.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Str, Unreadable, Value, Why, WithStreams, dict};
+use pdf_objects::{
+    Dict, Object, ObjectId, Resolve, Str, Streams, Unreadable, Value, Why, WithStreams, dict,
+};
 
 use super::{DataKind, Datasets, Encoding, Packet, Packets, Part, Stop, StopWhy, Unread, Xfa};
 use crate::hygiene::{bounded, long, one_line};
@@ -682,6 +685,117 @@ fn absent_empty_unread_and_part_read_are_told_apart() {
     assert_eq!(of(Some("datasets"), &xdp("")), (unread, 0, 1));
     let twice = format!("{}{}", datasets("<a>1</a>"), datasets("<b/><c/>"));
     assert_eq!(of(None, &xdp(&twice)), (WHOLE, 1, 1));
+}
+
+/// A file whose object 1 is the stream of a template and of datasets, whose
+/// object 6 is damaged, and which has no other.
+#[derive(Clone, Copy)]
+struct Broken<'o>(&'o Object);
+
+impl<'o> Resolve<'o> for Broken<'o> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        match id.number {
+            1 => Ok(Some(self.0)),
+            6 => Err(Unreadable::new(id, Why::Damaged, "it doesn't read")),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Streams for Broken<'_> {
+    fn decoded(&self, _: ObjectId, _: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
+        let whole = format!(
+            "<xdp xmlns=\"http://ns.adobe.com/xdp/\"><template xmlns=\"\"/>{}</xdp>",
+            datasets("<a/>")
+        );
+        Ok(whole.into_bytes().into())
+    }
+}
+
+/// A packet that's there and whose stream is damaged, missing or something else
+/// isn't one that's absent, nor is one in an `/XFA` that's such itself.
+#[test]
+fn a_packet_with_no_stream_is_unread() {
+    let stream = Object::stream(dict! {});
+    let of = |xfa: Object, rules| {
+        let catalog = catalog(xfa);
+        let budget = &mut Budget::default();
+        let mut told: Vec<(Place, Fault)> = Vec::new();
+        let read = Xfa::read(Broken(&stream), &catalog, rules, budget, &mut told).unwrap();
+        let kind = FormKind::read(Broken(&stream), &catalog, rules).unwrap();
+        assert_eq!(read.is_some(), kind.has_xfa());
+        let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
+        let parts = read.map(|xfa| (xfa.template().clone(), xfa.datasets().clone()));
+        (parts, told)
+    };
+    let gone = || Part::Unread(Unread::NoStream);
+    let damaged = || Fault::DamagedObject(ObjectId::new(6, 0));
+    let pairs = |pairs: &[(&str, Object)]| -> Object {
+        let each = pairs.iter().map(|(name, item)| [text(name), item.clone()]);
+        each.flatten().collect::<Vec<_>>().into()
+    };
+    let skipped = Fault::XfaPairSkipped;
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        for (item, first) in [
+            (to(6), Some(damaged())),
+            (to(9), None),
+            (Object::from(dict! {}), None),
+        ] {
+            let told =
+                |at| -> Vec<Fault> { first.clone().into_iter().chain([skipped(at)]).collect() };
+            for (xfa, parts, at) in [
+                (
+                    pairs(&[("template", to(1)), ("datasets", item.clone())]),
+                    (WHOLE, gone()),
+                    1,
+                ),
+                (
+                    pairs(&[("template", item.clone()), ("datasets", to(1))]),
+                    (gone(), WHOLE),
+                    0,
+                ),
+                // One of the name that reads is the first that does.
+                (
+                    pairs(&[("datasets", item.clone()), ("datasets", to(1))]),
+                    (Part::Absent, WHOLE),
+                    0,
+                ),
+                // Another's says nothing of either.
+                (
+                    pairs(&[("template", to(1)), ("config", item.clone())]),
+                    (WHOLE, Part::Absent),
+                    1,
+                ),
+            ] {
+                assert_eq!(of(xfa.clone(), rules), (Some(parts), told(at)), "{xfa:?}");
+            }
+        }
+        // A name with nothing after it.
+        let odd = vec![text("template"), to(1), text("datasets")];
+        assert_eq!(
+            of(odd.into(), rules),
+            (Some((WHOLE, gone())), vec![skipped(1)])
+        );
+        // What a packet of another name holds isn't looked for.
+        assert_eq!(
+            of(pairs(&[("xdp", to(1))]), rules),
+            (Some((Part::Absent, Part::Absent)), vec![])
+        );
+        let whole = Object::stream(dict! {});
+        let told = vec![Fault::WrongType { key: "XFA" }];
+        assert_eq!(of(whole, rules), (Some((gone(), gone())), told));
+    }
+    // By ISO's rules one that's no stream and no array is no XFA.
+    let wrong = || vec![Fault::WrongType { key: "XFA" }];
+    for (xfa, told) in [
+        (to(6), vec![damaged()]),
+        (to(9), vec![]),
+        (7.into(), wrong()),
+    ] {
+        let both = Some((gone(), gone()));
+        assert_eq!(of(xfa.clone(), Rules::Pdfium), (both, told.clone()));
+        assert_eq!(of(xfa, Rules::Iso), (None, told));
+    }
 }
 
 /// A stop after the datasets' end cuts nothing of them, and is told.

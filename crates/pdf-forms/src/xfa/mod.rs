@@ -154,7 +154,8 @@ impl<'o> Xfa<'o> {
     ///
     /// The template and the datasets are the first packets named `template`
     /// and `datasets`, or are both in the one stream that holds the whole; a
-    /// second of either is told ([`Fault::XfaPacketTwice`]). A packet's root
+    /// second of either is told ([`Fault::XfaPacketTwice`]), and one of
+    /// another name isn't looked in, whatever it holds. A packet's root
     /// is the part itself, or an `xdp` one of whose children is: a `template`
     /// in a namespace of XFA's templates whatever its version, or in none, and
     /// `datasets` in one of XFA's data. Another root is told
@@ -208,15 +209,16 @@ impl<'o> Xfa<'o> {
         };
         phase!(DEBUG, "xfa", packets = packets.len());
         let mut parts = Parts::default();
-        let (template, datasets) = if packets.whole {
-            // One stream, or none where that has no number.
-            match packets.iter().next().map(Packet::stream) {
-                Some(stream) => {
-                    let end = parts.read(&objects, stream, None, caps, budget, sink)?;
-                    (end.of_template(&parts), end.of_datasets(&parts))
-                }
-                None => (Part::Absent, Part::Absent),
-            }
+        // What there is of a name with no stream, and what there isn't.
+        let none = |name| match packets.lacks(name) {
+            true => Part::Unread(Unread::NoStream),
+            false => Part::Absent,
+        };
+        // One stream, or none where that has no number.
+        let whole = packets.iter().next().filter(|_| packets.whole);
+        let (template, datasets) = if let Some(packet) = whole {
+            let end = parts.read(&objects, packet.stream(), None, caps, budget, sink)?;
+            (end.of_template(&parts), end.of_datasets(&parts))
         } else {
             let mut read = |name: &'static str, sink: &mut S| {
                 let mut named = packets.named(name).map(Packet::stream);
@@ -234,8 +236,8 @@ impl<'o> Xfa<'o> {
             let template = read(TEMPLATE, sink)?;
             let datasets = read(DATASETS, sink)?;
             (
-                template.map_or(Part::Absent, |end| end.of_template(&parts)),
-                datasets.map_or(Part::Absent, |end| end.of_datasets(&parts)),
+                template.map_or_else(|| none(TEMPLATE), |end| end.of_template(&parts)),
+                datasets.map_or_else(|| none(DATASETS), |end| end.of_datasets(&parts)),
             )
         };
         let (fields, outline) = parts.template.finish(budget);
@@ -348,7 +350,9 @@ impl fmt::Debug for Xfa<'_> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Part {
-    /// The XFA has no such packet.
+    /// The XFA has no such packet: none of its name, `template` or `datasets`,
+    /// or, where it's one stream, no such element in it. An array's packet of
+    /// another name isn't looked in, though it hold the whole.
     #[default]
     Absent,
     /// There's a packet, and nothing of the part was read.
@@ -364,6 +368,10 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unread {
+    /// It has no stream: what its name comes with, or `/XFA` itself, is
+    /// missing, damaged or something else, which [`Fault::XfaPairSkipped`],
+    /// or [`Fault::DamagedObject`] or [`Fault::WrongType`], tells.
+    NoStream,
     /// The packet's stream is damaged or through a filter that isn't decoded,
     /// which [`Fault::DamagedObject`] or [`Fault::Undecoded`] tells.
     Undecoded,
@@ -381,6 +389,7 @@ pub enum Unread {
 impl fmt::Display for Unread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoStream => f.write_str("it has no stream"),
             Self::Undecoded => f.write_str("its stream doesn't decode"),
             Self::TooLong => f.write_str("it's longer than is read"),
             Self::Encoding(encoding) => write!(f, "it's in {encoding}, and only UTF-8 is read"),
@@ -472,6 +481,7 @@ impl fmt::Display for StopWhy {
 
 /// The namespace of the `xdp` element that holds every packet.
 const XDP: &[u8] = b"http://ns.adobe.com/xdp/";
+
 /// The parts a read gathers.
 #[derive(Default)]
 struct Parts {

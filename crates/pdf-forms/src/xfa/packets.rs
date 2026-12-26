@@ -8,7 +8,7 @@ use pdf_objects::limits::{self, Budget, Refused};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Streams, Value, Why};
 
-use super::SHOWN;
+use super::{DATASETS, SHOWN, TEMPLATE};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::read::{Reader, locked_string};
@@ -23,6 +23,19 @@ pub struct Packets<'o> {
     list: Vec<Packet<'o>>,
     /// Whether they're the one stream that holds the whole.
     pub(super) whole: bool,
+    /// What there is and holds no stream.
+    lacking: Lacking,
+}
+
+/// What `/XFA` has and gives no stream for, so that it isn't taken for what
+/// `/XFA` hasn't.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Lacking {
+    /// All of it: it's neither an array nor a stream that can be asked for.
+    whole: bool,
+    /// A packet named as the template is, and one named as the datasets are.
+    template: bool,
+    datasets: bool,
 }
 
 /// One packet of a form's `/XFA`: its name and the stream that holds it.
@@ -53,7 +66,10 @@ impl<'o> Packets<'o> {
     /// ([`Fault::XfaPairSkipped`]), as is a last item without its pair, and a
     /// stream with no number of its own (written in place, as an object model
     /// may hold one), whose data nothing can be asked for. An `/XFA` of
-    /// another type is told ([`Fault::WrongType`]).
+    /// another type is told ([`Fault::WrongType`]). What's passed over is in
+    /// no list here, but [`Xfa::read`](super::Xfa::read) doesn't take a
+    /// template or datasets among it for ones that aren't there
+    /// ([`Unread::NoStream`](super::Unread::NoStream)).
     ///
     /// Each pair is a unit of work, and each packet found memory.
     ///
@@ -85,13 +101,16 @@ impl<'o> Packets<'o> {
         let nothing = (rules != Rules::Iso).then(|| Packets {
             list: Vec::new(),
             whole: false,
+            lacking: Lacking {
+                whole: true,
+                ..Lacking::default()
+            },
         });
         let Some((xfa, within)) = reader.entry(form, id, "XFA")? else {
             return Ok(nothing);
         };
         if let Some(items) = xfa.as_array() {
-            let list = pairs(&mut reader, items, within)?;
-            return Ok(Some(Packets { list, whole: false }));
+            return pairs(&mut reader, items, within).map(Some);
         }
         if xfa.as_stream().is_some() {
             // Written in place, it has no number to ask its data by.
@@ -103,6 +122,10 @@ impl<'o> Packets<'o> {
             return Ok(Some(Packets {
                 list: packet.into_iter().collect(),
                 whole: true,
+                lacking: Lacking {
+                    whole: stream.is_none(),
+                    ..Lacking::default()
+                },
             }));
         }
         // A reference PDFium doesn't follow was told as it was met.
@@ -140,6 +163,17 @@ impl<'o> Packets<'o> {
     pub(super) fn named(&self, name: &str) -> impl Iterator<Item = &Packet<'o>> {
         (self.list.iter()).filter(move |packet| packet.name == Some(name.as_bytes()))
     }
+
+    /// Whether there's a packet of the name `name`, or an `/XFA` that may have
+    /// one, with no stream to read it from.
+    pub(super) fn lacks(&self, name: &str) -> bool {
+        self.lacking.whole
+            || match name {
+                TEMPLATE => self.lacking.template,
+                DATASETS => self.lacking.datasets,
+                _ => false,
+            }
+    }
 }
 
 impl fmt::Debug for Packets<'_> {
@@ -157,56 +191,64 @@ fn pairs<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     items: &'o [Object],
     within: Option<ObjectId>,
-) -> Result<Vec<Packet<'o>>, Error> {
+) -> Result<Packets<'o>, Error> {
     let mut list = Vec::new();
+    let mut lacking = Lacking::default();
     for (index, pair) in items.chunks(2).enumerate() {
         reader.budget.charge_work(1)?;
-        let packet = match pair {
-            [name, stream] => packet(reader, name, stream, within)?,
+        let name = name(reader, &pair[0], within)?;
+        let stream = match pair.get(1) {
+            Some(item) if name.is_some() => stream(reader, item, within)?,
             _ => None,
         };
-        match packet {
-            Some(packet) => {
-                reader.budget.charge_memory(size_of::<Packet<'_>>())?;
-                list.push(packet);
-            }
-            None => reader.say(within, pair[0].at(), Fault::XfaPairSkipped(index)),
+        if let Some(stream) = stream {
+            reader.budget.charge_memory(size_of::<Packet<'_>>())?;
+            list.push(Packet { name, stream });
+            continue;
         }
+        lacking.template |= name == Some(TEMPLATE.as_bytes());
+        lacking.datasets |= name == Some(DATASETS.as_bytes());
+        reader.say(within, pair[0].at(), Fault::XfaPairSkipped(index));
     }
-    Ok(list)
+    Ok(Packets {
+        list,
+        whole: false,
+        lacking,
+    })
 }
 
-/// The packet of one pair, as the reader's rules reach its name and its
-/// stream; none where either isn't one.
-fn packet<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+/// The name `item`, the first of a pair, is, as the reader's rules reach it;
+/// none where it isn't one.
+fn name<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
-    name: &'o Object,
-    stream: &'o Object,
+    item: &'o Object,
     within: Option<ObjectId>,
-) -> Result<Option<Packet<'o>>, Error> {
-    let iso = reader.rules == Rules::Iso;
-    let name = match iso {
-        true => reader.reached(name, within)?,
-        false => Some((name, within)),
+) -> Result<Option<&'o [u8]>, Error> {
+    let name = match reader.rules {
+        Rules::Iso => reader.reached(item, within)?,
+        _ => Some((item, within)),
     };
-    let name = match name.map(|(name, holder)| (name.value(), holder)) {
-        Some((Value::String(Str::Bytes(bytes), _), _)) => bytes.as_slice(),
-        Some((Value::String(Str::Encrypted(_), _), holder)) => {
-            return Err(locked_string(holder, "XFA"));
-        }
-        _ => return Ok(None),
+    match name.map(|(name, holder)| (name.value(), holder)) {
+        Some((Value::String(Str::Bytes(bytes), _), _)) => Ok(Some(bytes)),
+        Some((Value::String(Str::Encrypted(_), _), holder)) => Err(locked_string(holder, "XFA")),
+        _ => Ok(None),
+    }
+}
+
+/// The number of the stream `item`, the second of a pair, names, as the
+/// reader's rules reach it; none where it isn't one.
+fn stream<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &mut Reader<'_, R, S>,
+    item: &'o Object,
+    within: Option<ObjectId>,
+) -> Result<Option<ObjectId>, Error> {
+    let found = match reader.rules {
+        Rules::Iso => reader.reached(item, within)?,
+        _ => reader.direct(item, within)?,
     };
-    let found = match iso {
-        true => reader.reached(stream, within)?,
-        false => reader.direct(stream, within)?,
-    };
-    let owner = found
-        .filter(|(object, _)| stream.as_reference().is_some() && object.as_stream().is_some())
-        .and_then(|(_, owner)| owner);
-    Ok(owner.map(|stream| Packet {
-        name: Some(name),
-        stream,
-    }))
+    Ok(found
+        .filter(|(object, _)| item.as_reference().is_some() && object.as_stream().is_some())
+        .and_then(|(_, owner)| owner))
 }
 
 impl<'o> Packet<'o> {
