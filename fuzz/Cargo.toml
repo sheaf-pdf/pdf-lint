@@ -157,7 +157,8 @@
 # annotations, reply threads, appearance synthesis, and page flattening plans;
 # `forms` calls `pdf_forms::fuzz::check` and `pdf_forms::fuzz::over`, walking
 # `/AcroForm` field trees, button group transitions, widget appearances, and
-# the packets and data of a form's XFA;
+# the packets, fields and data of a form's XFA, its values compared with the
+# form's own;
 # `raster` calls `pdf_raster::fuzz::check` and `pdf_raster::fuzz::over`,
 # rasterizing multi-object scenes (forms, images, patterns, shadings, soft
 # masks, Type 3 fonts, annotations) across viewports and pixel formats;

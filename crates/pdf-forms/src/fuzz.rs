@@ -128,8 +128,12 @@
 //!     some exactly where `FormKind::has_xfa` says so, each one's data, the
 //!     template's fields, and what the datasets hold, alike under `&mut ()`
 //!     and a `Vec` sink, within the budget or refused for it; each field
-//!     found by its full name; the data a tree, each node found by its path; no fault's
-//!     message past a line.
+//!     found by its full name, with a value of the data's or a reason for
+//!     none that how the packets were read bears out; the data a tree, each
+//!     node found by its path; each field of the AcroForm's compared with the
+//!     XFA's, `Same` or `Differs` said only of one found by its places with a
+//!     value that's certain, and none only of a template read whole or not
+//!     there; no fault's message past a line.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 

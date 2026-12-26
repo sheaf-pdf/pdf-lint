@@ -763,6 +763,31 @@ fn the_fuzz_seed_is_compared() {
     );
 }
 
+/// So do those of what isn't known.
+#[test]
+fn the_fuzz_seeds_of_whats_not_known_are_compared() {
+    let of = |seed| {
+        seeded(seed, |xfa, form| -> Vec<_> {
+            (0..form.fields().len())
+                .map(|index| xfa.compare(form, index, &mut Budget::default()).unwrap())
+                .collect()
+        })
+    };
+    assert_eq!(
+        of(8),
+        [
+            Untold::RichText,
+            Untold::NoValue(NoValue::AttributeUnread),
+            Untold::Kind,
+            Untold::Kind,
+            Untold::OtherInstance,
+            Untold::NoValue(NoValue::Stopped),
+        ]
+        .map(|why| Some(untold(why)))
+    );
+    assert_eq!(of(9), [Some(untold(Untold::NoTemplate))]);
+}
+
 #[test]
 fn each_reason_is_one_line() {
     for why in [

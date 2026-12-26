@@ -18,7 +18,7 @@ use crate::{Error, Fault, FormKind, XFA_BINDINGS, XFA_DEPTH};
 
 const DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
 
-/// The number of the file's streams, their data, and its other objects.
+/// The numbers of the file's two streams.
 pub(super) const A: ObjectId = ObjectId::new(1, 0);
 pub(super) const B: ObjectId = ObjectId::new(2, 0);
 
@@ -51,7 +51,7 @@ fn packets(xfa: &Object, more: &[(u32, Object)], rules: Rules) -> Listed {
     assert_eq!(read.is_some(), kind.has_xfa());
     let list = read.map(|packets| {
         assert_eq!(packets.len(), packets.iter().len());
-        assert_eq!(packets.is_empty(), packets.is_empty());
+        assert_eq!(packets.is_empty(), packets.iter().next().is_none());
         let one = |packet: &Packet<'_>| {
             let name = packet.name();
             let name = name.map(|name| String::from_utf8_lossy(name).into_owned());
@@ -924,9 +924,8 @@ fn bytes_that_arent_utf8_stop_the_read() {
         ),
         (b"<a>1</a><b\xe9>2</b><c>3</c>", &[("a", "1")]),
     ] {
-        let (head, tail) = (datasets("|"), b"|".to_vec());
-        let (head, rest) = head.split_once('|').unwrap();
-        assert_eq!(tail, b"|");
+        let whole = datasets("|");
+        let (head, rest) = whole.split_once('|').unwrap();
         let packet = [b"\xef\xbb\xbf", head.as_bytes(), inside, rest.as_bytes()].concat();
         let at = packet.iter().rposition(|&b| b >= 0x80).unwrap();
         let (part, data, told) = read(&packet);

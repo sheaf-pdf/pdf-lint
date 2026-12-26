@@ -17,8 +17,9 @@ use crate::{Error, Fault, Form, FormKind};
 /// step; a DOCTYPE's entities, an attribute and an end tag that don't read; a
 /// template's objects, with names and without, and a name that ends as a place
 /// does; a template whose fields bind each way; an AcroForm with the XFA's
-/// fields, to be compared; and a packet in UTF-16 and one that says it's in
-/// another encoding.
+/// fields, to be compared; a packet in UTF-16 and one that says it's in another
+/// encoding; rich text, a list, an attribute that doesn't read and a template
+/// that stops, compared too; and a template with no stream.
 #[cfg(test)]
 pub(crate) const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /Fields [] /XFA [(preamble) 1 0 R (template) 2 0 R (datasets) 3 0 R (postamble) 4 0 R] >> >>\xff<< >>\nstream\n<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">\xff<< >>\nstream\n<template xmlns=\"http://www.xfa.org/schema/xfa-template/2.8/\"><subform name=\"form1\"><field name=\"a\"/></subform></template>\xff<< >>\nstream\n<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><xfa:data><form1><a>1</a><a>2 &amp; &#65;</a><b xsi:nil=\"true\"/><c.d xfa:contentType=\"text/html\"><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>x<br/>y</p></body></c.d><v xfa:dataNode=\"dataValue\">m<w>n</w></v><g xfa:dataNode=\"dataGroup\"/><e><![CDATA[<z>]]></e></form1></xfa:data></xfa:datasets>\xff<< >>\nstream\n</xdp:xdp>",
@@ -29,6 +30,8 @@ pub(crate) const SEEDS: &[&[u8]] = &[
     b"<< /AcroForm << /XFA 1 0 R >> >>\xff<< >>\nstream\n<xdp xmlns=\"http://ns.adobe.com/xdp/\"><template xmlns=\"\"><subform name=\"f\"><pageSet><pageArea><field name=\"a\"/></pageArea></pageSet><field name=\"a\"/><subform name=\"s\"><field name=\"b\"/><occur max=\"-1\"/></subform><subform name=\"s\"><field name=\"b\"><bind match=\"none\"/></field></subform><subform name=\"t\"><bind match=\"dataRef\" ref=\"$record.s[*]\"/><occur min=\"0\" max=\"2\"/><field name=\"b\"/></subform><subform><occur max=\"0\"/><field name=\"a\"/></subform><field name=\"l\"><ui><choiceList open=\"multiSelect\"/></ui></field><field name=\"g\"><bind match=\"global\"/></field><field><bind match=\"dataRef\" ref=\"$.s[1].b\"/></field><field><bind match=\"dataRef\" ref=\"$data.h.(b)\"/></field></subform></template><datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"><data><f><a>1</a><s><b>2</b></s><s><b>3</b></s><s><b>4</b></s><l><value>5</value><value>6</value></l><a>7</a></f><h><g>8</g></h></data></datasets></xdp>",
     b"<< /AcroForm << /Fields [<< /T (f[0].a[0]) /FT /Tx /V (1) >> << /T (f[0].a[1]) /FT /Tx /V (x) >> << /T (f[0].n[0]) /FT /Tx /V (1.50) >> << /T (f[0].c[0]) /FT /Btn /V /1 >> << /T (f[0].c[1]) /FT /Btn /V /Off /Opt [(0)] >> << /T (f[0].g[0]) /FT /Btn /Ff 32768 /V /2 >> << /T (f[0].r[1].a[0]) /FT /Tx >> << /T (f[0].s[0]) /FT /Sig >>] /XFA 1 0 R >> >>\xff<< >>\nstream\n<xdp xmlns=\"http://ns.adobe.com/xdp/\"><template xmlns=\"\"><subform name=\"f\"><field name=\"a\"/><field name=\"a\"/><field name=\"n\"><format><picture>num{9.99}</picture></format></field><field name=\"c\"><items><integer>1</integer><integer>0</integer></items></field><field name=\"c\"><items><text>1</text></items></field><exclGroup name=\"g\"><field><items><text>1</text></items></field><field><items><text>2</text></items></field></exclGroup><subform name=\"r\"><occur max=\"-1\"/><field name=\"a\"/></subform><field name=\"s\"/></subform></template><datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"><data><f><a>1</a><a>2</a><n>1.5</n><c>0</c><c/><g>1</g><r><a/></r><s/></f></data></datasets></xdp>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<\0d\0/\0>\0",
+    b"<< /AcroForm << /Fields [<< /T (f[0].a[0]) /FT /Tx /V (1\\r2) >> << /T (f[0].b[0]) /FT /Tx /V (x) >> << /T (f[0].c[0]) /FT /Tx /V 9 0 R >> << /T (f[0].l[0]) /FT /Ch >> << /T (f.d) /FT /Tx >> << /T (f[0].z[0]) /FT /Tx >>] /XFA 1 0 R >> >>\xff<< >>\nstream\n<xdp xmlns=\"http://ns.adobe.com/xdp/\"><datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"><data><f><a><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>1</p><p>2</p></body></a><l><v>1</v><v>2</v></l><b>y</b><c/></f></data></datasets><template xmlns=\"\"><subform name=\"f\"><field name=\"a\"/><field name=\"l\"><ui><choiceList open=\"multiSelect\"/></ui></field><field name=\"c\"/><field name=\"b\"><bind match=\"&no;\"/></field><field name=\"d\"/><field name=\"d\"><format use=#p/></field>",
+    b"<< /AcroForm << /Fields [<< /T (f[0].a[0]) /FT /Tx >>] /XFA [(template) 9 0 R (datasets) 1 0 R] >> >>\xff<< >>\nstream\n<datasets xmlns=\"http://www.xfa.org/schema/xfa-data/1.0/\"/>",
     b"<< /AcroForm << /XFA [(datasets) 1 0 R] >> >>\xff<< >>\nstream\n<?xml version=\"1.0\" encoding=\"windows-1252\"?><datasets/>",
 ];
 
@@ -54,9 +57,11 @@ pub(crate) fn check(data: &[u8]) {
 /// Room for a small packet, and little enough for one to run out of.
 pub(crate) const BOUNDS: Bounds = Bounds::DEFAULT.with_work(1 << 10).with_memory(1 << 15);
 
-/// Reads the XFA of `catalog`'s form, held to `caps`: its packets some exactly where the
-/// form's kind has XFA, its fields each found by a full name and with a value or a
-/// reason for none, and its data a tree whose paths find their nodes; each alike under `&mut ()` and a `Vec` sink, or refused.
+/// Reads the XFA of `catalog`'s form, held to `caps`: its packets some exactly
+/// where the form's kind has XFA, its fields each found by a full name and with
+/// a value or a reason for none, and its data a tree whose paths find their
+/// nodes; each alike under `&mut ()` and a `Vec` sink, or refused. Then
+/// compares the form's fields with it.
 pub(crate) fn read<'o, O: Resolve<'o> + Streams + Copy>(
     objects: O,
     catalog: &'o Dict,

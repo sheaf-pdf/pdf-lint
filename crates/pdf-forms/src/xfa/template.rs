@@ -408,9 +408,9 @@ impl Outlined {
     }
 
     /// How often it may occur, and none where that isn't known: a prototype, an
-    /// attribute that doesn't read, or what the read stopped before, may say. A page, and a set of them, occurs
-    /// as often as the form's length has it, and what isn't a subform, or a set
-    /// of them, once.
+    /// attribute that doesn't read, or what the read stopped before, may say. A
+    /// page, and a set of them, occurs as often as the form's length has it, and
+    /// what isn't a subform, or a set of them, once.
     pub(super) fn occurs(&self) -> Option<Occur> {
         let unsaid = match self.object {
             Object::PageSet | Object::PageArea => Occur::ANY,
