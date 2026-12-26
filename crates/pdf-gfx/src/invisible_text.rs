@@ -9,9 +9,10 @@
 //!   [`PlacedWord`]s or [`PlacedLine`]s using [`GlyphlessFont`] in text
 //!   rendering mode `3 Tr` ([`TextMode::Invisible`]), computing upright `Tm`
 //!   text matrices across all four page [`Rotation`](crate::Rotation)s and
-//!   non-zero `/MediaBox` / `/CropBox` origins via [`PageGeom`], fitting each
-//!   word's width with `Tz` (repeated inside every `BT` for Poppler
-//!   compatibility), and emitting separately scaled inter-word spaces. When an
+//!   non-zero `/MediaBox` / `/CropBox` origins via [`PageGeom`], for words
+//!   upright on the page as shown or turned on it
+//!   ([`InvisibleTextOpts::turn`]), fitting each word's width with `Tz`
+//!   (repeated inside every `BT` for Poppler compatibility), and emitting separately scaled inter-word spaces. When an
 //!   optional [`MarkedLayer`] tag is requested, `q ... Q` is placed *inside*
 //!   `BMC`/`BDC`...`EMC` so the marked range can later be removed surgically
 //!   with [`pdf_content_streams::splice`].
@@ -236,6 +237,21 @@ pub struct InvisibleTextOpts {
     /// Coordinate space of input [`PlacedWord::rect`] boxes
     /// ([`CoordSpace::Page`] by default).
     pub space: CoordSpace,
+    /// Clockwise turn that would make the words upright on the page as shown,
+    /// after its `/Rotate` ([`Rotation::R0`], words already upright, by
+    /// default).
+    ///
+    /// A page scanned sideways has lines that run up or down it: where they
+    /// read upwards the turn is [`Rotation::R90`], downwards
+    /// [`Rotation::R270`]. Boxes stay where they are on the page, in
+    /// [`Self::space`]; the turn says only which way the text in them runs.
+    ///
+    /// Each word is found and selected in its place at any turn. The order a
+    /// viewer copies them in is its own: PDFium takes the words of an
+    /// upside-down line ([`Rotation::R180`]) backwards, and Poppler the lines
+    /// of text that reads upwards last to first, as both do visible text. A
+    /// page that is upside down as a whole is better given a `/Rotate`.
+    pub turn: Rotation,
     /// Ordering policy for input word text ([`TextOrder::Logical`] by default).
     pub text_order: TextOrder,
     /// Optional marked-content wrapper around the emitted layer (`None` by
@@ -266,13 +282,14 @@ impl Default for InvisibleTextOpts {
 }
 
 impl InvisibleTextOpts {
-    /// Default options: [`CoordSpace::Page`], unmarked, `min_font_size = 1.0`,
-    /// `min_word_width = 0.5`, `Tz` clamped to `1.0..=1000.0`, automatic
-    /// [`GlyphlessFont`].
+    /// Default options: [`CoordSpace::Page`], upright words, unmarked,
+    /// `min_font_size = 1.0`, `min_word_width = 0.5`, `Tz` clamped to
+    /// `1.0..=1000.0`, automatic [`GlyphlessFont`].
     #[must_use]
     pub const fn new() -> InvisibleTextOpts {
         InvisibleTextOpts {
             space: CoordSpace::Page,
+            turn: Rotation::R0,
             text_order: TextOrder::Logical,
             marked: None,
             min_font_size: 1.0,
@@ -287,6 +304,14 @@ impl InvisibleTextOpts {
     #[must_use]
     pub const fn with_space(mut self, space: CoordSpace) -> Self {
         self.space = space;
+        self
+    }
+
+    /// Sets the clockwise turn that would make the words upright on the page
+    /// as shown ([`Self::turn`]).
+    #[must_use]
+    pub const fn with_turn(mut self, turn: Rotation) -> Self {
+        self.turn = turn;
         self
     }
 
@@ -375,8 +400,28 @@ impl fmt::Debug for InvisibleTextLayer {
     }
 }
 
+/// The frame the words of a layer read upright in, and the matrix that takes
+/// their boxes, in `opts.space`, into its ViewSpace.
+///
+/// Words turned by `opts.turn` on a page at some `/Rotate` run as upright
+/// words do on the same page at the two turns' sum, so that page's geometry
+/// places them.
+fn text_frame(geom: &PageGeom, opts: &InvisibleTextOpts) -> (PageGeom, Matrix) {
+    let frame = PageGeom {
+        rotation: geom.rotation.plus(opts.turn),
+        ..*geom
+    };
+    let into_frame = match opts.space {
+        CoordSpace::Page => frame.to_view(),
+        CoordSpace::View if opts.turn == Rotation::R0 => Matrix::IDENTITY,
+        CoordSpace::View => geom.from_view().then(frame.to_view()),
+    };
+    (frame, into_frame)
+}
+
 /// Groups a flat slice of [`PlacedWord`]s into top-to-bottom, left-to-right
-/// [`PlacedLine`]s in the page's visible reading frame (`geom`).
+/// [`PlacedLine`]s as they read on the visible page (`geom`), their boxes in
+/// `opts.space` and their text turned by `opts.turn`.
 ///
 /// Words with empty text or non-finite rectangles are omitted. Output is
 /// deterministic across runs and platforms.
@@ -384,7 +429,7 @@ impl fmt::Debug for InvisibleTextLayer {
 pub fn group_words_into_lines(
     words: &[PlacedWord],
     geom: &PageGeom,
-    space: CoordSpace,
+    opts: &InvisibleTextOpts,
 ) -> Vec<PlacedLine> {
     struct ViewWord<'a> {
         word: &'a PlacedWord,
@@ -393,7 +438,7 @@ pub fn group_words_into_lines(
         index: usize,
     }
 
-    let to_view = geom.to_view();
+    let (_, into_frame) = text_frame(geom, opts);
     let mut items: Vec<ViewWord<'_>> = words
         .iter()
         .enumerate()
@@ -402,10 +447,7 @@ pub fn group_words_into_lines(
                 return None;
             }
             let norm = Rect::new(word.rect.x0, word.rect.y0, word.rect.x1, word.rect.y1);
-            let view = match space {
-                CoordSpace::Page => to_view.apply_rect(norm),
-                CoordSpace::View => norm,
-            };
+            let view = into_frame.apply_rect(norm);
             if !view.is_finite() {
                 return None;
             }
@@ -505,7 +547,7 @@ pub fn write_invisible_text(
     geom: &PageGeom,
     opts: &InvisibleTextOpts,
 ) -> (usize, usize) {
-    let lines = group_words_into_lines(words, geom, opts.space);
+    let lines = group_words_into_lines(words, geom, opts);
     write_invisible_text_lines(writer, &lines, geom, opts)
 }
 
@@ -520,16 +562,17 @@ pub fn write_invisible_text_lines(
     geom: &PageGeom,
     opts: &InvisibleTextOpts,
 ) -> (usize, usize) {
-    let to_view = geom.to_view();
-    let from_view = geom.from_view();
+    let (frame, into_frame) = text_frame(geom, opts);
+    let from_view = frame.from_view();
     let min_fs = sanitize_positive(opts.min_font_size, 1.0);
     let min_w = sanitize_positive(opts.min_word_width, 0.5);
     let min_tz = sanitize_positive(opts.min_horizontal_scale, 1.0);
     let max_tz = sanitize_positive(opts.max_horizontal_scale, 1000.0).max(min_tz);
 
     // Filter to valid non-empty words per line and normalize rectangles into
-    // ViewSpace so all 4 page rotations and non-zero MediaBox/CropBox origins
-    // share one exact placement path.
+    // the ViewSpace the text is upright in, so all 4 page rotations, all 4
+    // turns of the text and non-zero MediaBox/CropBox origins share one exact
+    // placement path.
     let mut prepared: Vec<Vec<(Cow<'_, str>, Rect)>> = lines
         .iter()
         .filter_map(|line| {
@@ -541,10 +584,7 @@ pub fn write_invisible_text_lines(
                         return None;
                     }
                     let norm = Rect::new(w.rect.x0, w.rect.y0, w.rect.x1, w.rect.y1);
-                    let vr = match opts.space {
-                        CoordSpace::Page => to_view.apply_rect(norm),
-                        CoordSpace::View => norm,
-                    };
+                    let vr = into_frame.apply_rect(norm);
                     if !vr.is_finite() {
                         return None;
                     }
@@ -580,7 +620,7 @@ pub fn write_invisible_text_lines(
         )
     });
     let font_res = font.res();
-    let (a, b, c, d) = upright_text_basis(geom.rotation);
+    let (a, b, c, d) = upright_text_basis(frame.rotation);
 
     // Emit optional marked-content wrapper OUTSIDE `q ... Q` so the marked
     // block is self-contained and removable via `pdf_content_streams::splice`.
@@ -662,7 +702,7 @@ pub fn emit_invisible_text(
     opts: &InvisibleTextOpts,
     reserved: &Reserved,
 ) -> InvisibleTextLayer {
-    let lines = group_words_into_lines(words, geom, opts.space);
+    let lines = group_words_into_lines(words, geom, opts);
     emit_invisible_text_lines(&lines, geom, opts, reserved)
 }
 
@@ -2337,6 +2377,110 @@ mod tests {
                 .unwrap();
                 assert_eq!(tp.text(), "Hello World!\nLine2", "rotation={rotation:?}");
             }
+        }
+    }
+
+    /// Words turned on the page, at every turn on every `/Rotate`: written as
+    /// upright words are on the page turned by both, placed in their boxes,
+    /// grouped and ordered as they read, and read back so.
+    #[test]
+    fn turned_words_are_written_as_upright_ones_on_the_page_turned_by_both() {
+        const TURNS: [Rotation; 4] = [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270];
+        let media = Rect::new(20.0, 30.0, 632.0, 822.0);
+        let crop = Rect::new(50.0, 70.0, 600.0, 800.0);
+        // Boxes in the frame the text is upright in; given out of order.
+        let upright = [
+            PlacedWord::new("row", Rect::new(130.0, 140.0, 160.0, 156.0)),
+            PlacedWord::new("line", Rect::new(122.0, 100.0, 160.0, 118.0)),
+            PlacedWord::new("Second", Rect::new(50.0, 140.0, 115.0, 156.0)),
+            PlacedWord::new("First", Rect::new(50.0, 100.0, 110.0, 118.0)),
+        ];
+        for rotate in TURNS {
+            for turn in TURNS {
+                let at = format!("rotate={rotate:?} turn={turn:?}");
+                let geom = PageGeom::new(media, Some(crop), rotate);
+                let frame = PageGeom::new(media, Some(crop), rotate.plus(turn));
+                let expected = emit_invisible_text(
+                    &upright,
+                    &frame,
+                    &InvisibleTextOpts::new().with_space(CoordSpace::View),
+                    &Reserved::default(),
+                );
+
+                for space in [CoordSpace::Page, CoordSpace::View] {
+                    // Where each word lies on the page, in the caller's space.
+                    let placed = upright.clone().map(|w| {
+                        let on_page = frame.from_view().apply_rect(w.rect);
+                        let rect = match space {
+                            CoordSpace::Page => on_page,
+                            CoordSpace::View => geom.to_view().apply_rect(on_page),
+                        };
+                        PlacedWord::new(w.text, rect)
+                    });
+                    let opts = InvisibleTextOpts::new().with_space(space).with_turn(turn);
+                    let layer = emit_invisible_text(&placed, &geom, &opts, &Reserved::default());
+                    assert_eq!((layer.placed_words, layer.placed_lines), (4, 2), "{at}");
+                    assert_eq!(
+                        String::from_utf8_lossy(&layer.content),
+                        String::from_utf8_lossy(&expected.content),
+                        "{at} {space:?}"
+                    );
+
+                    // Lines the caller groups go the same way.
+                    let [row, line, second, first] = placed;
+                    let lines = [
+                        PlacedLine::new(vec![first, line]),
+                        PlacedLine::new(vec![second, row]),
+                    ];
+                    let by_lines =
+                        emit_invisible_text_lines(&lines, &geom, &opts, &Reserved::default());
+                    assert_eq!(by_lines, layer, "{at} {space:?}");
+
+                    #[cfg(feature = "text-layout")]
+                    {
+                        let (objs, streams, resources) = materialize(&layer.needs);
+                        let page = crate::TextPage::extract(
+                            make_streams(&objs, &streams),
+                            &Concat::new(&[&layer.content]),
+                            Some(&resources),
+                            &Fonts::default(),
+                            crate::TextPageOpts::default(),
+                            &mut Budget::default(),
+                        )
+                        .unwrap();
+                        assert_eq!(page.text(), "First line\nSecond row", "{at} {space:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Right-to-left words turned on the page are ordered along the way they
+    /// run, not across the page as shown.
+    #[cfg(feature = "text-layout")]
+    #[test]
+    fn turned_right_to_left_words_keep_their_reading_order() {
+        let geom = PageGeom::new(Rect::LETTER, None, Rotation::R0);
+        for turn in [Rotation::R90, Rotation::R180, Rotation::R270] {
+            let frame = PageGeom::new(Rect::LETTER, None, turn);
+            let on_page = |r: Rect| frame.from_view().apply_rect(r);
+            let words = [
+                PlacedWord::new("שלום", on_page(Rect::new(200.0, 100.0, 260.0, 118.0))),
+                PlacedWord::new("עולם", on_page(Rect::new(120.0, 100.0, 185.0, 118.0))),
+            ];
+            let opts = InvisibleTextOpts::new().with_turn(turn);
+            let layer = emit_invisible_text(&words, &geom, &opts, &Reserved::default());
+            let (objs, streams, resources) = materialize(&layer.needs);
+            let page = crate::TextPage::extract(
+                make_streams(&objs, &streams),
+                &Concat::new(&[&layer.content]),
+                Some(&resources),
+                &Fonts::default(),
+                crate::TextPageOpts::default(),
+                &mut Budget::default(),
+            )
+            .unwrap();
+            assert_eq!(page.text(), "שלום עולם", "{turn:?}");
         }
     }
 
