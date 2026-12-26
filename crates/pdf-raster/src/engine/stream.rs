@@ -195,7 +195,7 @@ impl StreamState {
             }
 
             Kind::MarkedBegin(mark) => {
-                let hidden = is_mark_hidden_by_oc(objects, mark, ctx.oc_state)?;
+                let hidden = is_mark_hidden_by_oc(objects, mark, ctx.oc_state, &mut state.budget)?;
                 self.oc_hidden_marks.push(hidden);
                 if hidden {
                     self.oc_suppress_count += 1;
@@ -216,7 +216,7 @@ impl StreamState {
                 check_cancelled(ctx.opts)?;
                 let hidden = if let (Some(oc), Some(oid)) = (ctx.oc_state, form_use.oc) {
                     let oc_obj = Object::from(oid);
-                    !oc.is_visible(objects, &oc_obj)?
+                    !oc.is_visible(objects, &oc_obj, &mut state.budget)?
                 } else {
                     false
                 };

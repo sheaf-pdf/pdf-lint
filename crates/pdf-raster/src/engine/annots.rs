@@ -86,7 +86,7 @@ where
             continue;
         }
         if let (Some(oc), Some(oc_entry)) = (ctx.oc_state, annot.dict().get(b"OC"))
-            && !oc.is_visible(objects, oc_entry)?
+            && !oc.is_visible(objects, oc_entry, &mut state.budget)?
         {
             continue;
         }

@@ -275,12 +275,14 @@ pub fn outlines<S: ByteSource, K: Sink<Fault> + ?Sized>(
 }
 
 /// Reads the document's `/PageLabels` numbering table from `reading`'s catalog,
-/// its number tree's walk spending `budget`'s work.
+/// its number tree's walk spending `budget`'s work, and its ranges the memory.
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Unreadable`]
-/// on locked/unreadable objects.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
+/// the catalog doesn't read for the reader's own reason, or
+/// [`Error::Semantics`] (pdf-semantics' [`Labels`](pdf_semantics::Error::Labels))
+/// past `budget`, or for an object of the tree that doesn't read for such a reason.
 pub fn page_labels<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
@@ -292,12 +294,14 @@ pub fn page_labels<S: ByteSource, K: Sink<Fault> + ?Sized>(
 }
 
 /// Reads all attachments from `reading`'s catalog `/Names /EmbeddedFiles` name
-/// tree, its walk spending `budget`'s work.
+/// tree, its walk spending `budget`'s work, and its files the memory.
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Unreadable`]
-/// on locked/unreadable objects.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
+/// the catalog doesn't read for the reader's own reason, or
+/// [`Error::Semantics`] (pdf-semantics' [`Files`](pdf_semantics::Error::Files))
+/// past `budget`, or for an object of the tree that doesn't read for such a reason.
 pub fn embedded_files<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
@@ -330,34 +334,44 @@ pub fn document_scripts<'r, S: ByteSource, K: Sink<Fault> + ?Sized>(
     Ok(script::document(reading, root, rules, budget, sink)?)
 }
 
-/// Reads catalog-level `/AF` Associated Files from `reading`'s catalog.
+/// Reads catalog-level `/AF` Associated Files from `reading`'s catalog, spending
+/// `budget`.
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Unreadable`]
-/// on locked/unreadable objects.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
+/// the catalog doesn't read for the reader's own reason, or
+/// [`Error::Semantics`] (pdf-semantics' [`Files`](pdf_semantics::Error::Files))
+/// past `budget`, or for an object of a file that doesn't read for such a reason.
 pub fn associated_files<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Vec<FileSpec>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(files::associated_files(reading, root, None, rules, sink)?)
+    Ok(files::associated_files(
+        reading, root, None, rules, budget, sink,
+    )?)
 }
 
-/// Reads `reading`'s catalog `/OCProperties` optional content configuration.
+/// Reads `reading`'s catalog `/OCProperties` optional content configuration,
+/// spending `budget`.
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Unreadable`]
-/// on locked/unreadable objects.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
+/// the catalog doesn't read for the reader's own reason, or
+/// [`Error::Semantics`] (pdf-semantics' [`OptionalContent`](pdf_semantics::Error::OptionalContent))
+/// past `budget`, or for an object of it that doesn't read for such a reason.
 pub fn optional_content<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Option<OcProperties>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(ocg::read(reading, root, rules, sink)?)
+    Ok(ocg::read(reading, root, rules, budget, sink)?)
 }
 
 /// Reads catalog display properties (`/PageLayout`, `/PageMode`, `/Lang`, and

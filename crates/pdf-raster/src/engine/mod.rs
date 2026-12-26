@@ -748,7 +748,7 @@ where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let oc_state = load_oc_state(objects, catalog, opts, sink)?;
+    let oc_state = load_oc_state(objects, catalog, opts, &mut state.budget, sink)?;
     // The profile device colors are drawn through, held and charged for the
     // render. One gone without on the way to it is told: its data broken in
     // the file, through a filter the reader doesn't take, or past what the
@@ -1077,6 +1077,7 @@ fn load_oc_state<'o, O, S>(
     objects: O,
     catalog: Option<&'o Dict>,
     opts: &RenderOpts,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<OcState>, Error>
 where
@@ -1087,20 +1088,25 @@ where
         return Ok(None);
     };
     let mut ssink = SemSinkAdapter(sink);
-    let Some(props) = read_oc_properties(objects, cat, opts.rules, &mut ssink)? else {
+    let used = budget.memory_used();
+    let Some(props) = read_oc_properties(objects, cat, opts.rules, budget, &mut ssink)? else {
         return Ok(None);
     };
     let event = match opts.medium {
         RenderMedium::Display => OcEvent::View,
         RenderMedium::Print => OcEvent::Print,
     };
-    Ok(Some(props.default_state_for_event(event, opts.rules)))
+    let state = props.default_state_for_event(event, opts.rules);
+    // What was read is let go here, the state alone kept.
+    budget.release_memory(budget.memory_used() - used);
+    Ok(Some(state))
 }
 
 pub(crate) fn is_mark_hidden_by_oc<'a, R: Resolve<'a> + Copy>(
     objects: R,
     mark: &Mark,
     oc_state: Option<&OcState>,
+    budget: &mut Budget,
 ) -> Result<bool, Error> {
     let Some(oc) = oc_state else {
         return Ok(false);
@@ -1111,11 +1117,11 @@ pub(crate) fn is_mark_hidden_by_oc<'a, R: Resolve<'a> + Copy>(
     let narrow = Narrow::new(objects);
     if let Some(oid) = mark.oc {
         let oc_obj = Object::from(oid);
-        return Ok(!oc.is_visible(narrow, &oc_obj)?);
+        return Ok(!oc.is_visible(narrow, &oc_obj, budget)?);
     }
     if let Some(dict) = mark.props.as_ref().and_then(MarkProps::dict) {
         let inline_obj = Object::from(dict.clone());
-        return Ok(!oc.is_visible(narrow, &inline_obj)?);
+        return Ok(!oc.is_visible(narrow, &inline_obj, budget)?);
     }
     Ok(false)
 }

@@ -12,11 +12,12 @@ use std::fmt;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::store::ObjectStore;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, dict};
 
+use crate::dest::TreeSink;
 use crate::info::Len;
 use crate::phases::phase;
 use crate::tree::{self, numbers, write_numbers};
@@ -275,24 +276,40 @@ impl PageLabels {
     }
 }
 
+/// Why the page labels didn't read ([`read`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The call's budget ran out: its work, by the tree's nodes, or its memory,
+    /// by the ranges kept and their prefixes.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
+    /// An object doesn't read for the reader's own reason: a cap, a password,
+    /// or its source. Its words and its `source()` are the resolver's.
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
+}
+
 /// Reads catalog `/PageLabels` (ISO 32000-2 §12.4.2), its number tree
 /// walked spending `budget`, a unit of its work a node
-/// ([`numbers`]).
+/// ([`numbers`]), and each range's size and its prefix's in memory, for the
+/// caller to give back once it lets them go ([`Budget::release_memory`]).
 ///
 /// Returns `Ok(None)` when `/PageLabels` is absent, `null`, a dangling
 /// reference, or not a dictionary.
 ///
 /// # Errors
 ///
-/// Returns [`Unreadable`] on reader caps, locked objects/strings, or reference
-/// loops.
+/// Returns [`Error::Budget`] past what's left of `budget`, so a table cut
+/// short is never given as a whole one, or [`Error::Unreadable`] on reader
+/// caps, locked objects/strings, or reference loops.
 pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
-) -> Result<Option<PageLabels>, Unreadable> {
+) -> Result<Option<PageLabels>, Error> {
     let Some(raw_root) = catalog.get(b"PageLabels") else {
         return Ok(None);
     };
@@ -313,88 +330,76 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         .then(|| raw_root.at())
         .flatten();
 
-    let mut ranges = Vec::new();
-    let mut tree_faults: Vec<(Place, Fault)> = Vec::new();
-    let wants = sink.wants();
+    // Listed whole first, as the walk holds the budget its ranges are charged
+    // to. Each entry is one the file wrote, so the list is no longer than it.
+    let mut listed = Vec::new();
+    let (mut deep, mut spent) = (false, false);
     {
-        let mut walk = numbers(
-            ByRef(&objects),
-            raw_root,
-            budget.take(),
-            TreeCollector {
-                wants,
-                out: &mut tree_faults,
-            },
-        );
-        let read = walk.try_for_each(|item| {
-            let (key, val) = item?;
-            if key < 0 {
-                say(sink, root_id, val.at(), Fault::PageLabelNegativeKey);
-                if matches!(rules, Rules::Iso) {
-                    return Ok(());
-                }
-            }
-            // A range's dictionary, as `GetDictFor` reads one by PDFium's
-            // rules: through two references, or a stream's. One that reaches
-            // another object is told where it's reached.
-            let mut other = None;
-            let range = {
-                let mut quiet = map_sink(&mut *sink, |at, fault| match fault {
-                    access::Fault::WrongType => {
-                        other = Some(at);
-                        None
-                    }
-                    fault => told(fault, None).map(|fault| (at, fault)),
-                });
-                access::dict_of_with(ByRef(&objects), val, root_id, rules, &mut quiet)?
-            };
-            let Some((dict, val_id)) = range else {
-                if sink.wants() {
-                    let place = other.unwrap_or_else(|| Place::new(root_id, val.at()));
-                    sink.fault(place, Fault::PageLabelsInvalid);
-                }
-                return Ok(());
-            };
-            let mut read = Entries {
-                objects: ByRef(&objects),
-                rules,
-                sink: &mut *sink,
-            };
-            if let Some(range) = read_range(&mut read, dict, val_id, key)? {
-                ranges.push(range);
-            }
+        let sink = TreeSink {
+            inner: &mut *sink,
+            deep: &mut deep,
+            spent: &mut spent,
+        };
+        let mut walk = numbers(ByRef(&objects), raw_root, budget.take(), sink);
+        let read = walk.try_for_each(|entry| {
+            listed.push(entry?);
             Ok::<_, Unreadable>(())
         });
         *budget = walk.into_budget();
         read?;
     }
-    if wants {
-        for (place, fault) in tree_faults {
-            sink.fault(place, fault);
+    if spent {
+        // The walk stopped where no work was left, so a unit more is
+        // refused, saying what was spent.
+        budget.charge_work(1)?;
+    }
+
+    let mut ranges = Vec::new();
+    for (key, val) in listed {
+        if key < 0 {
+            say(sink, root_id, val.at(), Fault::PageLabelNegativeKey);
+            if matches!(rules, Rules::Iso) {
+                continue;
+            }
+        }
+        // A range's dictionary, as `GetDictFor` reads one by PDFium's
+        // rules: through two references, or a stream's. One that reaches
+        // another object is told where it's reached.
+        let mut other = None;
+        let range = {
+            let mut quiet = map_sink(&mut *sink, |at, fault| match fault {
+                access::Fault::WrongType => {
+                    other = Some(at);
+                    None
+                }
+                fault => told(fault, None).map(|fault| (at, fault)),
+            });
+            access::dict_of_with(ByRef(&objects), val, root_id, rules, &mut quiet)?
+        };
+        let Some((dict, val_id)) = range else {
+            if sink.wants() {
+                let place = other.unwrap_or_else(|| Place::new(root_id, val.at()));
+                sink.fault(place, Fault::PageLabelsInvalid);
+            }
+            continue;
+        };
+        let mut read = Entries {
+            objects: ByRef(&objects),
+            rules,
+            sink: &mut *sink,
+        };
+        if let Some(range) = read_range(&mut read, dict, val_id, key)? {
+            budget.charge_memory(size_of::<LabelRange>() + range.prefix.len())?;
+            ranges.push(range);
         }
     }
 
     let labels = PageLabels::from_ranges(ranges);
-    if wants && !labels.ranges().iter().any(|r| r.start_page == 0) {
+    if sink.wants() && !labels.ranges().iter().any(|r| r.start_page == 0) {
         say(sink, root_id, root_at, Fault::PageLabelsInvalid);
     }
     phase!(DEBUG, "labels::read", ranges = labels.ranges().len());
     Ok(Some(labels))
-}
-
-struct TreeCollector<'a> {
-    wants: bool,
-    out: &'a mut Vec<(Place, Fault)>,
-}
-
-impl Sink<Fault> for TreeCollector<'_> {
-    fn wants(&self) -> bool {
-        self.wants
-    }
-
-    fn fault(&mut self, place: Place, fault: Fault) {
-        self.out.push((place, fault));
-    }
 }
 
 /// A range's entries, each read as PDFium reads it by its rules: `/S` as a
@@ -583,6 +588,7 @@ mod tests {
 
     use super::{LabelRange, LabelStyle, read, write};
     use crate::Fault;
+    use crate::tests::spends;
 
     #[test]
     fn round_trip_page_labels_and_formatting() {
@@ -664,6 +670,24 @@ mod tests {
                 ],
                 "{rules:?}"
             );
+        }
+    }
+
+    /// One long prefix that many ranges share is charged for each of them.
+    #[test]
+    fn a_prefix_many_ranges_share_is_charged_for_each() {
+        let id = |number| ObjectId::new(number, 0);
+        let (ranges, long) = (20i32, 5000);
+        let objects = BTreeMap::from([
+            (id(4), Object::text(&"a".repeat(long))),
+            (id(5), Object::from(dict! { "P" => id(4) })),
+        ]);
+        let nums = (0..ranges).flat_map(|n| [Object::from(n), Object::from(id(5))]);
+        let catalog = dict! { "PageLabels" => dict! { "Nums" => nums.collect::<Vec<_>>() } };
+        for rules in [Rules::Pdfium, Rules::Iso] {
+            spends(ranges as usize * long, |budget| {
+                read(&objects, &catalog, rules, budget, &mut ())
+            });
         }
     }
 }

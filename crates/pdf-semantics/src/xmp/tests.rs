@@ -1863,11 +1863,14 @@ fn a_packets_data_spends_the_budgets_memory_while_its_read() {
     let mut budget = Bounds::DEFAULT.with_memory(held + len - 1).budget();
     budget.charge_memory(held).unwrap();
     let error = super::read_from(with, &catalog, &mut budget, &mut ()).unwrap_err();
-    assert_eq!((error.why, error.at), (XmpWhy::TooLong, 0));
+    let XmpWhy::Budget(BudgetExhausted::Memory { used, .. }) = error.why else {
+        panic!("{:?}", error.why);
+    };
+    assert_eq!((used, error.at), (held, 0));
     assert_eq!((asked.get(), budget.memory_used()), (len - 1, held));
     // The same through read_metadata_from.
     let error = super::read_metadata_from(with, &catalog, &mut budget, &mut ()).unwrap_err();
-    assert_eq!(error.why, XmpWhy::TooLong);
+    assert!(matches!(error.why, XmpWhy::Budget(_)), "{:?}", error.why);
     assert_eq!(budget.memory_used(), held);
 }
 

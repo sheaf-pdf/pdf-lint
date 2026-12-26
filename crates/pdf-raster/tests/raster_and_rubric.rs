@@ -17,6 +17,7 @@ use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{
     Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Value, Why, dict,
 };
+use pdf_raster::pdf_semantics::ocg;
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{
     AntiAlias, Appearances, Draw, Error, LimitKind, PixelFormat, Pixmap, RenderCache, RenderMedium,
@@ -659,6 +660,103 @@ fn a_viewport_past_the_area_of_8k_is_refused_before_allocating() {
 // ---------------------------------------------------------------------------
 // 4. OCG (`/OCProperties`), Annotations, & AcroForm Widget Synthesis
 // ---------------------------------------------------------------------------
+
+/// A layer panel's `/Order`, or a visibility expression, that a few objects
+/// name one another in so often that it's beyond reading runs the render's
+/// budget out, and is no render that never ends.
+#[test]
+fn layers_a_few_objects_write_beyond_reading_run_the_budget_out() {
+    let levels = 60;
+    let file = |op: Option<&str>| {
+        let order = if op.is_none() {
+            vec![Object::reference(20)]
+        } else {
+            vec![]
+        };
+        let mut objects = vec![
+            (
+                1,
+                Object::from(dict! {
+                    "Type" => Object::name("Catalog"),
+                    "Pages" => Object::reference(2),
+                    "OCProperties" => dict! {
+                        "OCGs" => vec![Object::reference(5)],
+                        "D" => dict! { "Order" => order },
+                    },
+                }),
+            ),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                    "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(9), Object::from(9)],
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "Resources" => dict! { "Properties" => dict! { "L" => Object::reference(6) } },
+                    "Contents" => Object::reference(4),
+                }),
+            ),
+            (
+                4,
+                Object::from(Stream::new(
+                    dict! {},
+                    b"/OC /L BDC 0 0 9 9 re f EMC".to_vec(),
+                )),
+            ),
+            (
+                5,
+                Object::from(dict! { "Type" => Object::name("OCG"), "Name" => Object::text("x") }),
+            ),
+            (
+                6,
+                Object::from(
+                    dict! { "Type" => Object::name("OCMD"), "VE" => Object::reference(20) },
+                ),
+            ),
+        ];
+        for level in 0..levels {
+            let next = if level + 1 < levels { 21 + level } else { 5 };
+            let mut array: Vec<Object> = op.map(Object::name).into_iter().collect();
+            array.extend((0..3).map(|_| Object::reference(next)));
+            objects.push((20 + level, Object::from(array)));
+        }
+        build_pdf_bytes(objects)
+    };
+    for (op, bounds) in [
+        (None, Bounds::DEFAULT.with_work(100_000)),
+        (None, Bounds::DEFAULT.with_memory(1 << 20)),
+        (Some("And"), Bounds::DEFAULT.with_work(100_000)),
+        (Some("Or"), Bounds::DEFAULT.with_memory(1 << 20)),
+    ] {
+        let bytes = file(op);
+        let reading = Reading::open(&bytes[..], &OpenOptions::DEFAULT).unwrap();
+        let root = reading.trailer().dict().get(b"Root").unwrap();
+        let catalog = (&reading).resolve(root.as_reference().unwrap());
+        let catalog = catalog.unwrap().unwrap().as_dict().unwrap();
+        let tbl = pages(&reading, catalog, Rules::Iso, &mut ()).unwrap();
+        let rendered = render_page(
+            &reading,
+            Some(catalog),
+            tbl.get(0).unwrap(),
+            &RenderCache::new(),
+            None,
+            &RenderOpts::dpi(72.0),
+            &mut bounds.budget(),
+        );
+        assert!(
+            matches!(rendered, Err(Error::OptionalContent(ocg::Error::Budget(_)))),
+            "{op:?}: {:?}",
+            rendered.err()
+        );
+    }
+}
 
 #[test]
 fn ocg_visibility_annotations_and_acroform_widgets_respect_draw_and_appearances() {

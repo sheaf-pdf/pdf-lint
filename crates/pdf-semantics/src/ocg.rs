@@ -11,12 +11,28 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, text};
 
 use crate::info::{Len, len};
 use crate::phases::phase;
 use crate::{ByRef, Entries, Fault, OC_DEPTH, reached};
+
+/// Why the optional content didn't read ([`read`]), or whether something is
+/// visible couldn't be told ([`OcState::is_visible`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The call's budget ran out: its work, by the elements read, or its
+    /// memory, by what's kept of them.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
+    /// An object doesn't read for the reader's own reason: a cap, a password,
+    /// or its source. Its words and its `source()` are the resolver's.
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
+}
 
 /// Base visibility state of optional content groups in a configuration
 /// (`/BaseState`, ISO 32000-2 §8.11.4.3 Table 99).
@@ -402,14 +418,22 @@ impl OcState {
     /// Unknown or malformed dictionaries return `true` (fail-open visibility,
     /// matching ISO 32000-2 §8.11.2.2).
     ///
+    /// Each element of an `/OCMD`'s `/OCGs`, and each node of its `/VE`, costs
+    /// a unit of `budget`'s work, and the expression its size in memory while
+    /// it's evaluated: a few objects can name one another so often that the
+    /// expression they write is beyond reading.
+    ///
     /// # Errors
     ///
-    /// Returns [`Unreadable`] on reader caps, locked objects, or reference loops.
+    /// Returns [`Error::Budget`] past what's left of `budget`, or
+    /// [`Error::Unreadable`] on reader caps, locked objects, or reference
+    /// loops.
     pub fn is_visible<'o, R: Resolve<'o>>(
         &self,
         objects: R,
         oc: &'o Object,
-    ) -> Result<bool, Unreadable> {
+        budget: &mut Budget,
+    ) -> Result<bool, Error> {
         let mut sink = ();
         let Some((obj, id)) = reached(&objects, oc, None, &mut sink)? else {
             return Ok(true);
@@ -418,7 +442,7 @@ impl OcState {
             return Ok(true);
         };
         match dict.get(b"Type").and_then(Object::as_name) {
-            Some(b"OCMD") => self.eval_ocmd(&objects, dict, id),
+            Some(b"OCMD") => self.eval_ocmd(&objects, dict, id, budget),
             Some(b"OCG") => Ok(id.is_none_or(|oid| self.is_ocg_on(oid))),
             _ => {
                 // Distinguish by keys when `/Type` is omitted.
@@ -426,7 +450,7 @@ impl OcState {
                     || dict.get(b"OCGs").is_some()
                     || dict.get(b"P").is_some()
                 {
-                    self.eval_ocmd(&objects, dict, id)
+                    self.eval_ocmd(&objects, dict, id, budget)
                 } else {
                     Ok(id.is_none_or(|oid| self.is_ocg_on(oid)))
                 }
@@ -439,12 +463,26 @@ impl OcState {
         objects: &R,
         dict: &'o Dict,
         within: Option<ObjectId>,
-    ) -> Result<bool, Unreadable> {
+        budget: &mut Budget,
+    ) -> Result<bool, Error> {
         // Per ISO 32000-2 §8.11.2.2 Table 97, `/VE` takes precedence over `/OCGs` + `/P`.
-        if let Some(raw_ve) = dict.get(b"VE")
-            && let Some(expr) = parse_ve(objects, raw_ve, within, 0, self.max_depth, &mut ())?
-        {
-            return Ok(expr.eval(self));
+        if let Some(raw_ve) = dict.get(b"VE") {
+            let mut held = 0;
+            let expr = parse_ve(
+                objects,
+                raw_ve,
+                within,
+                0,
+                self.max_depth,
+                budget,
+                &mut held,
+            );
+            // The expression is let go here, evaluated.
+            let visible = expr.map(|expr| expr.map(|expr| expr.eval(self)));
+            budget.release_memory(held);
+            if let Some(visible) = visible? {
+                return Ok(visible);
+            }
         }
 
         let policy = dict
@@ -462,6 +500,7 @@ impl OcState {
         {
             if let Some(arr) = resolved.as_array() {
                 for item in arr {
+                    budget.charge_work(1)?;
                     if let Some(gid) = valid_ocg_ref(objects, item, Some(id))? {
                         group_ids.push(gid);
                     }
@@ -471,6 +510,7 @@ impl OcState {
             }
         } else if let Some(arr) = raw_ocgs.as_array() {
             for item in arr {
+                budget.charge_work(1)?;
                 if let Some(gid) = valid_ocg_ref(objects, item, within)? {
                     group_ids.push(gid);
                 }
@@ -504,55 +544,44 @@ fn valid_ocg_ref<'o, R: Resolve<'o>>(
     Ok(obj.as_dict().is_some().then_some(gid))
 }
 
-fn parse_ve<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+/// The visibility expression `raw` writes, `depth` levels down one; none
+/// where a part of it isn't one, or is below `max_depth` levels. Each node
+/// costs a unit of `budget`'s work and its size in memory, which `held` adds
+/// up for the caller to give back.
+fn parse_ve<'o, R: Resolve<'o>>(
     objects: &R,
     raw: &'o Object,
     within: Option<ObjectId>,
     depth: usize,
     max_depth: usize,
-    sink: &mut S,
-) -> Result<Option<VisibilityExpr>, Unreadable> {
+    budget: &mut Budget,
+    held: &mut usize,
+) -> Result<Option<VisibilityExpr>, Error> {
+    budget.charge_work(1)?;
+    budget.charge_memory(size_of::<VisibilityExpr>())?;
+    *held += size_of::<VisibilityExpr>();
     if depth >= max_depth {
-        say(sink, within, raw.at(), Fault::OcTooDeep);
         return Ok(None);
     }
-    let Some((obj, id)) = reached(objects, raw, within, sink)? else {
+    let Some((obj, id)) = reached(objects, raw, within, &mut ())? else {
         return Ok(None);
     };
     if obj.as_dict().is_some() {
         return Ok(id.map(VisibilityExpr::Ocg));
     }
-    let Some(arr) = obj.as_array() else {
-        say(sink, id, obj.at(), Fault::OcWrongType { key: "VE" });
+    let Some((op, rest)) = obj.as_array().and_then(<[Object]>::split_first) else {
         return Ok(None);
     };
-    let Some((op_obj, rest)) = arr.split_first() else {
-        say(sink, id, obj.at(), Fault::OcWrongType { key: "VE" });
-        return Ok(None);
-    };
-    let Some(op) = op_obj.as_name() else {
-        say(sink, id, op_obj.at(), Fault::OcWrongType { key: "VE" });
-        return Ok(None);
-    };
-    match op {
-        b"Not" => {
-            if rest.len() != 1 {
-                say(sink, id, obj.at(), Fault::OcWrongType { key: "VE" });
-                return Ok(None);
-            }
-            let Some(sub) = parse_ve(objects, &rest[0], id, depth + 1, max_depth, sink)? else {
-                return Ok(None);
-            };
-            Ok(Some(VisibilityExpr::Not(Box::new(sub))))
-        }
-        b"And" | b"Or" => {
-            if rest.is_empty() {
-                say(sink, id, obj.at(), Fault::OcWrongType { key: "VE" });
-                return Ok(None);
-            }
-            let mut subs = Vec::with_capacity(rest.len());
+    let mut part = |item| parse_ve(objects, item, id, depth + 1, max_depth, budget, held);
+    match op.as_name() {
+        Some(b"Not") => match rest {
+            [item] => Ok(part(item)?.map(|sub| VisibilityExpr::Not(Box::new(sub)))),
+            _ => Ok(None),
+        },
+        Some(op @ (b"And" | b"Or")) if !rest.is_empty() => {
+            let mut subs = Vec::new();
             for item in rest {
-                let Some(sub) = parse_ve(objects, item, id, depth + 1, max_depth, sink)? else {
+                let Some(sub) = part(item)? else {
                     return Ok(None);
                 };
                 subs.push(sub);
@@ -563,10 +592,7 @@ fn parse_ve<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 VisibilityExpr::Or(subs)
             }))
         }
-        _ => {
-            say(sink, id, op_obj.at(), Fault::OcWrongType { key: "VE" });
-            Ok(None)
-        }
+        _ => Ok(None),
     }
 }
 
@@ -575,16 +601,23 @@ fn parse_ve<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 /// Returns `Ok(None)` when `/OCProperties` is absent, `null`, a dangling
 /// reference, or not a dictionary.
 ///
+/// Each element read of an array costs a unit of `budget`'s work, and what's
+/// kept its size and its strings' in memory, for the caller to give back once
+/// it lets them go ([`Budget::release_memory`]): a file can name one
+/// configuration, or one part of an `/Order`, from many places.
+///
 /// # Errors
 ///
-/// Returns [`Unreadable`] on reader caps, locked objects/strings, or reference
+/// Returns [`Error::Budget`] past what's left of `budget`, or
+/// [`Error::Unreadable`] on reader caps, locked objects/strings, or reference
 /// loops.
 pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<Option<OcProperties>, Unreadable> {
+) -> Result<Option<OcProperties>, Error> {
     let Some(raw_ocp) = catalog.get(b"OCProperties") else {
         return Ok(None);
     };
@@ -603,6 +636,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             Some((arr_obj, arr_id)) => match arr_obj.as_array() {
                 Some(arr) => {
                     for item in arr {
+                        budget.charge_work(1)?;
                         let Some(gid) = item.as_reference() else {
                             if !item.is_null() {
                                 say(sink, arr_id, item.at(), Fault::OcWrongType { key: "OCGs" });
@@ -619,7 +653,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                             say(sink, Some(gid), g_obj.at(), Fault::OcInvalid);
                             continue;
                         };
-                        groups.push(read_ocg(&objects, g_dict, gid, rules, sink)?);
+                        groups.push(read_ocg(&objects, g_dict, gid, rules, budget, sink)?);
                     }
                 }
                 None => say(
@@ -637,7 +671,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let default_config = match ocp_dict.get(b"D") {
         Some(raw_d) => match reached(&objects, raw_d, ocp_id, sink)? {
             Some((d_obj, d_id)) => match d_obj.as_dict() {
-                Some(d_dict) => read_config(&objects, d_dict, d_id, rules, sink)?,
+                Some(d_dict) => read_config(&objects, d_dict, d_id, rules, budget, sink)?,
                 None => {
                     say(sink, d_id, d_obj.at(), Fault::OcWrongType { key: "D" });
                     OcConfig::default()
@@ -660,11 +694,12 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     {
         if let Some(arr) = cfgs_obj.as_array() {
             for item in arr {
+                budget.charge_work(1)?;
                 let Some((c_obj, c_id)) = reached(&objects, item, cfgs_id, sink)? else {
                     continue;
                 };
                 if let Some(c_dict) = c_obj.as_dict() {
-                    configs.push(read_config(&objects, c_dict, c_id, rules, sink)?);
+                    configs.push(read_config(&objects, c_dict, c_id, rules, budget, sink)?);
                 } else {
                     say(
                         sink,
@@ -702,8 +737,9 @@ fn read_ocg<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     id: ObjectId,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<Ocg, Unreadable> {
+) -> Result<Ocg, Error> {
     let name = match text_entry(objects, dict, Some(id), "Name", rules, sink)? {
         Some(s) => s,
         None => {
@@ -711,16 +747,19 @@ fn read_ocg<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             String::new()
         }
     };
+    budget.charge_memory(size_of::<Ocg>() + name.len())?;
     let intents = match dict.get(b"Intent") {
         Some(raw) => match reached(objects, raw, Some(id), sink)? {
             Some((obj, iid)) => match obj.value() {
                 Value::Name(n) => vec![Box::from(&n[..])],
                 Value::Array(items) => {
-                    let mut out = Vec::with_capacity(items.len());
+                    let mut out = Vec::new();
                     for item in items {
+                        budget.charge_work(1)?;
                         if let Some((io, _)) = reached(objects, item, iid, sink)?
                             && let Some(n) = io.as_name()
                         {
+                            budget.charge_memory(size_of::<Box<[u8]>>() + n.len())?;
                             out.push(Box::from(n));
                         } else {
                             say(sink, iid, item.at(), Fault::OcWrongType { key: "Intent" });
@@ -796,10 +835,13 @@ fn read_config<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     within: Option<ObjectId>,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<OcConfig, Unreadable> {
+) -> Result<OcConfig, Error> {
     let name = text_entry(objects, dict, within, "Name", rules, sink)?;
     let creator = text_entry(objects, dict, within, "Creator", rules, sink)?;
+    let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+    budget.charge_memory(size_of::<OcConfig>() + text(&name) + text(&creator))?;
     let base_state = match dict.get(b"BaseState") {
         Some(raw) => match reached(objects, raw, within, sink)? {
             Some((o, bid)) => match o.as_name().and_then(BaseState::from_name) {
@@ -813,13 +855,13 @@ fn read_config<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         },
         None => BaseState::On,
     };
-    let on = ref_array(objects, dict, within, "ON", sink)?;
-    let off = ref_array(objects, dict, within, "OFF", sink)?;
-    let locked = ref_array(objects, dict, within, "Locked", sink)?;
+    let on = ref_array(objects, dict, within, "ON", budget, sink)?;
+    let off = ref_array(objects, dict, within, "OFF", budget, sink)?;
+    let locked = ref_array(objects, dict, within, "Locked", budget, sink)?;
     let order = match dict.get(b"Order") {
         Some(raw) => match reached(objects, raw, within, sink)? {
             Some((o, oid)) => match o.as_array() {
-                Some(arr) => read_order_array(objects, arr, oid, 0, rules, sink)?,
+                Some(arr) => read_order_array(objects, arr, oid, 0, rules, budget, sink)?,
                 None => {
                     say(sink, oid, o.at(), Fault::OcWrongType { key: "Order" });
                     Vec::new()
@@ -829,7 +871,7 @@ fn read_config<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         },
         None => Vec::new(),
     };
-    let usage_apps = read_usage_apps(objects, dict, within, sink)?;
+    let usage_apps = read_usage_apps(objects, dict, within, budget, sink)?;
 
     Ok(OcConfig {
         name,
@@ -847,8 +889,9 @@ fn read_usage_apps<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: &R,
     dict: &'o Dict,
     within: Option<ObjectId>,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<Vec<OcUsageApp>, Unreadable> {
+) -> Result<Vec<OcUsageApp>, Error> {
     let Some(raw) = dict.get(b"AS") else {
         return Ok(Vec::new());
     };
@@ -861,6 +904,7 @@ fn read_usage_apps<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     };
     let mut apps = Vec::new();
     for item in arr {
+        budget.charge_work(1)?;
         let Some((app_obj, app_id)) = reached(objects, item, aid, sink)? else {
             continue;
         };
@@ -877,20 +921,23 @@ fn read_usage_apps<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         let Some(event) = ev_obj.as_name().and_then(OcEvent::from_name) else {
             continue;
         };
-        let ocgs = ref_array(objects, app_dict, app_id, "OCGs", sink)?;
+        let ocgs = ref_array(objects, app_dict, app_id, "OCGs", budget, sink)?;
         let mut categories = Vec::new();
         if let Some(cat_raw) = app_dict.get(b"Category")
             && let Some((cat_obj, cid)) = reached(objects, cat_raw, app_id, sink)?
             && let Some(cat_arr) = cat_obj.as_array()
         {
             for c_item in cat_arr {
+                budget.charge_work(1)?;
                 if let Some((co, _)) = reached(objects, c_item, cid, sink)?
                     && let Some(n) = co.as_name()
                 {
+                    budget.charge_memory(size_of::<Box<[u8]>>() + n.len())?;
                     categories.push(Box::from(n));
                 }
             }
         }
+        budget.charge_memory(size_of::<OcUsageApp>())?;
         apps.push(OcUsageApp {
             event,
             ocgs,
@@ -906,14 +953,17 @@ fn read_order_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     depth: usize,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<Vec<OcOrderItem>, Unreadable> {
+) -> Result<Vec<OcOrderItem>, Error> {
     if depth >= OC_DEPTH {
         say(sink, within, None, Fault::OcTooDeep);
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
     for item in arr {
+        budget.charge_work(1)?;
+        budget.charge_memory(size_of::<OcOrderItem>())?;
         if let Some(gid) = item.as_reference() {
             let Some((resolved, _)) = reached(objects, item, within, sink)? else {
                 continue;
@@ -925,6 +975,7 @@ fn read_order_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     Some(gid),
                     depth + 1,
                     rules,
+                    budget,
                     sink,
                 )?);
             } else if resolved.as_dict().is_some() {
@@ -944,6 +995,7 @@ fn read_order_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 within,
                 depth + 1,
                 rules,
+                budget,
                 sink,
             )?);
         } else if !item.is_null() {
@@ -959,8 +1011,9 @@ fn read_order_section<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     depth: usize,
     rules: Rules,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<OcOrderItem, Unreadable> {
+) -> Result<OcOrderItem, Error> {
     if depth >= OC_DEPTH {
         say(sink, within, None, Fault::OcTooDeep);
         return Ok(OcOrderItem::Section {
@@ -971,22 +1024,24 @@ fn read_order_section<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     if let Some((first, rest)) = arr.split_first() {
         match first.value() {
             Value::String(Str::Bytes(bytes), _) => {
-                let label = Some(text::decode_str(bytes, rules));
-                let items = read_order_array(objects, rest, within, depth, rules, sink)?;
+                let label = text::decode_str(bytes, rules);
+                budget.charge_memory(label.len())?;
+                let label = Some(label);
+                let items = read_order_array(objects, rest, within, depth, rules, budget, sink)?;
                 return Ok(OcOrderItem::Section { label, items });
             }
             Value::String(Str::Encrypted(_), _) => {
                 let oid = within.unwrap_or(ObjectId::new(0, 0));
-                return Err(Unreadable::new(
+                return Err(Error::Unreadable(Unreadable::new(
                     oid,
                     Why::Locked,
                     format!("{oid} R holds /Order label as ciphertext: it takes a password"),
-                ));
+                )));
             }
             _ => {}
         }
     }
-    let items = read_order_array(objects, arr, within, depth, rules, sink)?;
+    let items = read_order_array(objects, arr, within, depth, rules, budget, sink)?;
     Ok(OcOrderItem::Section { label: None, items })
 }
 
@@ -995,8 +1050,9 @@ fn ref_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     within: Option<ObjectId>,
     key: &'static str,
+    budget: &mut Budget,
     sink: &mut S,
-) -> Result<Vec<ObjectId>, Unreadable> {
+) -> Result<Vec<ObjectId>, Error> {
     let Some(raw) = dict.get(key.as_bytes()) else {
         return Ok(Vec::new());
     };
@@ -1007,6 +1063,8 @@ fn ref_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         say(sink, id, obj.at(), Fault::OcWrongType { key });
         return Ok(Vec::new());
     };
+    budget.charge_work(arr.len() as u64)?;
+    budget.charge_memory(arr.len() * size_of::<ObjectId>())?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         match item.as_reference() {
@@ -1051,10 +1109,12 @@ fn say<S: Sink<Fault> + ?Sized>(
 mod tests {
     use std::collections::BTreeMap;
 
+    use pdf_objects::limits::{Bounds, Budget};
     use pdf_objects::pdf_tokenizer::Rules;
     use pdf_objects::{Object, ObjectId, dict};
 
-    use super::{BaseState, read};
+    use super::{BaseState, Error, read};
+    use crate::tests::spends;
 
     #[test]
     fn ocg_and_ocmd_visibility_policies_and_ve_expressions() {
@@ -1114,9 +1174,15 @@ mod tests {
         };
 
         let mut faults = Vec::new();
-        let ocp = read(&objects, &catalog, Rules::Iso, &mut faults)
-            .unwrap()
-            .unwrap();
+        let ocp = read(
+            &objects,
+            &catalog,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut faults,
+        )
+        .unwrap()
+        .unwrap();
         assert!(faults.is_empty(), "{faults:?}");
         assert_eq!(ocp.groups.len(), 2);
         assert_eq!(ocp.default_config.base_state, BaseState::On);
@@ -1124,12 +1190,28 @@ mod tests {
         let mut state = ocp.default_state();
         assert!(state.is_ocg_on(g1));
         assert!(!state.is_ocg_on(g2));
-        assert!(!state.is_visible(&objects, &Object::from(ocmd_all)).unwrap());
-        assert!(state.is_visible(&objects, &Object::from(ocmd_ve)).unwrap());
+        assert!(
+            !state
+                .is_visible(&objects, &Object::from(ocmd_all), &mut Budget::default())
+                .unwrap()
+        );
+        assert!(
+            state
+                .is_visible(&objects, &Object::from(ocmd_ve), &mut Budget::default())
+                .unwrap()
+        );
 
         state.set_ocg(g2, true);
-        assert!(state.is_visible(&objects, &Object::from(ocmd_all)).unwrap());
-        assert!(!state.is_visible(&objects, &Object::from(ocmd_ve)).unwrap());
+        assert!(
+            state
+                .is_visible(&objects, &Object::from(ocmd_all), &mut Budget::default())
+                .unwrap()
+        );
+        assert!(
+            !state
+                .is_visible(&objects, &Object::from(ocmd_ve), &mut Budget::default())
+                .unwrap()
+        );
 
         // A `Debug` is bounded: a group's or a configuration's name past 64
         // bytes never whole.
@@ -1181,9 +1263,15 @@ mod tests {
                 },
             },
         };
-        let ocp = read(&objects, &catalog, Rules::Iso, &mut ())
-            .unwrap()
-            .unwrap();
+        let ocp = read(
+            &objects,
+            &catalog,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap()
+        .unwrap();
 
         // View: both OFF under both rules.
         let iso_view = ocp.default_state_for_event(OcEvent::View, Rules::Iso);
@@ -1235,26 +1323,46 @@ mod tests {
             Object::from(dict! { "Type" => Object::name("OCMD"), "VE" => ve })
         };
 
-        let state = read(&objects, &catalog(0), Rules::Iso, &mut ())
-            .unwrap()
-            .unwrap()
-            .default_state();
+        let state = read(
+            &objects,
+            &catalog(0),
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap()
+        .unwrap()
+        .default_state();
         // Read where it's within the depth: an even count of `Not`s round
         // the group that's off hides, an odd count round the one that's on.
         assert!(
             !state
-                .is_visible(&objects, &nots(OC_DEPTH - 2, off))
+                .is_visible(&objects, &nots(OC_DEPTH - 2, off), &mut Budget::default())
                 .unwrap()
         );
-        assert!(!state.is_visible(&objects, &nots(OC_DEPTH - 1, on)).unwrap());
+        assert!(
+            !state
+                .is_visible(&objects, &nots(OC_DEPTH - 1, on), &mut Budget::default())
+                .unwrap()
+        );
         // At the depth, the group isn't read: visible, where read it'd hide.
-        assert!(state.is_visible(&objects, &nots(OC_DEPTH, off)).unwrap());
+        assert!(
+            state
+                .is_visible(&objects, &nots(OC_DEPTH, off), &mut Budget::default())
+                .unwrap()
+        );
 
         let order = |nested: usize| {
             let mut faults = Vec::new();
-            let ocp = read(&objects, &catalog(nested), Rules::Iso, &mut faults)
-                .unwrap()
-                .unwrap();
+            let ocp = read(
+                &objects,
+                &catalog(nested),
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut faults,
+            )
+            .unwrap()
+            .unwrap();
             let (mut sections, mut items) = (0, &ocp.default_config.order);
             let found = loop {
                 match items.first() {
@@ -1274,5 +1382,113 @@ mod tests {
         };
         assert_eq!(order(OC_DEPTH - 1), (OC_DEPTH - 1, Some(on), 0));
         assert_eq!(order(OC_DEPTH), (OC_DEPTH, None, 1));
+    }
+
+    /// One configuration, its long name and its groups that `/Configs` names
+    /// often are charged each time.
+    #[test]
+    fn a_configuration_named_often_is_charged_each_time() {
+        let id = |number| ObjectId::new(number, 0);
+        let (configs, long) = (20, 5000);
+        let app = dict! {
+            "Event" => Object::name("Print"),
+            "OCGs" => vec![Object::from(id(7))],
+            "Category" => vec![Object::name("Print")],
+        };
+        let config = dict! {
+            "Name" => id(4),
+            "Creator" => id(4),
+            "ON" => vec![Object::from(id(7)); 100],
+            "Order" => vec![Object::from(vec![Object::from(id(4)), Object::from(id(7))])],
+            "AS" => vec![Object::from(app)],
+        };
+        let group = dict! { "Name" => id(4), "Intent" => vec![Object::name("View")] };
+        let objects = BTreeMap::from([
+            (id(4), Object::text(&"a".repeat(long))),
+            (id(6), Object::from(config)),
+            (id(7), Object::from(group)),
+        ]);
+        let catalog = dict! {
+            "OCProperties" => dict! {
+                "OCGs" => vec![Object::from(id(7))],
+                "D" => dict! {},
+                "Configs" => vec![Object::from(id(6)); configs],
+            },
+        };
+        for rules in [Rules::Pdfium, Rules::Iso] {
+            let groups = 100 * size_of::<ObjectId>();
+            spends(configs * (2 * long + groups) + long, |budget| {
+                read(&objects, &catalog, rules, budget, &mut ())
+            });
+        }
+    }
+
+    /// Arrays that name the next one three times each, `levels` of them, the
+    /// last naming group 7: a few objects that write 3^levels.
+    fn thrice(levels: u32, op: Option<&str>) -> BTreeMap<ObjectId, Object> {
+        let id = |number| ObjectId::new(number, 0);
+        let mut objects = BTreeMap::from([(
+            id(7),
+            Object::from(dict! { "Type" => Object::name("OCG"), "Name" => Object::text("x") }),
+        )]);
+        for level in 0..levels {
+            let next = if level + 1 < levels {
+                id(21 + level)
+            } else {
+                id(7)
+            };
+            let mut array: Vec<Object> = op.map(Object::name).into_iter().collect();
+            array.extend([Object::from(next), Object::from(next), Object::from(next)]);
+            objects.insert(id(20 + level), Object::from(array));
+        }
+        objects
+    }
+
+    /// An `/Order` and a visibility expression that a few objects write
+    /// beyond reading run the call's budget out, whichever of its two is the
+    /// less; and an expression that's read gives back what it held.
+    #[test]
+    fn what_a_few_objects_write_beyond_reading_runs_the_budget_out() {
+        let id = |number| ObjectId::new(number, 0);
+        let bounds = Bounds::DEFAULT;
+        let tight = [bounds.with_work(10_000), bounds.with_memory(100_000)];
+        let catalog = |order: Object| {
+            dict! {
+                "OCProperties" => dict! {
+                    "OCGs" => vec![Object::from(id(7))],
+                    "D" => dict! { "Order" => order },
+                },
+            }
+        };
+        let (catalog, plain) = (catalog(Object::from(id(20))), catalog(Object::from(vec![])));
+        let ocmd = Object::from(dict! { "Type" => Object::name("OCMD"), "VE" => id(20) });
+
+        let few = thrice(3, None);
+        spends(27, |budget| {
+            read(&few, &catalog, Rules::Iso, budget, &mut ())
+        });
+        let state = read(&few, &plain, Rules::Iso, &mut Budget::default(), &mut ())
+            .unwrap()
+            .unwrap()
+            .default_state();
+        let few = thrice(3, Some("And"));
+        let mut budget = Budget::default();
+        assert!(state.is_visible(&few, &ocmd, &mut budget).unwrap());
+        assert_eq!(
+            (budget.work_used(), budget.memory_used()),
+            (1 + 3 + 9 + 27, 0)
+        );
+
+        for bounds in tight {
+            let many = thrice(60, None);
+            let read = read(&many, &catalog, Rules::Iso, &mut bounds.budget(), &mut ());
+            assert!(matches!(read, Err(Error::Budget(_))), "{read:?}");
+            for op in ["And", "Or"] {
+                let mut budget = bounds.budget();
+                let seen = state.is_visible(&thrice(60, Some(op)), &ocmd, &mut budget);
+                assert!(matches!(seen, Err(Error::Budget(_))), "{seen:?}");
+                assert_eq!(budget.memory_used(), 0);
+            }
+        }
     }
 }

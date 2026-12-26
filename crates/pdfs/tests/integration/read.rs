@@ -1367,3 +1367,78 @@ fn a_pages_annotations_are_each_read_past_one_that_isnt() {
     let id = Some(ObjectId::new(11, 0));
     assert_eq!(said, [Ok(Some(0)), Err((1, id, past)), Ok(Some(2))]);
 }
+
+/// Each list a file gives of itself is read within the call's memory and
+/// work: one long string that its files, bookmarks, page labels or layers
+/// all name is charged for each, and past the bounds the call says so,
+/// never giving a part of the list as the whole.
+#[test]
+fn lists_a_file_repeats_a_long_string_in_are_held_to_the_bounds() {
+    let (many, long) = (200, 10_000);
+    let numbered = |n: usize| [Object::text(&format!("{n:03}")), r(11)];
+    let bookmarks = 20..20 + many as u32;
+    let mut more = vec![
+        (10, Body::from(Object::text(&"a".repeat(long)))),
+        (
+            11,
+            Body::from(dict! { "Type" => Object::name("Filespec"), "F" => r(10) }),
+        ),
+        (12, Body::from(dict! { "P" => r(10) })),
+        (13, Body::from(dict! { "Name" => r(10) })),
+        (
+            14,
+            Body::from(dict! { "Type" => Object::name("OCG"), "Name" => Object::text("x") }),
+        ),
+        (15, Body::from(dict! { "First" => r(bookmarks.start) })),
+    ];
+    for n in bookmarks.clone() {
+        let mut item = dict! { "Title" => r(10), "Parent" => r(15) };
+        if n + 1 < bookmarks.end {
+            item.set("Next", r(n + 1));
+        }
+        more.push((n, Body::from(item)));
+    }
+    let names: Vec<Object> = (0..many).flat_map(numbered).collect();
+    let nums = (0..many as i32).flat_map(|n| [Object::from(n), r(12)]);
+    let catalog = dict! {
+        "Type" => Object::name("Catalog"),
+        "Pages" => r(2),
+        "AF" => vec![r(11); many],
+        "Names" => dict! { "EmbeddedFiles" => dict! { "Names" => names } },
+        "PageLabels" => dict! { "Nums" => nums.collect::<Vec<_>>() },
+        "Outlines" => r(15),
+        "OCProperties" => dict! {
+            "OCGs" => vec![r(14)], "D" => dict! {}, "Configs" => vec![r(13); many],
+        },
+    };
+    let page = dict! { "Type" => Object::name("Page"), "Parent" => r(2) };
+    let file = file_of("1.7", &[page], &more, catalog);
+
+    type Read = fn(&pdfs::Pdf<&[u8]>) -> Result<usize, Error>;
+    let lists: [(&str, Read); 5] = [
+        ("associated files", |pdf| Ok(pdf.associated_files()?.len())),
+        ("embedded files", |pdf| Ok(pdf.embedded_files()?.len())),
+        ("bookmarks", |pdf| Ok(pdf.outlines()?.unwrap().len())),
+        ("page labels", |pdf| {
+            Ok(pdf.page_labels()?.unwrap().ranges().len())
+        }),
+        ("layers", |pdf| {
+            Ok(pdf.optional_content()?.unwrap().configs.len())
+        }),
+    ];
+    let within = |bounds, rules| {
+        let mut options = Options::default();
+        options.bounds = bounds;
+        options.rules = rules;
+        options.from_bytes(&file[..]).unwrap()
+    };
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let whole = within(Bounds::DEFAULT, rules);
+        let short = within(Bounds::DEFAULT.with_memory(many * long / 2), rules);
+        for (name, read) in &lists {
+            assert_eq!(read(&whole).unwrap(), many, "{name}");
+            let error = read(&short).unwrap_err();
+            assert!(error.budget().is_some(), "{name}: {error:?}");
+        }
+    }
+}

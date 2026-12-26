@@ -678,7 +678,7 @@ where
     check_cancelled(opts)?;
     if let (Some(oc), Some(oid)) = (ctx.oc_state, img.oc) {
         let oc_obj = Object::from(oid);
-        if !oc.is_visible(objects, &oc_obj)? {
+        if !oc.is_visible(objects, &oc_obj, &mut state.budget)? {
             return Ok(());
         }
     }

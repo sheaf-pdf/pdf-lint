@@ -321,10 +321,6 @@ pub enum Fault {
     /// [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH).
     #[error("the document outline goes deeper than it's read")]
     OutlineTooDeep,
-    /// More outline items than the walk's budget has work left for, a unit
-    /// an item ([`outlines::read`](crate::outlines::read)).
-    #[error("the document outline has more items than are read")]
-    OutlineTooManyItems,
     /// A catalog `/PageLabels` entry or label range value that isn't a
     /// dictionary (12.4.2, Table 161), or lacks a range starting at page `0`.
     #[error("a page-label entry isn't a dictionary, or page 0 has no range")]
@@ -452,7 +448,6 @@ crate::kinds::kinds! {
         OutlineCount => "outline-count",
         OutlineCycle => "outline-cycle",
         OutlineTooDeep => "outline-too-deep",
-        OutlineTooManyItems => "outline-too-many-items",
         PageLabelsInvalid => "page-labels-invalid",
         PageLabelNegativeKey => "page-label-negative-key",
         PageLabelInvalidStart => "page-label-invalid-start",
@@ -542,7 +537,7 @@ mod tests {
     #[test]
     fn each_kind_is_named_as_its_variant() {
         crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
-        assert_eq!(FaultKind::ALL.len(), 65);
+        assert_eq!(FaultKind::ALL.len(), 64);
         assert_eq!(Fault::TreeKeyOrder.kind(), FaultKind::TreeKeyOrder);
         assert_eq!(Fault::TreeKeyOrder.kind().name(), "tree-key-order");
         let counts = [Some(2), None].map(|count| Fault::PageTreeCount { count, under: 1 });
