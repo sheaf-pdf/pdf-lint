@@ -3,7 +3,8 @@
 //! compiled without the feature. A phase is a call that reads a part of a
 //! file whole: a file opened, its page tree walked, a page's content joined,
 //! its fonts read and its text, its document information dictionary or its
-//! packet read, and its linearization checked; or that writes one: a file read
+//! packet read, its signatures found or held to its bytes, and its
+//! linearization checked; or that writes one: a file read
 //! whole to edit, and a document saved whole, linearized or as an update. A
 //! lookup has none (the catalog, the version, a stream's data), nor has a page
 //! added or a resource written, and no fault is told as an event: faults are
@@ -243,6 +244,22 @@ mod tests {
         {
             let made = spans(|| assert!(pdf.xfa().unwrap().is_none()));
             assert_eq!(named(&made), [("xfa", DEBUG, vec![])]);
+        }
+        #[cfg(feature = "signatures")]
+        {
+            let made = spans(|| {
+                let signatures = pdf.signatures().unwrap();
+                assert!(pdf.check_signatures(&signatures).unwrap().is_empty());
+                assert!(pdf.signature_permits(&signatures).unwrap().is_empty());
+                assert_eq!(pdf.usage_rights(&signatures).unwrap(), None);
+            });
+            let read = [
+                ("signatures", DEBUG, vec![]),
+                ("check_signatures", DEBUG, vec!["bytes"]),
+                ("signature_permits", DEBUG, vec![]),
+                ("usage_rights", DEBUG, vec![]),
+            ];
+            assert_eq!(named(&made), read);
         }
         let made = spans(|| {
             pdf.catalog().unwrap();

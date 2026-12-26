@@ -12,6 +12,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, W
 
 use crate::font::Font;
 use crate::limits::Caps;
+use crate::program::OutlineCache;
 use crate::reader::{Reader, dict_of};
 use crate::{Error, Fault, Std14};
 
@@ -53,6 +54,9 @@ pub struct Fonts {
     /// Whether embedded simple fonts retain their parsed `Face` after computing boxes so
     /// `Font::outline` / `Font::outline_status` can extract glyph contours.
     keep_simple_faces: bool,
+    /// The outlines drawn of the glyphs of the fonts it keeps, all of them within one
+    /// bound.
+    pub(crate) outlines: Arc<OutlineCache>,
 }
 
 /// A font kept, and its faults where it was read for a caller that wanted them.
@@ -111,13 +115,28 @@ impl Fonts {
 
     /// Fonts read for page rendering (`Font::outline`, `Font::outline_status`): retains parsed
     /// font programs on embedded simple fonts as well as CIDFonts so glyph contours can be
-    /// extracted without re-reading font streams.
+    /// extracted without re-reading font streams. The outlines drawn of the fonts it keeps
+    /// are kept too, to be drawn again, 32 MiB of them at most between them all.
     #[must_use]
     pub fn for_rendering() -> Fonts {
         Fonts {
             keep_simple_faces: true,
             ..Fonts::default()
         }
+    }
+
+    /// How many fonts it keeps: those that are objects, each read whole. For who
+    /// holds one for long and bounds it, by letting it go for a new one: it keeps
+    /// every font its pages draw in, and gives none up.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether it keeps no font yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
     }
 
     /// The font `font`, a font resource as written, is: read once where it's an
@@ -291,8 +310,15 @@ impl Fonts {
     }
 
     /// `read`, font `id`, kept with `faults` where they're known: the font kept before
-    /// where there's one, which is the same, with them where it was kept without.
-    fn keep(&self, id: ObjectId, read: Font, faults: Option<Arc<[(Place, Fault)]>>) -> Arc<Font> {
+    /// where there's one, which is the same, with them where it was kept without. Its
+    /// outlines are kept with every other's it keeps.
+    fn keep(
+        &self,
+        id: ObjectId,
+        mut read: Font,
+        faults: Option<Arc<[(Place, Fault)]>>,
+    ) -> Arc<Font> {
+        read.keep_outlines_in(&self.outlines);
         let mut kept = self.lock();
         let kept = kept.entry(id).or_insert_with(|| Kept {
             font: Arc::new(read),

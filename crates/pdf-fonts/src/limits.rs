@@ -67,6 +67,14 @@ pub const GLYPH_FUEL: usize = 1 << 14;
 /// held to it.
 pub const OUTLINE_COMMANDS: usize = 1 << 20;
 
+/// The most bytes of outlines kept to be drawn again, by the fonts of a
+/// [`Fonts`](crate::Fonts) between them, or by a font read without one: past it they're
+/// drawn anew. A number of ours (kind 4), with room for the longest outline a CFF glyph
+/// may have ([`OUTLINE_COMMANDS`]), so one drawn over and over is drawn once; a page of
+/// text draws a few hundred, of about a kilobyte each.
+#[cfg(feature = "programs")]
+pub(crate) const OUTLINE_CACHE: usize = 32 << 20;
+
 /// The most glyphs a TrueType glyph's composites may draw, itself and empty ones
 /// counted, past which its box is none, and nothing's told: itself and 2,048
 /// components, as skrifa draws no more components than that, empty ones aside, so

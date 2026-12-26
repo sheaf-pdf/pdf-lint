@@ -1453,6 +1453,35 @@ fn recovery((_, fault): &(Place, Fault)) -> bool {
     matches!(fault, Fault::Moved { .. } | Fault::Shifted { .. })
 }
 
+/// Whether `fault` says a section's entry was looked for by a scan of the
+/// file, found there or not.
+fn looked_by_scan((_, fault): &(Place, Fault)) -> bool {
+    match *fault {
+        Fault::Moved {
+            scanned, neither, ..
+        }
+        | Fault::Shifted {
+            scanned, neither, ..
+        } => scanned > 0 || neither > 0,
+        _ => false,
+    }
+}
+
+/// Whether `fault` is what a scan of the file tells of what it passes, not
+/// an object's own read, which says whose it is: a stream it found no
+/// `endstream` of, a string it found no `)` of, an object found again past
+/// one, and a string whose lines gave it an object.
+fn of_a_scan((place, fault): &(Place, Fault)) -> bool {
+    place.object.is_none()
+        && matches!(
+            fault,
+            Fault::StreamEnd { .. }
+                | Fault::Unclosed { .. }
+                | Fault::Earlier { .. }
+                | Fault::InString { .. }
+        )
+}
+
 /// `file`, written, read again under [`options`] by `password`: sound, but
 /// for what it was to tell, `told`. Where that says sections or objects
 /// were found away from where the file says, what it tells but those, and
@@ -1461,7 +1490,10 @@ fn recovery((_, fault): &(Place, Fault)) -> bool {
 /// newest section was found, so that section is read where it's said, its
 /// entries at the shift its objects prove, which may not be the one its
 /// move did (a [`Fault::Moved`] read back as a [`Fault::Shifted`]), and
-/// its stream's own row is judged at that shift.
+/// its stream's own row is judged at that shift. So an entry `told`'s
+/// reading found at its move may be one this reading looks for by a scan,
+/// which then tells what it passes ([`of_a_scan`]), as `told`'s reading,
+/// had it made one, would have.
 fn read_back<'f>(
     file: &'f [u8],
     password: Password<'_>,
@@ -1483,9 +1515,10 @@ fn read_back<'f>(
         false => faults == told,
         true => {
             let framed = |(_, fault): &&(Place, Fault)| matches!(fault, Fault::Unlisted { .. });
+            let scanned = faults.iter().any(looked_by_scan);
             let other = |faults: &[(Place, Fault)]| -> Vec<(Place, Fault)> {
                 (faults.iter())
-                    .filter(|f| !recovery(f) && !framed(f))
+                    .filter(|f| !recovery(f) && !framed(f) && !(scanned && of_a_scan(f)))
                     .cloned()
                     .collect()
             };
@@ -1950,6 +1983,84 @@ mod tests {
                     [false, true, false],
                     "{updated}, {renumbered:?}"
                 );
+            }
+        }
+    }
+
+    /// An update after a file whose newest section was found away from where
+    /// `startxref` says reads that section where it is, at the shift its
+    /// first object proves, not the one its own move did. So reading the
+    /// update back may look by a scan for an object the file's own reading
+    /// found at its shift, and tell what a scan does ([`of_a_scan`]): an
+    /// object it finds in a string closed late, or a stream without an
+    /// `endstream`, in an object no section lists. Each object is read back
+    /// alike all the same.
+    #[test]
+    fn an_update_after_a_section_found_elsewhere_tells_what_its_own_scan_does() {
+        let pages = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+        let page = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>\nendobj\n";
+        let catalog = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Mine [4 0 R 5 0 R] >>\nendobj\n";
+        // Each object with how far past its row it is, the table 16 bytes
+        // past where `startxref` says.
+        let late = [
+            (8, catalog),
+            (8, pages),
+            (8, page),
+            (8, "4 0 obj\n<< /DA (late >>\nendobj\n"),
+            (16, "5 0 obj\n<< /T /group) /V /Off >>\nendobj\n"),
+        ];
+        // The first object's `n g obj` is there twice, 8 bytes apart.
+        let twice = format!("1 0 obj {catalog}");
+        let unended = [
+            (8, twice.as_str()),
+            (16, pages),
+            (16, page),
+            (16, "4 0 obj\n<< /DA (closed) >>\nendobj\n"),
+            (
+                16,
+                "5 0 obj\n<< /V /Off >>\nendobj\n6 0 obj\n<< /Length 3 >>\nstream\nabc\nendobj\n",
+            ),
+        ];
+        for (objects, name) in [(late, "in-string"), (unended, "stream-end")] {
+            let mut file = "%PDF-1.7\nmoved it\nmoved it\n".to_string();
+            let mut rows = String::new();
+            for (by, object) in objects {
+                rows += &format!("{:010} 00000 n \n", file.len() - by);
+                file += object;
+            }
+            let table = file.len() - 16;
+            file += &format!(
+                "xref\n0 6\n0000000000 65535 f \n{rows}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n"
+            );
+            let reading = Reading::open(file.as_bytes(), &options()).expect("in memory");
+            let told = header_or_found(&reading).expect("only that it was found elsewhere");
+            assert_eq!(told.len(), 1, "{told:?}");
+
+            // An update of the one object it adds.
+            let mut updated = file.clone().into_bytes();
+            let at = updated.len();
+            updated.extend_from_slice(b"7 0 obj\nnull\nendobj\n");
+            let section = updated.len();
+            let found = table + 16;
+            updated.extend_from_slice(
+                format!(
+                    "xref\n7 1\n{at:010} 00000 n \ntrailer\n<< /Size 8 /Root 1 0 R /Prev {found} >>\nstartxref\n{section}\n%%EOF\n"
+                )
+                .as_bytes(),
+            );
+            let back = read_back(&updated, Password(""), &told);
+            let names: Vec<&str> = (back.faults().iter())
+                .map(|(_, fault)| fault.kind().name())
+                .collect();
+            assert!(names.contains(&name), "{names:?}");
+
+            // And as the target writes one, of each object, under each
+            // renumbering.
+            for choice in 0..40u16 {
+                let renumbered = [u8::try_from(choice % 5).unwrap_or(0)];
+                let choice = 32 | (choice / 5) << 7;
+                let data = [&choice.to_le_bytes()[..], &renumbered, file.as_bytes()].concat();
+                assert!(compared(&data)[1], "{name}, {choice}, {renumbered:?}");
             }
         }
     }

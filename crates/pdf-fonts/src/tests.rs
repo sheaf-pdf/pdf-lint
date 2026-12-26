@@ -15,6 +15,8 @@ mod cff_keys;
 #[cfg(feature = "embed")]
 mod embed;
 mod fonts;
+#[cfg(feature = "programs")]
+mod outlines;
 mod shown;
 #[cfg(feature = "embed")]
 mod written;

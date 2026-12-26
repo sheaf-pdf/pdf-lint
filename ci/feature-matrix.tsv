@@ -33,9 +33,10 @@
 #   to `pdf-gfx` and `pdf-fonts`, which are covered in their own rows).
 # - `test`/`doctest` on rows whose features match the workspace unified build
 #   (`pdf-objects --features filters`, `pdf-color --features icc`, `pdf-raster`,
-#   `pdfs`) or intermediate single-feature compile-gating combinations already
-#   verified by `clippy`/`doc`/`msrv`; `doctest` on rows without feature-gated
-#   doctests (`tracing`, `simd`, `predefined-cmaps`, etc.); and non-tracing
+#   `pdfs`, whose `signatures` no crate of the workspace turns on, so its row is
+#   where its signature tests run) or intermediate single-feature
+#   compile-gating combinations already verified by `clippy`/`doc`/`msrv`;
+#   `doctest` on rows without feature-gated doctests (`tracing`, `simd`, `predefined-cmaps`, etc.); and non-tracing
 #   tests on `tracing`-only rows (filtered via `test-tracing`).
 
 crates	features	modes
@@ -72,6 +73,7 @@ pdf-gfx,pdf-annots,pdf-forms	--features predefined-cmaps,tracing	clippy,test-tra
 pdf-gfx,pdf-forms	--features embed	msrv
 pdf-forms	--features xfa	clippy,test,doctest,doc,msrv
 pdf-forms	--no-default-features --features xfa	clippy,msrv
+pdf-signatures	-	clippy,test,doctest,doc,msrv
 pdf-raster	-	clippy,doc,msrv
 pdf-raster	--no-default-features	clippy,test,doc,msrv
 pdf-raster	--no-default-features --features programs	clippy
@@ -84,8 +86,10 @@ pdfs	--no-default-features --features raster	clippy,doc,msrv
 pdfs	--no-default-features --features embed	clippy,doc
 pdfs	--no-default-features --features text-layout	clippy
 pdfs	--no-default-features --features pdfium	clippy,doc
+pdfs	--no-default-features --features signatures	clippy,doc,msrv
+pdfs	--features signatures	clippy,test,doctest,doc,msrv
 pdfs	--features xfa	clippy,test,doctest,doc,msrv
-pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing,xfa	test-tracing,msrv
-pdfs	--features pdfium,image-ends,predefined-cmaps,simd,tracing,xfa,insecure-test-writer	clippy
+pdfs	--features pdfium,image-ends,predefined-cmaps,signatures,simd,tracing,xfa	test-tracing,msrv
+pdfs	--features pdfium,image-ends,predefined-cmaps,signatures,simd,tracing,xfa,insecure-test-writer	clippy
 pdf-lint	-	msrv
 pdf-lint	--no-default-features	clippy,doc,msrv

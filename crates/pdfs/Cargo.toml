@@ -47,6 +47,11 @@ pdf-annots.workspace = true
 # groups' rules, and the appearances text, button, and choice fields' widgets
 # without one show.
 pdf-forms.workspace = true
+# A file's signatures: what each one's dictionary says, covers and permits,
+# and whether its bytes are as they were signed (`signatures` feature, off by
+# default, as the digests, the CMS reader and the RSA it takes are RustCrypto's,
+# some of them release candidates).
+pdf-signatures = { workspace = true, optional = true }
 # Pure-Rust 2D page, Form XObject, annotation, and interactive form rasterizer
 # (`raster` feature, on by default).
 pdf-raster = { workspace = true, features = ["zlib-rs"], optional = true }
@@ -124,6 +129,10 @@ simd = ["pdf-content-streams/simd", "pdf-images?/simd", "pdf-raster?/simd"]
 # runtime dynamic binding), with `parking_lot` for the adapter's one fair
 # lock over PDFium.
 pdfium = ["raster", "dep:pdfium-render", "dep:parking_lot"]
+# A file's signatures read and checked against its bytes (`pdfs::signatures`,
+# `Pdf::signatures`, `Pdf::check_signatures`). Off by default. It says of none
+# that it's valid.
+signatures = ["dep:pdf-signatures"]
 # The spans of every crate of the family that has them, through `tracing`.
 # Off by default; without it, none is compiled.
 tracing = [
@@ -146,10 +155,10 @@ tracing = [
 # the crate's API depends on it.
 insecure-test-writer = ["pdf-structure/insecure-test-writer", "pdf-linearize/insecure-test-writer"]
 
-# docs.rs documents the default, the PDFium adapter, the spans, and a form's
-# XFA.
+# docs.rs documents the default, the PDFium adapter, signatures, the spans, and
+# a form's XFA.
 [package.metadata.docs.rs]
-features = ["pdfium", "tracing", "xfa"]
+features = ["pdfium", "signatures", "tracing", "xfa"]
 
 # `cargo bench` runs the benchmarks alone, not the unit tests' harness in
 # bench mode too, so criterion's options reach them as given.
@@ -173,6 +182,9 @@ pdf-fixtures = { path = "../pdf-fixtures" }
 # pdf-structure anyway, so it's published after it, and its package keeps
 # this one.
 pdf-structure = { workspace = true, features = ["insecure-test-writer"] }
+# What a test's signature holds of the bytes it signs. The library takes
+# none itself.
+sha2 = { version = "0.11", default-features = false }
 # A folder of its own for each test that saves to a path.
 tempfile = "3"
 

@@ -658,7 +658,7 @@ where
 /// (`pdf_gfx::TextPage`) from `page`, its `/Contents` read by `rules` as
 /// [`content`](fn@content) reads it, without collecting non-fatal faults, within
 /// `budget`, each glyph kept and what laying them out holds charged to its
-/// memory.
+/// memory. Where `opts` doesn't say how the page is turned, its `/Rotate` does.
 ///
 /// # Errors
 ///
@@ -702,6 +702,8 @@ where
     K: Sink<pdf_gfx::Fault> + ?Sized,
 {
     phase!(DEBUG, "text_page");
+    let turned = || pdf_gfx::PageGeom::from_page(page).rotation;
+    let opts = opts.with_rotation(Some(opts.rotation.unwrap_or_else(turned)));
     let concat = streams(objects, page, rules, budget)?;
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
     Ok(pdf_gfx::TextPage::extract_with(

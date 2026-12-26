@@ -8,6 +8,10 @@
 //!   `name` and hinting tables, or tables changed by hand, in an SFNT or a collection; and
 //!   from the same parts, OpenType programs whose outlines are a `CFF ` table drawing the
 //!   glyphs by lines, name-keyed or CID-keyed, with subroutines or without.
+//! - **Signed files ([`signed`]):** Files and incremental updates with a signature dictionary
+//!   whose `/ByteRange` is every byte but its `/Contents`, filled by the caller, updates that
+//!   write an object again or point its number at an older one, and a CMS signature around a
+//!   digest.
 //! - **`qpdf` oracle runner ([`qpdf`]):** Invokes `PDF_LINT_QPDF` (or `qpdf` on `PATH`) to parse
 //!   files as JSON and decode streams, object streams, or encrypted strings for differential
 //!   testing against workspace crates.
@@ -20,3 +24,4 @@ pub mod fixture;
 pub mod font;
 mod json;
 pub mod qpdf;
+pub mod signed;

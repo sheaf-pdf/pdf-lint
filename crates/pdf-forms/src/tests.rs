@@ -503,7 +503,7 @@ fn values_are_typed_as_written() {
         value("list"),
         Some(FieldValue::Items(vec!["one".into(), "two".into()]))
     );
-    assert!(matches!(value("sig"), Some(FieldValue::Dict(d)) if d.has_type("Sig")));
+    assert!(matches!(value("sig"), Some(FieldValue::Dict(d, None)) if d.has_type("Sig")));
     assert_eq!(value("long"), Some(FieldValue::Stream(Some(text_stream))));
     assert_eq!(value("odd"), None);
     assert_eq!(value("Łukasz"), Some(FieldValue::Text("Ölçer".into())));
@@ -511,6 +511,55 @@ fn values_are_typed_as_written() {
         faults,
         [Fault::WrongType { key: "V" }, Fault::WrongType { key: "V" }]
     );
+}
+
+/// A dictionary's number is its own object's, whether the field's `/V` names
+/// it, through one reference or two, a parent's does, or two fields' do; and
+/// none for one written in the field, though the field is an object.
+#[test]
+fn a_dictionary_value_has_its_objects_number() {
+    let mut store = Store::default();
+    let signed = store.put(dict! { "Type" => Object::name("Sig") });
+    let through = store.put(Object::from(signed));
+    let field = |name: &str, value: Object| dict! { "T" => Object::text(name), "V" => value };
+    let own = store.put(field("own", signed.into()));
+    let shares = store.put(field("shares", signed.into()));
+    let chained = store.put(field("chained", through.into()));
+    let direct = store.put(field(
+        "direct",
+        dict! { "Type" => Object::name("Sig") }.into(),
+    ));
+    let (parent, kid) = (store.reserve(), store.reserve());
+    store.set(
+        parent,
+        dict! { "T" => Object::text("over"), "V" => signed, "Kids" => refs(&[kid]) },
+    );
+    store.set(
+        kid,
+        dict! { "T" => Object::text("under"), "Parent" => parent },
+    );
+    let catalog = catalog_of(refs(&[own, shares, chained, direct, parent]));
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        let form = Form::read(&store.objects, &catalog, rules, &mut Budget::default());
+        let form = form.unwrap().unwrap();
+        let number = |name: &str| match form.fields()[form.find(name).unwrap()].value() {
+            Some(FieldValue::Dict(dict, id)) => {
+                assert!(dict.has_type("Sig"));
+                Some(*id)
+            }
+            other => {
+                assert_eq!(other, None, "{name}");
+                None
+            }
+        };
+        for name in ["own", "shares", "over", "over.under"] {
+            assert_eq!(number(name), Some(Some(signed)), "{name}, {rules:?}");
+        }
+        assert_eq!(number("direct"), Some(None), "{rules:?}");
+        // PDFium's getter follows one reference.
+        let chained = (rules == Rules::Iso).then_some(Some(signed));
+        assert_eq!(number("chained"), chained, "{rules:?}");
+    }
 }
 
 #[test]

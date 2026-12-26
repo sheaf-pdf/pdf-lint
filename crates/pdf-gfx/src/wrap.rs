@@ -163,11 +163,11 @@ fn bullet_code(font: &Font) -> Option<u8> {
 
 /// The code a space is written as where none that `font` can be written in
 /// reads as U+0020: the one byte 0x20, where a CMap makes it a code of its own
-/// and it reads as U+2002. Adobe's Japanese, Chinese and Korean CMaps of
-/// mixed bytes (`90ms-RKSJ-H`, `GBK-EUC-H`, `ETen-B5-H`) give it their
-/// collection's half-width space, which Adobe's own mapping to Unicode reads
-/// as an en space, and PDFium as a space. Never a simple font's code, which
-/// its encoding may name an en space on purpose.
+/// and it reads as U+2002, as a `/ToUnicode` made from Adobe's own mapping
+/// says of the half-width space that Adobe's Japanese, Chinese and Korean
+/// CMaps of mixed bytes (`90ms-RKSJ-H`, `GBK-EUC-H`, `ETen-B5-H`) give it.
+/// With no `/ToUnicode` that space reads as U+0020, as in PDFium. Never a
+/// simple font's code, which its encoding may name an en space on purpose.
 fn half_width_space(font: &Font) -> Option<u8> {
     let own = || matches!(font.codes(b" ").next(), Some((at, 0x20)) if at.len() == 1);
     (font.byte_widths().is_none() && own() && reads_as(font, 0x20, '\u{2002}')).then_some(b' ')
@@ -216,8 +216,8 @@ fn find_single_byte_code(font: &Font, target: char) -> Option<u8> {
 /// A character is the first code that reads as it, but for two: a simple
 /// font's bullet is 0x95 where that reads as one, as WinAnsiEncoding assigns it
 /// (ISO 32000-2, D.2), and a space, where a font over a CMap has no code that
-/// reads as U+0020, is the one byte 0x20 where that reads as U+2002, as
-/// `90ms-RKSJ-H`, `GBK-EUC-H` and `ETen-B5-H` have it.
+/// reads as U+0020, is the one byte 0x20 where that reads as U+2002, as a
+/// `/ToUnicode` may say of `90ms-RKSJ-H`'s half-width space.
 #[derive(Clone)]
 pub struct FontEncoder<'a> {
     font: &'a Font,

@@ -1,0 +1,53 @@
+[package]
+name = "pdf-signatures"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/sheaf-pdf/pdf-lint"
+documentation = "https://docs.rs/pdf-signatures"
+description = "PDF digital signatures: which a file has, what each says and what it permits, read and never taken for valid"
+keywords = ["pdf", "signature", "docmdp", "pades", "iso-32000"]
+categories = ["parser-implementations"]
+# Only what users need, so local tooling files can't end up in the package.
+include = ["/src", "/README.md", "/CHANGELOG.md"]
+
+[dependencies]
+# A signature's value: a CMS SignedData (RFC 5652), read as BER, as signers
+# write it. `cms` and `sha1-checked` are release candidates, each pinned
+# exactly, as one promises nothing of the next; the candidates are the ones
+# over the digest crates the rest of the family takes. `der` is at least the
+# release whose reading of a SET OF isn't quadratic. Without `cms`' default,
+# PEM.
+cms = { version = "=0.3.0-rc.2", default-features = false }
+der = { version = "0.8.3", default-features = false, features = ["alloc", "ber", "oid"] }
+
+# RustCrypto's digests, and SHA-1 with its known collisions told; `oid`, for
+# the name an RSA signature gives the digest it holds.
+md-5 = { version = "0.11", default-features = false, features = ["oid"] }
+sha1-checked = { version = "=0.11.0-rc.0", default-features = false, features = ["oid"] }
+sha2 = { version = "0.11", default-features = false, features = ["oid"] }
+
+# An RSA signature checked with its public key: no private key is ever read,
+# so without the default features, which draw random numbers and read encoded
+# keys. `hazmat`, to say which digest a signature that isn't of these bytes
+# holds.
+rsa = { version = "0.10", default-features = false, features = ["hazmat", "pkcs1v15"] }
+
+# The form's fields alone, not their appearances.
+pdf-forms = { workspace = true, default-features = false }
+pdf-objects.workspace = true
+thiserror = "2"
+
+[lib]
+bench = false
+
+[dev-dependencies]
+# Path-only dev-dependencies omitted from the published package manifest so
+# `pdf-signatures` packages cleanly over its zero-I/O library dependencies
+# alone.
+pdf-fixtures = { path = "../pdf-fixtures" }
+pdf-structure = { path = "../pdf-structure" }
+
+[lints]
+workspace = true

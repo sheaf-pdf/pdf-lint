@@ -374,9 +374,10 @@ pub enum Error {
 /// doesn't read, past pdf-semantics' caps on its walk (`PAGE_DEPTH`, `PAGES`)
 /// among it ([`Error::Pages`]), and a document no password opened
 /// ([`Error::Locked`]); a trailer with no catalog ([`Error::NoCatalog`]), or a
-/// catalog that's a page, or a document past [`OBJECTS`](crate::OBJECTS) or
-/// what's left of [`Options::bounds`] ([`Error::Plan`]); a file past the 4 GiB
-/// a hint table can describe ([`Error::Layout`]); and, as [`Error::Write`], a
+/// catalog that's a page, or a page or a catalog that isn't among the objects
+/// written, as the encryption dictionary isn't, or a document past
+/// [`OBJECTS`](crate::OBJECTS) or what's left of [`Options::bounds`]
+/// ([`Error::Plan`]); a file past the 4 GiB a hint table can describe ([`Error::Layout`]); and, as [`Error::Write`], a
 /// table asked to pack ([`write::Error::PackedTable`]), an object at the
 /// number the encryption dictionary has in the file an `encryptor` was read
 /// from ([`write::Error::EncryptAt`]), as a whole file's write refuses, what

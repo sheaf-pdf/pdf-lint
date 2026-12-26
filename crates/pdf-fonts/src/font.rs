@@ -48,6 +48,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
@@ -57,8 +58,8 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, a
 use crate::cmap::{CMap, CidMap, Ranges, Scheme, number, two_bytes};
 use crate::limits::Caps;
 use crate::phases::phase;
-use crate::predefined::{self, BfString, Collection, Split};
-use crate::program::{CidGlyphs, Face, FallbackMap, SimpleGlyphs};
+use crate::predefined::{self, Collection, Split};
+use crate::program::{CidGlyphs, Face, FallbackMap, OutlineCache, SimpleGlyphs};
 use crate::reader::Reader;
 use crate::type1::Refusal;
 use crate::{Encoding, Error, Fault, Std14, glyph_text};
@@ -449,6 +450,8 @@ pub struct Font {
     /// The codes whose widths are guessed where its others' aren't
     /// ([`Font::width_guessed`]), a bit each.
     guessed: [u64; 4],
+    /// The codes that draw no glyph for want of a name ([`Font::draws_none`]), a bit each.
+    unnamed: [u64; 4],
     /// The most any of its metrics is from 0, in glyph units: widths, vertical
     /// advances and origins, ascent and descent; infinite where one isn't finite
     /// ([`Font::extent`]).
@@ -465,6 +468,8 @@ pub struct Font {
     decoder: Decoder,
     /// A Type 0 font's codes' text where its `/ToUnicode` has none.
     cid_text: Option<CidText>,
+    /// What [`Font::space_code`] gives, once it's asked.
+    space: OnceLock<Option<u32>>,
     approx: FontApprox,
 }
 
@@ -953,6 +958,17 @@ impl Font {
         code < 256 && self.guessed[code as usize / 64] >> (code % 64) & 1 == 1
     }
 
+    /// Whether `code` draws no glyph, by its encoding alone: in a Type 1 or TrueType font
+    /// that embeds no program, or one that doesn't read ([`FontProgram::Malformed`]), a
+    /// code neither its `/Differences` nor its base encoding names, as none below 32 is in
+    /// the encodings PDF defines. PDFium (chromium/8152) gives it the space's box, which
+    /// is empty. False for any other font, whose glyphs
+    /// its program, CMap or CharProcs say.
+    #[must_use]
+    pub const fn draws_none(&self, code: u32) -> bool {
+        code < 256 && self.unnamed[code as usize / 64] >> (code % 64) & 1 == 1
+    }
+
     /// Whether a code of `s`, a string shown in it, has its width guessed
     /// ([`Font::width_guessed`]): in a simple font, a byte of it.
     #[must_use]
@@ -1160,6 +1176,19 @@ impl Font {
         self.outline_status(code, hint_ppem, out) == OutlineOutcome::Drawn
     }
 
+    /// Its glyphs' outlines kept in `cache` from here on, with those of the fonts that
+    /// share it.
+    pub(crate) fn keep_outlines_in(&mut self, cache: &Arc<OutlineCache>) {
+        match &mut self.outlines {
+            Outlines::Codes {
+                glyphs: Some(glyphs),
+                ..
+            } => glyphs.keep_outlines_in(cache),
+            Outlines::Glyphs(glyphs) => glyphs.keep_outlines_in(cache),
+            Outlines::Codes { glyphs: None, .. } | Outlines::None => {}
+        }
+    }
+
     /// Appends the contour of `code`'s glyph in glyph units (`1000.0` = 1 em)
     /// to `out` and reports why no contour was produced when unsuccessful
     /// ([`OutlineOutcome`]), distinguishing fonts without a retained program
@@ -1241,6 +1270,15 @@ impl Font {
         (self.decoder.code_text(code)).or_else(|| self.cid_text(self.cid_text?, code))
     }
 
+    /// Whether `code` is WinAnsiEncoding's second hyphen, 0xAD, by that encoding's names
+    /// alone, no `/ToUnicode`, `/Differences` or program saying its text: its
+    /// [`Font::code_text`] is the soft hyphen it means, and its glyph the hyphen (ISO
+    /// 32000-2, D.2), which PDFium (chromium/8152) reads.
+    #[must_use]
+    pub fn draws_hyphen(&self, code: u32) -> bool {
+        code == 0xAD && self.decoder.hyphen && self.decoder.mapped_text(code).is_none()
+    }
+
     /// The text `s`, a string shown in it, is: each code's ([`Font::code_text`]), its
     /// codes split as text is read, by its `/ToUnicode`'s codespace ranges where a
     /// composite font has one and its encoding isn't Identity, or as they're drawn
@@ -1272,12 +1310,41 @@ impl Font {
             CidText::Code => Some(String::from(char::from_u32(code).filter(|&c| c != '\0')?)),
             CidText::Cid(to_unicode) => {
                 let cid = self.cid(code).filter(|&cid| cid != 0)?;
-                match to_unicode.lookup_bf_string(cid)? {
-                    BfString::Char(c) if c != '\0' => Some(String::from(c)),
-                    BfString::String(s) if s != "\0" => Some(s),
-                    _ => None,
-                }
+                predefined::cid_text(to_unicode, cid).filter(|text| text != "\0")
             }
+        }
+    }
+
+    /// The code PDFium takes for a space in it (`CharCodeFromUnicode`, as of
+    /// chromium/8152), whose width it tells a gap between words by: the last code its
+    /// `/ToUnicode` maps to U+0020 alone; failing one, or where that's code 0, a simple
+    /// font's first code whose encoding is the space, None where none is, or a Type 0
+    /// font's by its CMap, and 0 where that doesn't say. Found once, as it's first
+    /// asked.
+    #[must_use]
+    pub fn space_code(&self) -> Option<u32> {
+        *self.space.get_or_init(|| self.find_space())
+    }
+
+    fn find_space(&self) -> Option<u32> {
+        let mapped = self.decoder.cmap.code_of(' ').filter(|&code| code != 0);
+        if mapped.is_some() {
+            return mapped;
+        }
+        if let Some(encoded) = &self.decoder.encoded {
+            let at = encoded
+                .iter()
+                .position(|text| text.as_deref() == Some(" "))?;
+            return u32::try_from(at).ok();
+        }
+        match (&self.coding, self.cid_text) {
+            // Identity's codes are CIDs, looked for by their text.
+            (Coding::Identity, Some(by @ CidText::Cid(_))) => {
+                let space = |&cid: &u32| self.cid_text(by, cid).as_deref() == Some(" ");
+                Some((0..=0xffff).find(space).unwrap_or(u32::from(b' ')))
+            }
+            (Coding::Predefined { .. }, _) => Some(u32::from(b' ')),
+            _ => Some(0),
         }
     }
 
@@ -1286,10 +1353,7 @@ impl Font {
     fn cid_text(&self, cid_text: CidText, code: u32) -> Option<Cow<'_, str>> {
         let text = match cid_text {
             CidText::Code => String::from(char::from_u32(code)?),
-            CidText::Cid(to_unicode) => match to_unicode.lookup_bf_string(self.cid(code)?)? {
-                BfString::Char(c) => String::from(c),
-                BfString::String(s) => s,
-            },
+            CidText::Cid(to_unicode) => predefined::cid_text(to_unicode, self.cid(code)?)?,
         };
         (text != "\0").then_some(Cow::Owned(text))
     }
@@ -1954,6 +2018,10 @@ where
             (Some(afm), false) => bits(afm.iter().map(|(_, bbox)| bbox.is_none())),
             _ => [0; 4],
         },
+        unnamed: match embedded {
+            true => [0; 4],
+            false => bits((0..=255).map(|code| encoded.unnamed(code))),
+        },
         boxes: afm
             .filter(|_| !embedded)
             .map(|afm| Box::new(afm.map(|(_, bbox)| bbox))),
@@ -1970,6 +2038,7 @@ where
         cut: false,
         decoder,
         cid_text: None,
+        space: OnceLock::new(),
         approx,
     })
 }
@@ -2045,6 +2114,7 @@ where
         loaded: true,
         kind: FontKind::TrueType,
         cid_text,
+        space: OnceLock::new(),
         coding,
         widths: Widths::Gbk,
         vertical: None,
@@ -2059,6 +2129,7 @@ where
         cid_ordering: Some(Box::from(&b"GB1"[..])),
         type3: None,
         guessed: [0; 4],
+        unnamed: [0; 4],
         extent: 0.0,
         cost: 0,
         work: 0,
@@ -2270,12 +2341,14 @@ where
         cid_ordering: None,
         type3,
         guessed: [0; 4],
+        unnamed: [0; 4],
         extent: 0.0,
         cost: 0,
         work: 0,
         cut: false,
         decoder,
         cid_text: None,
+        space: OnceLock::new(),
         approx,
     })
 }
@@ -2541,12 +2614,14 @@ where
         cid_ordering,
         type3: None,
         guessed: [0; 4],
+        unnamed: [0; 4],
         extent: 0.0,
         cost: 0,
         work: 0,
         cut: false,
         decoder,
         cid_text,
+        space: OnceLock::new(),
         approx,
     };
     // The program's heights, PDFium's `A` and `g` as the CMap maps them, drawn now and
@@ -2995,6 +3070,15 @@ impl<'a> Encoded<'a> {
         }
     }
 
+    /// Whether nothing names `code`'s glyph in a font that embeds no program, whose base
+    /// PDFium takes for a table where it has none, as for WinAnsiEncoding. Not said where
+    /// the base is one there's no table of here.
+    fn unnamed(&self, code: u8) -> bool {
+        self.untabled.is_none()
+            && self.differences[code as usize].is_none()
+            && self.base.unwrap_or(Encoding::WinAnsi).glyph(code).is_none()
+    }
+
     /// [`Encoded::glyph_name`], where it's text, `own` the base where it has none.
     fn glyph_in(&self, code: u8, own: Encoding) -> Option<&'a str> {
         match self.differences[code as usize] {
@@ -3028,6 +3112,8 @@ struct Decoder {
     cmap: CMap,
     /// A simple font's codes, by its encoding.
     encoded: Option<Box<[Option<String>]>>,
+    /// Whether code 0xAD's text is WinAnsiEncoding's by its name.
+    hyphen: bool,
 }
 
 impl Decoder {
@@ -3082,6 +3168,7 @@ impl Decoder {
                 to_unicode: false,
                 cmap,
                 encoded: None,
+                hyphen: false,
             };
         };
         let subtype = reader.name(font, b"Subtype");
@@ -3097,7 +3184,10 @@ impl Decoder {
         });
         let by_name = match bare {
             Some(name) if name.starts_with(b"Symbol") => Some(Encoding::Symbol),
-            Some(b"ZapfDingbats" | b"Dingbats") => Some(Encoding::ZapfDingbats),
+            // A foundry's says whose it is after (`ZapfDingbatsITC`).
+            Some(name) if name.starts_with(b"ZapfDingbats") || name == b"Dingbats" => {
+                Some(Encoding::ZapfDingbats)
+            }
             _ => type1.then_some(Encoding::Standard),
         };
         let base = encoded.base.or(by_name);
@@ -3111,6 +3201,7 @@ impl Decoder {
             && encoded.base == Some(Encoding::Symbol)
             && !encoded.embedded
             && encoded.flags & NONSYMBOLIC == 0;
+        let hyphen = base == Some(Encoding::WinAnsi) && encoded.differences[0xAD].is_none();
         let encoded = (0..=255u8)
             .map(|code| match encoded.differences[code as usize] {
                 Some(b".notdef") if notdef_is_space => Some(String::from(" ")),
@@ -3126,11 +3217,13 @@ impl Decoder {
             to_unicode: false,
             cmap,
             encoded: Some(encoded),
+            hyphen,
         }
     }
 
     /// What of a simple font's codes' text is its program's, over what's by its name.
     fn take_own_text(&mut self, own: OwnText) {
+        self.hyphen &= own.get(0xAD).is_none_or(Option::is_none);
         if let Some(encoded) = &mut self.encoded {
             for (slot, text) in encoded.iter_mut().zip(own) {
                 if let Some(text) = text {
@@ -3158,12 +3251,15 @@ impl Decoder {
         Some(out)
     }
 
+    /// The text `code` is by its `/ToUnicode`.
+    fn mapped_text(&self, code: u32) -> Option<Cow<'_, str>> {
+        // With no `/ToUnicode` read, its CMap is one of nothing, which maps no code.
+        self.to_unicode.then(|| self.cmap.get(code)).flatten()
+    }
+
     /// The text `code` is: its `/ToUnicode` mapping, or its encoding's.
     fn code_text(&self, code: u32) -> Option<Cow<'_, str>> {
-        // With no `/ToUnicode` read, its CMap is one of nothing, which maps no code.
-        if self.to_unicode
-            && let Some(text) = self.cmap.get(code)
-        {
+        if let Some(text) = self.mapped_text(code) {
             return Some(text);
         }
         Some(Cow::Borrowed(

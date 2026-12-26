@@ -11,6 +11,8 @@ mod embed_cff;
 mod images;
 mod invisible_text;
 mod read;
+#[cfg(feature = "signatures")]
+mod signatures;
 mod text;
 mod write;
 #[cfg(feature = "xfa")]

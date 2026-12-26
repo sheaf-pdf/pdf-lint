@@ -16,7 +16,7 @@ use pdf_structure::{Document, Source as _};
 use super::{Error, FirstPage, Options, PageTree};
 use crate::check;
 use crate::limits::Caps;
-use crate::plan::{Graph, Group, Kind, Page};
+use crate::plan::{self, Graph, Group, Kind, Page};
 
 /// The keys that name a font file (9.9).
 const FONT_FILES: [&[u8]; 3] = [b"FontFile", b"FontFile2", b"FontFile3"];
@@ -102,6 +102,16 @@ impl<'d> Prepared<'d> {
             }
             _ => None,
         };
+        // The dictionary is an object of the graph's by its number alone,
+        // written from the encryptor, so a page or a catalog that has no body
+        // is refused here: the plan would take the dictionary for it.
+        if body_of(&bodies, catalog_id).is_none() {
+            return Err(plan::Error::NoCatalog(catalog_id).into());
+        }
+        let bodiless = |id: &ObjectId| body_of(&bodies, *id).is_none();
+        if let Some(id) = table.iter().filter_map(|page| page.id).find(bodiless) {
+            return Err(plan::Error::NoPage(id).into());
+        }
         // A trailer isn't encrypted (7.6.2), so a direct /Info, whose strings
         // it would hold in the clear, is written as an object, as a whole file
         // of the writer's writes it: past every number an object has and every

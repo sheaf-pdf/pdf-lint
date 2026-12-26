@@ -1,12 +1,18 @@
 //! What stands for the `programs` feature's reading of a font's program, without it:
 //! nothing can be opened, so nothing here is reached.
 
+use std::sync::Arc;
+
 use pdf_objects::limits::Budget;
 
 use crate::GlyphBox;
 use crate::font::{OutlineOutcome, OutlineVerb, Simple, SimpleMap};
 use crate::limits::Caps;
 use crate::type1::Refusal;
+
+/// The outlines drawn of fonts' glyphs: there are never any.
+#[derive(Debug, Default)]
+pub(crate) struct OutlineCache;
 
 /// A font's program, open: there's never one.
 #[allow(dead_code)]
@@ -69,6 +75,8 @@ impl SimpleGlyphs {
         SimpleGlyphs(())
     }
 
+    pub(crate) fn keep_outlines_in(&mut self, _: &Arc<OutlineCache>) {}
+
     pub(crate) fn outline_status(
         &self,
         _: u32,
@@ -87,6 +95,8 @@ impl CidGlyphs {
     pub(crate) fn new(_: Face, _: Option<Vec<u8>>) -> CidGlyphs {
         CidGlyphs(())
     }
+
+    pub(crate) fn keep_outlines_in(&mut self, _: &Arc<OutlineCache>) {}
 
     pub(crate) fn face(&self) -> &Face {
         &Face(())
